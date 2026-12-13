@@ -89,7 +89,7 @@ describe('ReturnToRestaurantCard — order identity (issue #95)', () => {
     renderCard({
       friendlyId: 'AB-1042',
       customerName: 'Asha Verma',
-      customerPhone: '+91 98765 43210',
+      customerPhone: '9000000000',
       cancelReason: 'Customer cancelled after pickup',
       customerHelpMessage: 'Please hand it back at the counter',
       totalAmount: 349,
@@ -98,8 +98,8 @@ describe('ReturnToRestaurantCard — order identity (issue #95)', () => {
     expect(screen.getByTestId(`return-order-id-${ORDER_ID}`)).toHaveTextContent('#AB-1042');
     expect(screen.getByTestId(`return-customer-${ORDER_ID}`)).toHaveTextContent('Asha Verma');
     const phone = screen.getByTestId(`return-phone-${ORDER_ID}`);
-    expect(phone).toHaveTextContent('+91 98765 43210');
-    expect(phone).toHaveAttribute('href', 'tel:+91 98765 43210');
+    expect(phone).toHaveTextContent('9000000000');
+    expect(phone).toHaveAttribute('href', 'tel:9000000000');
     expect(screen.getByTestId(`return-total-${ORDER_ID}`)).toHaveTextContent('₹349');
     expect(screen.getByTestId(`return-cancel-reason-${ORDER_ID}`)).toHaveTextContent(
       'Customer cancelled after pickup',

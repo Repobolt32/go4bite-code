@@ -288,7 +288,7 @@ describe('rider profile lock (Ticket 11)', () => {
         orders: {
           friendly_id: 'AB-1042',
           customer_name: 'Asha Verma',
-          customer_phone: '9876543210',
+          customer_phone: '9000000000',
           cancel_reason: 'Customer cancelled after pickup',
           customer_help_message: 'Please hand it back at the counter',
           total_amount: '349.50',
@@ -303,7 +303,7 @@ describe('rider profile lock (Ticket 11)', () => {
       createdAt: nowIso,
       friendlyId: 'AB-1042',
       customerName: 'Asha Verma',
-      customerPhone: '9876543210',
+      customerPhone: '9000000000',
       cancelReason: 'Customer cancelled after pickup',
       customerHelpMessage: 'Please hand it back at the counter',
       totalAmount: 349.5,

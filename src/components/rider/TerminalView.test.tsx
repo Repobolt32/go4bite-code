@@ -723,7 +723,7 @@ describe('TerminalView', () => {
             createdAt: null,
             friendlyId: 'F-9',
             customerName: 'Asha Verma',
-            customerPhone: '9876543210',
+            customerPhone: '9000000000',
             cancelReason: 'Cancelled by customer',
             customerHelpMessage: null,
             totalAmount: 199,
@@ -745,7 +745,7 @@ describe('TerminalView', () => {
 
     expect(screen.getByTestId('return-order-id-order-abc')).toHaveTextContent('#F-9');
     expect(screen.getByTestId('return-customer-order-abc')).toHaveTextContent('Asha Verma');
-    expect(screen.getByTestId('return-phone-order-abc')).toHaveAttribute('href', 'tel:9876543210');
+    expect(screen.getByTestId('return-phone-order-abc')).toHaveAttribute('href', 'tel:9000000000');
     expect(screen.getByTestId('return-total-order-abc')).toHaveTextContent('₹199');
     expect(screen.getByTestId('return-cancel-reason-order-abc')).toHaveTextContent(
       'Cancelled by customer',
