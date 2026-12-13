@@ -10,11 +10,17 @@ vi.mock('@/lib/auth', () => ({
   verifyAdminSession: vi.fn(),
 }));
 
-function chainable(result: unknown) {
+function chainable(result: unknown, onSelect?: (columns: string) => void) {
   const p = Promise.resolve(result) as unknown as Record<string, unknown> & Promise<unknown>;
   const proxy: unknown = new Proxy(() => proxy, {
     get: (_t, prop) => {
       if (prop === 'then' || prop === 'catch') return p[prop].bind(p);
+      if (prop === 'select' && onSelect) {
+        return (columns: string) => {
+          onSelect(columns);
+          return proxy;
+        };
+      }
       return proxy;
     },
   });
@@ -170,6 +176,60 @@ describe('getRiderDashboardData', () => {
 
     expect(res.pendingReturns).toEqual([]);
     expect(res.penaltyNotice).toBeUndefined();
+  });
+
+  it('pendingReturns carry the order identity the return card renders (issue #107)', async () => {
+    const returnRow = {
+      id: 'r1',
+      order_id: 'o1',
+      created_at: '2026-12-13T00:00:00.000Z',
+      orders: {
+        friendly_id: 'AB-1042',
+        customer_name: 'Asha Verma',
+        customer_phone: '9876543210',
+        cancel_reason: 'Customer cancelled after pickup',
+        customer_help_message: 'Please hand it back at the counter',
+        total_amount: 349,
+      },
+    };
+    const selected: string[] = [];
+    fromMock.mockImplementation((table: string) => {
+      if (table === 'riders') return chainable(statsRow);
+      if (table === 'order_returns') {
+        return chainable({ data: [returnRow], error: null }, (columns) => selected.push(columns));
+      }
+      return chainable({ data: [], count: 0 });
+    });
+
+    const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');
+    const res = await getRiderDashboardData('tok', RIDER);
+
+    // The read must actually request the embedded order identity; otherwise
+    // every card would silently fall back even though the mapping is correct.
+    const identitySelect = selected.find((columns) => columns.includes('orders('));
+    expect(identitySelect).toBeDefined();
+    for (const column of [
+      'friendly_id',
+      'customer_name',
+      'customer_phone',
+      'cancel_reason',
+      'customer_help_message',
+      'total_amount',
+    ]) {
+      expect(identitySelect).toContain(column);
+    }
+
+    expect(res.pendingReturns).toEqual([{
+      returnId: 'r1',
+      orderId: 'o1',
+      createdAt: '2026-12-13T00:00:00.000Z',
+      friendlyId: 'AB-1042',
+      customerName: 'Asha Verma',
+      customerPhone: '9876543210',
+      cancelReason: 'Customer cancelled after pickup',
+      customerHelpMessage: 'Please hand it back at the counter',
+      totalAmount: 349,
+    }]);
   });
 
   it('derives penaltyNotice from the penalties the next payout deducts', async () => {
