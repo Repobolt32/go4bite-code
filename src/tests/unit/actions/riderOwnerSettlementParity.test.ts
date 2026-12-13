@@ -288,6 +288,9 @@ describe('rider/owner settlement parity', () => {
 
     expect(ownerRow.weekDeliveries).toBe(2);
     expect(ownerRow.weekDeliveryFees).toBe(215);
+    expect(ownerRow.deliveredEarnings).toBe(215);
+    expect(ownerRow.cancelledLegEarnings).toBe(49);
+    expect(ownerRow.returnLegEarnings).toBe(49);
     expect(ownerRow.penaltyTotal).toBe(410);
     expect(ownerRow.weekTotalDue).toBe(expectedNet);
     expect(ownerRow.hasPayableActivity).toBe(true);
