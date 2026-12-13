@@ -52,10 +52,14 @@ jobs:
 
   smoke:
     name: Playwright smoke
-    # Skip fork PRs: they cannot read secrets, so the suite would run against
-    # placeholder config and fail for a reason the PR cannot fix.
-    if: ${{ vars.E2E_ENABLED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    # Push/PR only — the full suite already covers these specs on
+    # schedule/dispatch. Skipping fork PRs: they cannot read secrets, so the
+    # suite would run against placeholder config and fail for a reason the PR
+    # cannot fix.
+    if: ${{ vars.E2E_ENABLED == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     # One shared database: smoke, full-e2e and integration must never overlap.
+    # Only one job may wait in this group (a third queued job evicts the
+    # pending one), hence the trigger split above: at most two per run.
     concurrency:
       group: e2e-shared-db
       cancel-in-progress: false
