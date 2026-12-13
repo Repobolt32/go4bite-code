@@ -181,7 +181,11 @@ test.describe.serial('e2e order integrity', () => {
     await context.addCookies([
       { name: 'admin_session', value: adminToken, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
     ]);
-    await adminPage.goto('/admin/orders');
+    // Scope the dashboard to this run's fixture via the built-in search: the
+    // unfiltered list is capped at the 50 newest orders, so under full-suite
+    // load the seeded order falls out of the window (and out of the poll's
+    // cursor) once it leaves the confirmed list on accept.
+    await adminPage.goto(`/admin/orders?q=${TEST_PREFIX}`);
     const ownerCard = adminPage.locator('.glass-card', { hasText: `${TEST_PREFIX}_C` });
     await ownerCard.getByRole('button', { name: /Accept/ }).click();
     await expect(ownerCard.getByText('Pickup Code')).toBeVisible({ timeout: 20000 });
@@ -192,6 +196,13 @@ test.describe.serial('e2e order integrity', () => {
 
     await ownerCard.getByRole('button', { name: /Food Ready/ }).click();
     await expect.poll(async () => (await readOrder(orderId))?.order_status, { timeout: 20000 }).toBe('ready');
+
+    // The rider offers poll can surface an unassigned order from the
+    // surrounding suite as a full-screen modal that steals the confirm click.
+    // Rejecting records a rejection row only; it never touches our assigned
+    // fixture order.
+    const broadcastReject = page.getByTestId('broadcast-reject-btn');
+    if (await broadcastReject.isVisible()) await broadcastReject.click();
 
     const input = page.getByLabel('Pickup code');
     await expect(input).toBeEnabled({ timeout: 30000 });
