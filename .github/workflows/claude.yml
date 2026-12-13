@@ -58,9 +58,9 @@ jobs:
       # Requires repo secrets: ANTHROPIC_BASE_URL, ANTHROPIC_API_KEY.
       ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
       ANTHROPIC_CUSTOM_HEADERS: "x-opencode-plugin: opencode-console/0.1.16"
-      # Pipeline-local alias map: "opus" resolves to the same DeepSeek model here.
+      # Pipeline-local alias map: "opus" resolves to the same Muse model here.
       # Kept in the workflow so the user's system settings stay untouched.
-      ANTHROPIC_DEFAULT_OPUS_MODEL: opencode-go/deepseek-v4.1-flash
+      ANTHROPIC_DEFAULT_OPUS_MODEL: opencode-go/muse-ember-1.1-free
       API_TIMEOUT_MS: '600000'
     steps:
       - name: Frontier guard — skip spec and parent issues, and blocked tickets
@@ -107,13 +107,15 @@ jobs:
           # The label is applied by a human on issues, and by the Claude App
           # when the chain re-labels the next ticket. Both actors must pass.
           allowed_bots: "claude,github-actions"
-          # Model: DeepSeek V4.1 Flash 1017 at max effort. Use an exact id the
+          # Model: Muse Ember 1.1 Free at max effort. Use an exact id the
           # gateway serves (from the model picker), never a guessed alias.
+          # Switched 2026-12-13: deepseek-v4.1-flash runs failed at turn 1
+          # (is_error, 0 tokens) — gateway rejects it.
           claude_args: |
-            --model opencode-go/deepseek-v4.1-flash
+            --model opencode-go/muse-ember-1.1-free
             --effort max
             --max-turns 200
-            --allowedTools "Skill,Task,Agent,Read,Glob,Grep,Edit,Write,Bash(git branch:*),Bash(git checkout:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin *),Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(npm ci),Bash(npm run *),Bash(npx vitest*),Bash(gh issue *),Bash(gh pr *),Bash(gh api *)"
+            --allowedTools "Skill,Task,Agent,Read,Glob,Grep,Edit,Write,Bash(git branch:*),Bash(git checkout:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin *),Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(npm ci),Bash(npm install:*),Bash(npm run *),Bash(npx vitest*),Bash(npx playwright:*),Bash(gh issue *),Bash(gh pr *),Bash(gh api *)"
           prompt: |
             You are implementing the GitHub issue this run was triggered for, autonomously, in CI.
 
@@ -123,6 +125,6 @@ jobs:
             4. For every acceptance criterion, produce evidence: an asserting test at the seam the brief names, or MANUAL with the reason when CI cannot prove it. For auth, order-state, and delivery paths, assertions must cover outputs and DB payloads — mock-only or call-count-only assertions are insufficient per CLAUDE.md.
             5. Run npm run lint, npm run typecheck, npm run verify:static, the touched tests, and npm run build for behavior changes. If node_modules is missing, run npm ci first. A criterion with no evidence means this run failed: stop and comment on the issue instead of opening a PR that claims it.
             6. Open exactly one PR whose body starts with "Closes #<issue number>" and contains a Verification table with one row per criterion. An untested criterion must say MANUAL, never be omitted.
-            7. Hard limits: NEVER merge, NEVER push to main, NEVER edit CLAUDE.md, .github/**, or .planning/**, and never install new dependencies. supabase/migrations/** is off-limits unless the Agent Brief explicitly authorizes one additive, restaurant-neutral migration; never write destructive SQL.
+            7. Hard limits: NEVER merge, NEVER push to main, NEVER edit CLAUDE.md, .github/**, or .planning/**, and never install new dependencies unless the Agent Brief explicitly authorizes one (name the exact package and version). supabase/migrations/** is off-limits unless the Agent Brief explicitly authorizes one additive, restaurant-neutral migration; never write destructive SQL.
             8. If the ticket touches authentication code, write "REQUIRES AUTH APPROVAL" prominently at the top of the PR body.
             9. If anything is ambiguous or blocked, post a comment on the issue and stop — do not guess or open a placebo PR.
