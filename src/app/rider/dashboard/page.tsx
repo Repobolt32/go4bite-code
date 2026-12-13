@@ -12,6 +12,7 @@ import {
   logoutRider,
   refreshRiderSessionToken,
   getRiderSession,
+  type RiderPendingReturn,
 } from '@/app/actions/riderActions';
 import TerminalView from '@/components/rider/TerminalView';
 import { getRestoCoordinates } from '@/lib/validation';
@@ -98,7 +99,7 @@ function safeRestoCoords(): { lat: number | null; lng: number | null } {
 export default function RiderDashboardPage() {
   const [rider, setRider] = useState<RiderSession | null>(null);
   const [activeOrders, setActiveOrders] = useState<ActiveOrder[]>([]);
-  const [pendingReturns, setPendingReturns] = useState<{ returnId: string; orderId: string; createdAt: string | null }[]>([]);
+  const [pendingReturns, setPendingReturns] = useState<RiderPendingReturn[]>([]);
   const [stats, setStats] = useState<RiderStats | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'terminal' | 'earnings' | 'history'>('terminal');

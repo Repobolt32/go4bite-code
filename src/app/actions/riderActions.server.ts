@@ -67,10 +67,58 @@ function isRiderLockedForOffers(rider: unknown): boolean {
   }).locked;
 }
 
+/**
+ * Part C: a pending return leg plus the order identity the rider needs to
+ * identify the handback at the restaurant. Every order field is nullable so
+ * the card can fall back safely.
+ */
+export interface RiderPendingReturn {
+  returnId: string;
+  orderId: string;
+  createdAt: string | null;
+  friendlyId: string | null;
+  customerName: string | null;
+  customerPhone: string | null;
+  cancelReason: string | null;
+  customerHelpMessage: string | null;
+  totalAmount: number | null;
+}
+
+interface PendingReturnOrderJoin {
+  friendly_id: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  cancel_reason: string | null;
+  customer_help_message: string | null;
+  total_amount: number | string | null;
+}
+
+interface PendingReturnRow {
+  id: string;
+  order_id: string;
+  created_at: string | null;
+  orders: PendingReturnOrderJoin | PendingReturnOrderJoin[] | null;
+}
+
+function pendingReturnIdentity(
+  joined: PendingReturnRow['orders'],
+): Omit<RiderPendingReturn, 'returnId' | 'orderId' | 'createdAt'> {
+  const order = Array.isArray(joined) ? joined[0] : joined;
+  const amount = order?.total_amount == null ? null : Number(order.total_amount);
+  return {
+    friendlyId: order?.friendly_id ?? null,
+    customerName: order?.customer_name ?? null,
+    customerPhone: order?.customer_phone ?? null,
+    cancelReason: order?.cancel_reason ?? null,
+    customerHelpMessage: order?.customer_help_message ?? null,
+    totalAmount: amount != null && Number.isFinite(amount) ? amount : null,
+  };
+}
+
 /** Part C: pending return legs assigned to the rider (for the return UI). */
 export async function getRiderPendingReturns(
   sessionToken: string
-): Promise<{ returnId: string; orderId: string; createdAt: string | null }[]> {
+): Promise<RiderPendingReturn[]> {
   const session = await verifyRiderToken(sessionToken);
   if (!session.success || !session.session?.id) return [];
   try {
@@ -82,12 +130,12 @@ export async function getRiderPendingReturns(
 }
 
 /** Post-auth read of pending returns (extracted so the dashboard verifies once). */
-async function fetchPendingReturns(
-  riderId: string
-): Promise<{ returnId: string; orderId: string; createdAt: string | null }[]> {
+async function fetchPendingReturns(riderId: string): Promise<RiderPendingReturn[]> {
   const { data, error } = await supabaseAdmin
     .from('order_returns')
-    .select('id, order_id, created_at')
+    .select(
+      'id, order_id, created_at, orders(friendly_id, customer_name, customer_phone, cancel_reason, customer_help_message, total_amount)'
+    )
     .eq('rider_id', riderId)
     .eq('status', 'pending');
   if (error) {
@@ -95,7 +143,12 @@ async function fetchPendingReturns(
     throw new Error(`rider pending returns read failed: ${error.message}`);
   }
   if (!data) return [];
-  return data.map((r) => ({ returnId: r.id, orderId: r.order_id, createdAt: r.created_at }));
+  return (data as unknown as PendingReturnRow[]).map((r) => ({
+    returnId: r.id,
+    orderId: r.order_id,
+    createdAt: r.created_at,
+    ...pendingReturnIdentity(r.orders),
+  }));
 }
 
 export async function getRiderByPhone(sessionToken: string, phone: string) {
@@ -1136,7 +1189,7 @@ export async function getRiderDashboardData(sessionToken: string, riderId: strin
   success: boolean;
   stats?: Awaited<ReturnType<typeof computeRiderStats>>;
   activeOrders?: Record<string, unknown>[];
-  pendingReturns?: { returnId: string; orderId: string; createdAt: string | null }[];
+  pendingReturns?: RiderPendingReturn[];
   penaltyNotice?: { count: number; total: number } | null;
   authExpired?: boolean;
   error?: string;

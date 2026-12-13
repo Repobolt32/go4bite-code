@@ -1,12 +1,20 @@
 'use client';
 
 import { useState } from 'react';
-import { Undo2, Navigation, CheckCircle } from 'lucide-react';
+import { Undo2, Navigation, CheckCircle, Phone } from 'lucide-react';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
+import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { verifyReturnHandbackOtp } from '@/app/actions/returnOtpActions';
 
 interface ReturnToRestaurantCardProps {
   orderId: string;
+  /** Order identity for the handback; every field is optional/nullable. */
+  friendlyId?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  cancelReason?: string | null;
+  customerHelpMessage?: string | null;
+  totalAmount?: number | null;
   restoLat: number | null;
   restoLng: number | null;
   sessionToken: string;
@@ -19,6 +27,12 @@ interface ReturnToRestaurantCardProps {
  */
 export default function ReturnToRestaurantCard({
   orderId,
+  friendlyId,
+  customerName,
+  customerPhone,
+  cancelReason,
+  customerHelpMessage,
+  totalAmount,
   restoLat,
   restoLng,
   sessionToken,
@@ -27,6 +41,13 @@ export default function ReturnToRestaurantCard({
   const hasCoords =
     restoLat != null && restoLng != null && Number.isFinite(restoLat) && Number.isFinite(restoLng);
   const href = hasCoords ? buildGoogleMapsDirUrl({ lat: restoLat, lng: restoLng }) : '#';
+
+  const displayName = customerName?.trim() || 'Name unavailable';
+  const displayPhone = customerPhone?.trim() || null;
+  const displayReason = cancelReason?.trim() || null;
+  const displayHelpMessage = customerHelpMessage?.trim() || null;
+  const displayTotal =
+    totalAmount != null && Number.isFinite(totalAmount) ? totalAmount : null;
 
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -63,6 +84,58 @@ export default function ReturnToRestaurantCard({
           </p>
         </div>
       </div>
+
+      <div className="mb-4 rounded-xl bg-[#252525] border border-[#363636] p-4 space-y-2">
+        <div className="flex items-center justify-between gap-3 text-xs font-semibold">
+          <span className="text-[#9C9C9C] font-medium tracking-wide">Order</span>
+          <span data-testid={`return-order-id-${orderId}`} className="text-white font-mono">
+            {formatFriendlyId(friendlyId, orderId)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-3 text-xs font-semibold">
+          <span className="text-[#9C9C9C] font-medium tracking-wide">Customer</span>
+          <span data-testid={`return-customer-${orderId}`} className="text-white text-right">
+            {displayName}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-3 text-xs font-semibold">
+          <span className="text-[#9C9C9C] font-medium tracking-wide">Phone</span>
+          {displayPhone ? (
+            <a
+              data-testid={`return-phone-${orderId}`}
+              href={`tel:${displayPhone}`}
+              className="text-[#3AB757] font-bold flex items-center gap-1.5 hover:underline"
+            >
+              <Phone size={12} /> {displayPhone}
+            </a>
+          ) : (
+            <span data-testid={`return-phone-${orderId}`} className="text-[#696969]">
+              Phone unavailable
+            </span>
+          )}
+        </div>
+        {displayTotal != null && (
+          <div className="flex items-center justify-between gap-3 text-xs font-semibold">
+            <span className="text-[#9C9C9C] font-medium tracking-wide">Order total</span>
+            <span data-testid={`return-total-${orderId}`} className="text-white">
+              ₹{displayTotal}
+            </span>
+          </div>
+        )}
+        {displayReason && (
+          <p data-testid={`return-cancel-reason-${orderId}`} className="text-xs text-[#D4D4D4] pt-1">
+            <span className="text-[#9C9C9C] font-medium">Reason: </span>
+            {displayReason}
+          </p>
+        )}
+        {displayHelpMessage && (
+          <p data-testid={`return-help-message-${orderId}`} className="text-xs text-[#D4D4D4]">
+            <span className="text-[#9C9C9C] font-medium">Customer note: </span>
+            {displayHelpMessage}
+          </p>
+        )}
+      </div>
+
       <a
         href={href}
         target="_blank"

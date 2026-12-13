@@ -13,6 +13,7 @@ import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } fr
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
 import { haversineKm, type LatLng } from '@/lib/batch';
+import type { RiderPendingReturn } from '@/app/actions/riderActions';
 
 
 
@@ -56,7 +57,7 @@ interface TerminalViewProps {
   onStartRiding: (orderId: string) => void;
   onDelivered: (orderId: string, deliveryCode?: string) => Promise<{ success: boolean; error?: string }>;
   onAcceptBroadcast: () => void;
-  pendingReturns?: { returnId: string; orderId: string; createdAt: string | null }[];
+  pendingReturns?: RiderPendingReturn[];
   restoLat?: number | null;
   restoLng?: number | null;
   onReturnVerified?: () => void;
@@ -459,6 +460,12 @@ export default function TerminalView({
             <ReturnToRestaurantCard
               key={r.returnId}
               orderId={r.orderId}
+              friendlyId={r.friendlyId}
+              customerName={r.customerName}
+              customerPhone={r.customerPhone}
+              cancelReason={r.cancelReason}
+              customerHelpMessage={r.customerHelpMessage}
+              totalAmount={r.totalAmount}
               restoLat={restoLat ?? null}
               restoLng={restoLng ?? null}
               sessionToken={sessionToken}

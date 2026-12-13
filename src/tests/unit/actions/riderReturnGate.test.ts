@@ -47,7 +47,21 @@ function chain(final: QueryFinal, onUpdate?: () => void) {
   return q;
 }
 
-type ReturnRow = { id: string; order_id: string; created_at: string | null };
+interface ReturnOrderIdentity {
+  friendly_id: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  cancel_reason: string | null;
+  customer_help_message: string | null;
+  total_amount: number | string | null;
+}
+
+type ReturnRow = {
+  id: string;
+  order_id: string;
+  created_at: string | null;
+  orders?: ReturnOrderIdentity | ReturnOrderIdentity[] | null;
+};
 
 function programDb(opts: {
   pendingReturns: ReturnRow[];
@@ -252,7 +266,74 @@ describe('rider profile lock (Ticket 11)', () => {
     programDb({ pendingReturns: [{ id: 'ret1', order_id: ORDER_ID, created_at: nowIso }] });
 
     const rows = await getRiderPendingReturns('session-token');
-    expect(rows).toEqual([{ returnId: 'ret1', orderId: ORDER_ID, createdAt: nowIso }]);
+    expect(rows).toEqual([{
+      returnId: 'ret1',
+      orderId: ORDER_ID,
+      createdAt: nowIso,
+      friendlyId: null,
+      customerName: null,
+      customerPhone: null,
+      cancelReason: null,
+      customerHelpMessage: null,
+      totalAmount: null,
+    }]);
+  });
+
+  it('getRiderPendingReturns carries the order identity for the return card', async () => {
+    programDb({
+      pendingReturns: [{
+        id: 'ret1',
+        order_id: ORDER_ID,
+        created_at: nowIso,
+        orders: {
+          friendly_id: 'AB-1042',
+          customer_name: 'Asha Verma',
+          customer_phone: '9876543210',
+          cancel_reason: 'Customer cancelled after pickup',
+          customer_help_message: 'Please hand it back at the counter',
+          total_amount: '349.50',
+        },
+      }],
+    });
+
+    const rows = await getRiderPendingReturns('session-token');
+    expect(rows).toEqual([{
+      returnId: 'ret1',
+      orderId: ORDER_ID,
+      createdAt: nowIso,
+      friendlyId: 'AB-1042',
+      customerName: 'Asha Verma',
+      customerPhone: '9876543210',
+      cancelReason: 'Customer cancelled after pickup',
+      customerHelpMessage: 'Please hand it back at the counter',
+      totalAmount: 349.5,
+    }]);
+  });
+
+  it('getRiderPendingReturns handles an array-shaped order embed', async () => {
+    programDb({
+      pendingReturns: [{
+        id: 'ret1',
+        order_id: ORDER_ID,
+        created_at: nowIso,
+        orders: [{
+          friendly_id: 'ARR-1',
+          customer_name: 'Array Customer',
+          customer_phone: '9000000000',
+          cancel_reason: null,
+          customer_help_message: null,
+          total_amount: 10,
+        }],
+      }],
+    });
+
+    const rows = await getRiderPendingReturns('session-token');
+    expect(rows[0]).toMatchObject({
+      friendlyId: 'ARR-1',
+      customerName: 'Array Customer',
+      customerPhone: '9000000000',
+      totalAmount: 10,
+    });
   });
 
   it('getRiderPendingReturns is empty for an invalid session', async () => {
