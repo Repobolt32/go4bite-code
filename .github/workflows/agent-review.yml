@@ -48,6 +48,9 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # The PR is opened by the Claude App; without this the action refuses
+          # the run: "Workflow initiated by non-human actor: claude (type: Bot)".
+          allowed_bots: "claude"
           claude_args: |
             --model opencode-go/deepseek-v4.1-flash
             --effort high
