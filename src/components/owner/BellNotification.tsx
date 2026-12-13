@@ -9,10 +9,15 @@ import { formatFriendlyId } from '@/lib/formatFriendlyId';
 interface BellNotificationProps {
   orders: OrderRecord[];
   onAccept: (orderId: string) => void | Promise<void>;
+  /** Canonical delivery_enabled state — offline shows a silent badge only. */
+  audioEnabled: boolean;
 }
 
-export default function BellNotification({ orders, onAccept }: BellNotificationProps) {
+export default function BellNotification({ orders, onAccept, audioEnabled }: BellNotificationProps) {
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const [tabHidden, setTabHidden] = useState(
+    () => typeof document !== 'undefined' && document.hidden,
+  );
   // Without this, a slow accept (e.g. Google Maps route lookup) leaves the
   // button looking dead with no feedback, inviting a double-click that fires
   // a second concurrent accept for the same order.
@@ -32,6 +37,16 @@ export default function BellNotification({ orders, onAccept }: BellNotificationP
     }
   };
   const hasConfirmedOrders = orders.some(o => o.order_status === 'confirmed' && !dismissed.has(o.id));
+  const shouldRing = hasConfirmedOrders && audioEnabled && !tabHidden;
+
+  // A backgrounded tab must not keep ringing; the layout poll refreshes on
+  // visibility restore, which re-renders the still-actionable orders.
+  useEffect(() => {
+    const syncVisibility = () => setTabHidden(document.hidden);
+    syncVisibility();
+    document.addEventListener('visibilitychange', syncVisibility);
+    return () => document.removeEventListener('visibilitychange', syncVisibility);
+  }, []);
 
   // Audio loop: play bell sound continuously while confirmed orders exist
   useEffect(() => {
@@ -39,10 +54,10 @@ export default function BellNotification({ orders, onAccept }: BellNotificationP
     const isElectron = typeof window !== 'undefined' && !!(window as unknown as { electronAPI?: unknown }).electronAPI;
     if (isElectron) return;
 
-    if (hasConfirmedOrders) {
+    if (shouldRing) {
       const audio = new Audio('/audio/new-order.mp3');
       audio.loop = true;
-      
+
       const playPromise = audio.play();
       if (playPromise !== undefined) {
         playPromise.catch(error => {
@@ -55,7 +70,7 @@ export default function BellNotification({ orders, onAccept }: BellNotificationP
         audio.currentTime = 0;
       };
     }
-  }, [hasConfirmedOrders]);
+  }, [shouldRing]);
 
   if (!hasConfirmedOrders) return null;
 

@@ -10,6 +10,7 @@ import { AnimatePresence } from 'framer-motion';
 import type { OrderRecord } from '@/types/orders';
 import { toOrderRecord } from '@/types/orders';
 import { mergeOwnerOrders, resolveOrdersCursor } from '@/lib/ownerOrderColumns';
+import { emitDeliveryStatus, subscribeDeliveryStatus } from '@/lib/deliveryStatus';
 import { ChefHat, Truck, Bell, Undo2 } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { printReceipt, canPrint, PRINT_SKIPPED } from '@/lib/printing/client';
@@ -43,6 +44,10 @@ export default function OwnerDashboardClient({
   // ReturnControl card. Kept as a Set so OrderCard can look up in O(1).
   const [pendingReturnIds, setPendingReturnIds] = useState<Set<string>>(new Set());
   useEffect(() => { setPrintReady(canPrint()); }, []);
+
+  // The admin layout header owns the other online toggle; mirror its changes
+  // so both controls and the layout bell agree on the same setting.
+  useEffect(() => subscribeDeliveryStatus(setOnline), []);
 
   // Active ?q= search, read through a ref so the 15s poll effect below keeps
   // its [] deps (no interval teardown per keystroke) yet always polls with
@@ -457,9 +462,13 @@ export default function OwnerDashboardClient({
   const handleToggleOnline = useCallback(async (newState: boolean) => {
     setToggleLoading(true);
     setOnline(newState); // Optimistic
+    // Same-tab broadcast: the layout bell must silence the moment we go
+    // offline, not on its next poll.
+    emitDeliveryStatus(newState);
     const result = await toggleOnlineStatus(newState);
     if (!result.success) {
       setOnline(!newState); // Rollback
+      emitDeliveryStatus(!newState);
       push('Failed to update status', 'error');
     }
     setToggleLoading(false);
