@@ -1,7 +1,17 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import OrderTracker from '@/components/OrderTracker';
+
+vi.mock('@/components/LiveRiderMap', () => ({
+  default: ({ riderLat, riderLng }: { riderLat: number | null; riderLng: number | null }) => (
+    <div
+      data-testid="live-rider-map"
+      data-rider-lat={riderLat ?? ''}
+      data-rider-lng={riderLng ?? ''}
+    />
+  ),
+}));
 
 const hoisted = vi.hoisted(() => ({
   getRiderLocationForOrder: vi.fn(),
@@ -82,5 +92,51 @@ describe('OrderTracker rider tracking source (P1)', () => {
       expect(hoisted.getRiderLocationForOrder).toHaveBeenCalledWith('order-1');
     });
     expect(hoisted.channel).not.toHaveBeenCalled();
+  });
+
+  it('shows a newly stored fix within the next 10 s poll', async () => {
+    vi.useFakeTimers();
+    try {
+      const t0 = new Date('2026-12-13T12:00:00.000Z');
+      const first = {
+        success: true as const,
+        riderId: 'rider-123',
+        location: { lat: 24.79, lng: 85.01 },
+        locationTs: t0.toISOString(),
+      };
+      const moved = {
+        success: true as const,
+        riderId: 'rider-123',
+        location: { lat: 24.795, lng: 85.015 },
+        locationTs: new Date(t0.getTime() + 10_000).toISOString(),
+      };
+      hoisted.getRiderLocationForOrder
+        .mockResolvedValueOnce(first)
+        .mockResolvedValue(moved);
+
+      render(
+        <OrderTracker
+          orderId="order-1"
+          initialStatus="out_for_delivery"
+          orderLat={24.8}
+          orderLng={85.02}
+        />,
+      );
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      fireEvent.click(screen.getByTestId('show-map-button'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+
+      expect(screen.getByTestId('live-rider-map').getAttribute('data-rider-lat')).toBe('24.79');
+
+      // A writer stores the rider's new fix; the next poll (10 s) must render
+      // it, not keep the stale pin for another minute.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+
+      expect(screen.getByTestId('live-rider-map').getAttribute('data-rider-lat')).toBe('24.795');
+      expect(screen.getByTestId('live-rider-map').getAttribute('data-rider-lng')).toBe('85.015');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

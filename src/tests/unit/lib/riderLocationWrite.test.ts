@@ -1,4 +1,4 @@
-﻿import { describe, it, expect, beforeEach, vi } from 'vitest';
+﻿import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { encodePolyline } from '@/lib/polyline';
 import { haversineKm, ROAD_FACTOR_KM } from '@/lib/batch';
 
@@ -197,7 +197,113 @@ describe('recordRiderLocation', () => {
       rejected: true,
       error: 'Location update rejected: impossible travel speed',
     });
-    expect(hoisted.rpc).not.toHaveBeenCalled();
+    expect(hoisted.rpc).not.toHaveBeenCalledWith('record_rider_location', expect.anything());
+  });
+});
+
+// Issue #104: the moving cadence is time-bounded, and the velocity guard must
+// measure elapsed time on ONE clock (the DB clock that stamps
+// riders.location_updated_at).
+describe('issue #104 — bounded cadence and one-clock speed guard', () => {
+  const T0 = Date.parse('2026-12-13T12:00:00.000Z');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    hoisted.rpc.mockResolvedValue({ error: null });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Rider row that the test mutates to simulate each accepted write. */
+  function mutableRider(initial: { lat: number; lng: number }, stampMs: number): QueryResult {
+    return {
+      data: {
+        current_location: initial,
+        location_updated_at: new Date(stampMs).toISOString(),
+      },
+      error: null,
+    };
+  }
+
+  function routeMutableRider(riderState: QueryResult) {
+    hoisted.from.mockImplementation((table: string) =>
+      table === 'riders' ? riderQuery(riderState) : ordersQuery({ data: [], error: null }),
+    );
+  }
+
+  it('stores sub-25 m movement at the bounded 10 s cadence', async () => {
+    const riderState = mutableRider({ lat: 24.79, lng: 85.01 }, T0);
+    routeMutableRider(riderState);
+
+    let dbNow = T0;
+    const accepted: Array<{ lat: number; lng: number }> = [];
+    hoisted.rpc.mockImplementation((fn: string, args?: Record<string, unknown>) => {
+      if (fn === 'db_now') {
+        return Promise.resolve({ data: new Date(dbNow).toISOString(), error: null });
+      }
+      if (fn === 'record_rider_location' && args) {
+        accepted.push({ lat: args.p_lat as number, lng: args.p_lng as number });
+      }
+      return Promise.resolve({ error: null });
+    });
+
+    // Three samples ~20 m apart (below the old 25 m client gate), one per
+    // 10 s upload interval. Each must reach the writer and be stored.
+    let lat = 24.79;
+    for (let step = 1; step <= 3; step += 1) {
+      dbNow = T0 + step * 10_000;
+      lat = Number((lat + 0.00018).toFixed(5));
+      const result = await recordRiderLocation('rider-1', lat, 85.01);
+      expect(result).toEqual({ success: true });
+      // Simulate the atomic RPC persisting the fix.
+      riderState.data = {
+        current_location: { lat, lng: 85.01 },
+        location_updated_at: new Date(dbNow).toISOString(),
+      };
+    }
+
+    expect(accepted).toHaveLength(3);
+    expect(accepted[2]).toEqual({ lat, lng: 85.01 });
+  });
+
+  it('rejects a teleport without delaying the next legitimate fix under clock skew', async () => {
+    // The app server's clock is two minutes BEHIND the DB clock. The old guard
+    // compared Date.now() with the DB-stamped fix, saw a negative interval, and
+    // rejected every real move over 50 m until the clocks caught up.
+    vi.spyOn(Date, 'now').mockReturnValue(T0 - 120_000);
+
+    const riderState = mutableRider({ lat: 24.79, lng: 85.01 }, T0);
+    routeMutableRider(riderState);
+
+    const dbClock = [T0 + 10_000, T0 + 20_000];
+    hoisted.rpc.mockImplementation((fn: string) => {
+      if (fn === 'db_now') {
+        const next = dbClock.length > 1 ? dbClock.shift()! : dbClock[0];
+        return Promise.resolve({ data: new Date(next).toISOString(), error: null });
+      }
+      return Promise.resolve({ error: null });
+    });
+
+    // ~3.2 km in 10 s (~1150 km/h): impossible, so nothing is written.
+    const teleport = await recordRiderLocation('rider-1', 24.79, 85.0415);
+    expect(teleport).toEqual({
+      success: false,
+      rejected: true,
+      error: 'Location update rejected: impossible travel speed',
+    });
+    expect(hoisted.rpc).not.toHaveBeenCalledWith('record_rider_location', expect.anything());
+    expect(hoisted.rpc).toHaveBeenCalledWith('db_now');
+
+    // One sample later the genuine fix is ~100 m from the last trusted point —
+    // ~18 km/h over 20 s. It must be stored on the next interval.
+    const legit = await recordRiderLocation('rider-1', 24.79, 85.011);
+    expect(legit).toEqual({ success: true });
+    expect(hoisted.rpc).toHaveBeenCalledWith(
+      'record_rider_location',
+      expect.objectContaining({ p_rider_id: 'rider-1', p_lat: 24.79, p_lng: 85.011 }),
+    );
   });
 });
 

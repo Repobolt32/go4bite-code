@@ -57,7 +57,8 @@ public class LocationSyncService extends Service {
     public static final String EXTRA_STATIONARY_HEARTBEAT_MILLIS = "stationaryHeartbeatMillis";
 
     public static final int DEFAULT_INTERVAL_MILLIS = 8000;
-    public static final int DEFAULT_DISTANCE_METERS = 10;
+    /** 0 = time-bounded cadence; a distance gate would suppress slow movement. */
+    public static final int DEFAULT_DISTANCE_METERS = 0;
     public static final int DEFAULT_STATIONARY_HEARTBEAT_MILLIS = 60000;
 
     private static final String CHANNEL_ID = "Resto_location_sync";
@@ -179,12 +180,13 @@ public class LocationSyncService extends Service {
         int distance = intent.getIntExtra(EXTRA_DISTANCE_METERS, DEFAULT_DISTANCE_METERS);
         int heartbeatMillis = intent.getIntExtra(EXTRA_STATIONARY_HEARTBEAT_MILLIS, DEFAULT_STATIONARY_HEARTBEAT_MILLIS);
 
-        // Moving cadence (unchanged): 25 m gate keeps the fast upload rate while
-        // the rider moves. Stationary, the fused provider delivers NO callback for
-        // this request — measured 0 uploads for 117+ s parked at the delivery pin.
+        // Moving cadence: time-bounded, not distance-gated. A non-zero minimum
+        // distance suppressed sub-threshold movement until the heartbeat,
+        // freezing the customer map for ~60 s (issue #104). With distance = 0
+        // the fused provider delivers every `interval`, moving or parked.
         LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, interval)
                 .setMinUpdateIntervalMillis(interval)
-                .setMinUpdateDistanceMeters((float) distance)
+                .setMinUpdateDistanceMeters(Math.max(0f, (float) distance))
                 .setWaitForAccurateLocation(false)
                 .build();
 
@@ -202,8 +204,7 @@ public class LocationSyncService extends Service {
         // heartbeatMillis and uploads an unchanged position, so the customer map
         // ages honestly while the rider is parked. The elapsed guard below keeps
         // it silent whenever the moving cadence already delivered a fix inside the
-        // heartbeat window — the heartbeat only fires when no movement threshold
-        // was met.
+        // heartbeat window, so the two requests never double-post.
         LocationRequest heartbeatRequest = null;
         if (heartbeatMillis > 0) {
             heartbeatRequest = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, heartbeatMillis)

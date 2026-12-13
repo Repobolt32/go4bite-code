@@ -66,9 +66,9 @@ describe('VC-5.3 rider GPS velocity cap', () => {
     expect(result.success).toBe(false);
     expect(result.rejected).toBe(true);
     expect(result.error).toMatch(/speed|travel/i);
-    // No RPC means riders.current_location, rider_locations and the order ETA
-    // stamps are all unchanged.
-    expect(hoisted.rpc).not.toHaveBeenCalled();
+    // No position write means riders.current_location, rider_locations and the
+    // order ETA stamps are all unchanged (db_now is a read, not a write).
+    expect(hoisted.rpc).not.toHaveBeenCalledWith('record_rider_location', expect.anything());
   });
 
   it('accepts a legitimate <=120 km/h ping', async () => {

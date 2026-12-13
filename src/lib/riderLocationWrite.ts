@@ -16,6 +16,28 @@ const MAX_RIDER_SPEED_KMH = 120;
 /** Ignore distance below this when clocks show no elapsed time (GPS jitter). */
 const ZERO_ELAPSED_TOLERANCE_KM = 0.05;
 
+/**
+ * "Now" on the database clock — the same clock that stamps
+ * riders.location_updated_at. Measuring the interval from one clock source
+ * stops app-server clock skew from fabricating a zero/negative elapsed time,
+ * which used to reject every genuine move until the app clock caught up
+ * (issue #104). Falls back to the app clock when db_now() is unavailable.
+ */
+async function dbNowMs(): Promise<number> {
+  try {
+    const { data, error } = await supabaseAdmin.rpc('db_now');
+    if (error) {
+      logger.warn('recordRiderLocation: db_now() unavailable, falling back to app clock:', error.message);
+    } else if (typeof data === 'string') {
+      const ms = Date.parse(data);
+      if (Number.isFinite(ms)) return ms;
+    }
+  } catch (err) {
+    logger.warn('recordRiderLocation: db_now() call failed, falling back to app clock:', err);
+  }
+  return Date.now();
+}
+
 interface ActiveTripRow {
   id: string;
   route_polyline: string | null;
@@ -57,13 +79,20 @@ export async function recordRiderLocation(
     if (typeof prevLat === 'number' && typeof prevLng === 'number' && Number.isFinite(prevLat) && Number.isFinite(prevLng)) {
       const prevMs = typeof prevStamp === 'string' ? Date.parse(prevStamp) : NaN;
       if (Number.isFinite(prevMs)) {
-        const elapsedHours = (Date.now() - prevMs) / 3_600_000;
+        // Both sides of the interval come from the DB clock: the stored stamp
+        // was written by the DB trigger and dbNowMs() reads the DB clock.
+        const elapsedHours = Math.max(0, (await dbNowMs()) - prevMs) / 3_600_000;
         const km = haversineKm({ lat: prevLat, lng: prevLng }, { lat, lng });
         const impossible =
           elapsedHours > 0
             ? km / elapsedHours > MAX_RIDER_SPEED_KMH
             : km > ZERO_ELAPSED_TOLERANCE_KM;
         if (impossible) {
+          // A rejection writes nothing — the trust anchor stays at the last
+          // accepted fix. Because elapsed is measured from that anchor on the
+          // DB clock, elapsed keeps growing for the next ping, so a rejected
+          // jump cannot delay the next legitimate fix beyond one upload
+          // interval (the previous app-clock comparison could freeze it).
           logger.warn(
             `recordRiderLocation: rejected ping for rider ${riderId} — ${km.toFixed(2)} km in ${(elapsedHours * 3600).toFixed(0)} s`,
           );
