@@ -66,6 +66,7 @@ const baseData: RiderEarningsSummary = {
     { orderId: 'order-d4', reference: 'D4', at: '2026-11-07T06:30:00.000Z', amount: 25 },
     { orderId: 'order-d5', reference: 'D5', at: '2026-11-06T06:30:00.000Z', amount: 30 },
   ],
+  cancelledOrders: [],
   settlement: null,
   outstandingPenaltyDebt: 0,
   unappliedPenaltyTotal: 0,
@@ -162,6 +163,80 @@ describe('EarningsView', () => {
     expect(rows[4]).toHaveTextContent('Penalty');
   });
 
+  it('shows cancelled-after-pickup pay as a line item and activity rows per period', async () => {
+    vi.setSystemTime(new Date('2026-11-11T12:00:00+05:30'));
+    mocks.getRiderEarningHistory.mockResolvedValue({
+      success: true,
+      data: {
+        ...baseData,
+        weekDays: [
+          { date: '2026-11-09', deliveredEarnings: 0, cancelledEarnings: 10, otherEarnings: 0, penaltyTotal: 0, netTotal: 10, deliveries: 0 },
+          { date: '2026-11-10', ...zero },
+          { date: '2026-11-11', deliveredEarnings: 60, cancelledEarnings: 30, otherEarnings: 0, penaltyTotal: 25, netTotal: 65, deliveries: 1 },
+          { date: '2026-11-12', ...zero },
+          { date: '2026-11-13', ...zero },
+          { date: '2026-11-14', ...zero },
+          { date: '2026-11-15', ...zero },
+        ],
+        monthWeeks: [
+          { startDate: '2026-11-01', endDate: '2026-11-01', label: 'W1', ...zero },
+          { startDate: '2026-11-02', endDate: '2026-11-08', label: 'W2', deliveredEarnings: 0, cancelledEarnings: 20, otherEarnings: 0, penaltyTotal: 0, netTotal: 20, deliveries: 0 },
+          { startDate: '2026-11-09', endDate: '2026-11-15', label: 'W3', deliveredEarnings: 60, cancelledEarnings: 40, otherEarnings: 0, penaltyTotal: 25, netTotal: 75, deliveries: 1 },
+          { startDate: '2026-11-16', endDate: '2026-11-22', label: 'W4', ...zero },
+          { startDate: '2026-11-23', endDate: '2026-11-29', label: 'W5', ...zero },
+          { startDate: '2026-11-30', endDate: '2026-11-30', label: 'W6', ...zero },
+        ],
+        penalties: [
+          { id: 'p-today', orderId: 'order-p1', reference: 'P1', at: '2026-11-11T06:00:00.000Z', amount: 25, reason: 'Late handback' },
+        ],
+        recentOrders: [
+          { orderId: 'order-d1', reference: 'D1', at: '2026-11-11T05:30:00.000Z', amount: 60 },
+        ],
+        cancelledOrders: [
+          { orderId: 'order-c1', reference: 'C1', at: '2026-11-11T05:00:00.000Z', amount: 30 },
+          { orderId: 'order-c2', reference: 'C2', at: '2026-11-09T03:00:00.000Z', amount: 10 },
+          { orderId: 'order-c3', reference: 'C3', at: '2026-11-02T05:00:00.000Z', amount: 20 },
+        ],
+        settlement: null,
+        outstandingPenaltyDebt: 0,
+        unappliedPenaltyTotal: 0,
+      },
+    });
+    await renderView();
+
+    // Month (default): W2 ₹20 + W3 ₹40.
+    expect(within(screen.getByTestId('cancelled-earnings')).getByText('₹60')).toBeInTheDocument();
+    const monthRows = within(screen.getByTestId('recent-activity')).getAllByTestId(/^activity-/);
+    expect(monthRows).toHaveLength(5);
+    const monthCancelled = monthRows.find((row) => row.textContent?.includes('#C1'));
+    expect(monthCancelled).toHaveTextContent('Cancelled');
+    expect(monthCancelled).toHaveTextContent('+₹30');
+    expect(monthCancelled).not.toHaveTextContent('−₹30');
+    expect(monthRows.some((row) => row.textContent?.includes('#D1') && row.textContent?.includes('Delivered'))).toBe(true);
+    expect(monthRows.some((row) => row.textContent?.includes('#P1') && row.textContent?.includes('Penalty'))).toBe(true);
+
+    // Week: 11-09 ₹10 + 11-11 ₹30; the prior-week cancel drops out.
+    await act(async () => { fireEvent.click(screen.getByTestId('period-week')); });
+    expect(within(screen.getByTestId('cancelled-earnings')).getByText('₹40')).toBeInTheDocument();
+    const weekRows = within(screen.getByTestId('recent-activity')).getAllByTestId(/^activity-/);
+    expect(weekRows).toHaveLength(4);
+    expect(weekRows.some((row) => row.textContent?.includes('#C3'))).toBe(false);
+
+    // Day: only today's ₹30 cancel.
+    await act(async () => { fireEvent.click(screen.getByTestId('period-day')); });
+    expect(within(screen.getByTestId('cancelled-earnings')).getByText('₹30')).toBeInTheDocument();
+    const dayRows = within(screen.getByTestId('recent-activity')).getAllByTestId(/^activity-/);
+    expect(dayRows).toHaveLength(3);
+    expect(dayRows.some((row) => row.textContent?.includes('#C2'))).toBe(false);
+
+    // Payout math still includes cancelled pay: gross ₹100 − penalties ₹25 = ₹75.
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+    const card = screen.getByTestId('payout-card');
+    expect(within(card).getByTestId('final-payable')).toHaveTextContent('₹75');
+    expect(within(card).getByText('₹100')).toBeInTheDocument();
+    expect(within(card).getByText('−₹25')).toBeInTheDocument();
+  });
+
   it('shows the empty activity state and hides a zero penalty strip', async () => {
     mocks.getRiderEarningHistory.mockResolvedValue({
       success: true,
@@ -175,6 +250,7 @@ describe('EarningsView', () => {
         })),
         penalties: [],
         recentOrders: [],
+        cancelledOrders: [],
         settlement: null,
         outstandingPenaltyDebt: 0,
       },

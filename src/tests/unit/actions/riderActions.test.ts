@@ -2155,6 +2155,35 @@ describe('riderActions', () => {
       expect(data.weekDays[0].deliveredEarnings).toBe(48 + 20 * 10);
     });
 
+    it('surfaces paid cancelled-after-pickup orders and hides unpaid ones', async () => {
+      vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+      mocks.mockFrom
+        .mockReturnValueOnce(historyChain({ data: [] }))
+        .mockReturnValueOnce(returnsChain({ data: [] }))
+        .mockReturnValueOnce(cancelledChain({
+          data: [
+            { id: 'c-new', friendly_id: 'C2', rider_earning: 35, updated_at: '2026-11-09T05:00:00.000Z' },
+            { id: 'c-old', friendly_id: 'C1', rider_earning: 49, updated_at: '2026-11-09T04:00:00.000Z' },
+            { id: 'c-zero', friendly_id: 'C0', rider_earning: 0, updated_at: '2026-11-09T06:00:00.000Z' },
+            { id: 'c-null', friendly_id: 'C9', rider_earning: null, updated_at: '2026-11-09T07:00:00.000Z' },
+          ],
+        }))
+        .mockReturnValueOnce(settlementChain({ data: null }))
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }));
+
+      const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
+      const data = result.data!;
+
+      expect(data.cancelledOrders).toEqual([
+        { orderId: 'c-new', reference: 'C2', at: '2026-11-09T05:00:00.000Z', amount: 35 },
+        { orderId: 'c-old', reference: 'C1', at: '2026-11-09T04:00:00.000Z', amount: 49 },
+      ]);
+      // Paid cancels still roll into the bucket; zero/null rows add nothing.
+      expect(data.weekDays[0].cancelledEarnings).toBe(84);
+      expect(data.weekDays[0].netTotal).toBe(84);
+    });
+
     it('matches computeSettlementBreakdown for the same window rows', async () => {
       vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
       const deliveredRows = [
@@ -2163,7 +2192,7 @@ describe('riderActions', () => {
         { id: 'd-3', friendly_id: 'D3', rider_earning: 50, distance_km: 3, delivered_at: '2026-11-09T04:20:00.000Z' },
       ];
       const cancelledRows = [
-        { id: 'c-1', rider_earning: 49, updated_at: '2026-11-09T04:30:00.000Z' },
+        { id: 'c-1', friendly_id: 'C1', rider_earning: 49, updated_at: '2026-11-09T04:30:00.000Z' },
       ];
       const returnRows = [
         {
@@ -2220,6 +2249,10 @@ describe('riderActions', () => {
         netTotal: expected.netTotal,
         deliveries: deliveredRows.length,
       });
+      // The activity rows are additive: settlement math is unchanged.
+      expect(result.data!.cancelledOrders).toEqual([
+        { orderId: 'c-1', reference: 'C1', at: '2026-11-09T04:30:00.000Z', amount: 49 },
+      ]);
     });
 
     it('returns the current-week settlement without a last-week query', async () => {
