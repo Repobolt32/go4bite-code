@@ -1676,6 +1676,22 @@ describe('riderActions', () => {
 
       expect(result).toEqual({ success: false, error: 'DB down' });
     });
+
+    it('#104: marks a velocity-guard rejection so the uploader retries on cadence', async () => {
+      writeMocks.recordRiderLocation.mockResolvedValueOnce({
+        success: false,
+        rejected: true,
+        error: 'Location update rejected: impossible travel speed',
+      });
+
+      const result = await updateLocation('valid_token', VALID_RIDER_ID, 28.6139, 77.209);
+
+      expect(result).toEqual({
+        success: false,
+        rejected: true,
+        error: 'Location update rejected: impossible travel speed',
+      });
+    });
   });
 
   // ─── setRiderOnline ──────────────────────────────────────────────

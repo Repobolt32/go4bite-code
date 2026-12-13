@@ -26,6 +26,26 @@ interface ActiveTripRow {
 }
 
 /**
+ * Authoritative "now" from the DB clock — the same clock that stamps
+ * riders.location_updated_at — so the velocity guard never compares an
+ * app-clock interval with a DB-clock timestamp. Falls back to the app clock
+ * (with a warning) only when db_now() is unavailable.
+ */
+async function dbNowMs(): Promise<number> {
+  try {
+    const { data, error } = await supabaseAdmin.rpc('db_now');
+    if (!error && typeof data === 'string') {
+      const ms = Date.parse(data);
+      if (Number.isFinite(ms)) return ms;
+    }
+    if (error) logger.warn('recordRiderLocation: db_now() unavailable, falling back to app clock:', error.message);
+  } catch (err) {
+    logger.warn('recordRiderLocation: db_now() call failed, falling back to app clock:', err);
+  }
+  return Date.now();
+}
+
+/**
  * Single shared location writer (diagnosis Layer 2).
  *
  * Every location write — the rider dashboard server action, the native/HTTP
@@ -57,13 +77,22 @@ export async function recordRiderLocation(
     if (typeof prevLat === 'number' && typeof prevLng === 'number' && Number.isFinite(prevLat) && Number.isFinite(prevLng)) {
       const prevMs = typeof prevStamp === 'string' ? Date.parse(prevStamp) : NaN;
       if (Number.isFinite(prevMs)) {
-        const elapsedHours = (Date.now() - prevMs) / 3_600_000;
+        // One clock source: location_updated_at is stamped by the DB, so the
+        // elapsed interval must come from the DB too. Mixing clocks made a
+        // skewed app clock reject legitimate fixes for minutes (issue #104).
+        const elapsedHours = ((await dbNowMs()) - prevMs) / 3_600_000;
         const km = haversineKm({ lat: prevLat, lng: prevLng }, { lat, lng });
         const impossible =
           elapsedHours > 0
             ? km / elapsedHours > MAX_RIDER_SPEED_KMH
             : km > ZERO_ELAPSED_TOLERANCE_KM;
         if (impossible) {
+          // A rejection writes nothing: riders.current_location and
+          // riders.location_updated_at stay anchored at the last
+          // plausibility-verified fix. Clients retry on their bounded cadence,
+          // and the elapsed interval now grows on the same clock as the stamp,
+          // so the next fix that is plausible from this anchor is accepted
+          // immediately instead of waiting out clock skew.
           logger.warn(
             `recordRiderLocation: rejected ping for rider ${riderId} — ${km.toFixed(2)} km in ${(elapsedHours * 3600).toFixed(0)} s`,
           );

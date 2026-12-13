@@ -45,7 +45,12 @@ describe('VC-5.3 rider GPS velocity cap', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(Date, 'now').mockReturnValue(NOW);
-    hoisted.rpc.mockResolvedValue({ error: null });
+    // The guard reads the DB clock (db_now) for the elapsed interval; this
+    // fixture keeps it aligned with the app clock the tests describe.
+    hoisted.rpc.mockImplementation((fn: string) => {
+      if (fn === 'db_now') return Promise.resolve({ data: new Date(NOW).toISOString(), error: null });
+      return Promise.resolve({ error: null });
+    });
   });
 
   it('rejects a ping implying >120 km/h and leaves the last trusted location/ETA untouched', async () => {
@@ -66,9 +71,9 @@ describe('VC-5.3 rider GPS velocity cap', () => {
     expect(result.success).toBe(false);
     expect(result.rejected).toBe(true);
     expect(result.error).toMatch(/speed|travel/i);
-    // No RPC means riders.current_location, rider_locations and the order ETA
-    // stamps are all unchanged.
-    expect(hoisted.rpc).not.toHaveBeenCalled();
+    // The writer RPC is never called, so riders.current_location,
+    // rider_locations and the order ETA stamps are all unchanged.
+    expect(hoisted.rpc).not.toHaveBeenCalledWith('record_rider_location', expect.anything());
   });
 
   it('accepts a legitimate <=120 km/h ping', async () => {

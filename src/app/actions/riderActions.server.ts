@@ -901,7 +901,12 @@ export async function markOrderAsDeliveredRider(
   return { success: true };
 }
 
-export async function updateLocation(sessionToken: string, riderId: string, lat: number, lng: number) {
+export async function updateLocation(
+  sessionToken: string,
+  riderId: string,
+  lat: number,
+  lng: number,
+): Promise<{ success: boolean; error?: string; rejected?: boolean }> {
   if (!isValidUUID(riderId)) {
     return { success: false, error: 'Invalid rider ID' };
   }
@@ -922,7 +927,10 @@ export async function updateLocation(sessionToken: string, riderId: string, lat:
 
   const writeResult = await recordRiderLocation(riderId, lat, lng);
   if (!writeResult.success) {
-    return { success: false, error: writeResult.error || 'Location write failed' };
+    const failure = { success: false as const, error: writeResult.error || 'Location write failed' };
+    // Surface the guard's refusal so the uploader retries on its cadence
+    // instead of treating it as a connection failure (issue #104).
+    return writeResult.rejected ? { ...failure, rejected: true as const } : failure;
   }
 
   return { success: true };

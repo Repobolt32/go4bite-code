@@ -197,7 +197,87 @@ describe('recordRiderLocation', () => {
       rejected: true,
       error: 'Location update rejected: impossible travel speed',
     });
-    expect(hoisted.rpc).not.toHaveBeenCalled();
+    expect(hoisted.rpc).not.toHaveBeenCalledWith('record_rider_location', expect.anything());
+  });
+
+  it('#104: accepts and stores a movement step smaller than the old 25 m gate', async () => {
+    const prevStamp = new Date(Date.now() - 10_000).toISOString();
+    routeTables(
+      ordersQuery({ data: [], error: null }),
+      { data: { current_location: { lat: 24.79, lng: 85.01 }, location_updated_at: prevStamp }, error: null },
+    );
+
+    // ~11 m north after 10 s (~4 km/h) — below the old 25 m uploader gate.
+    const result = await recordRiderLocation('rider-1', 24.7901, 85.01);
+
+    expect(result).toEqual({ success: true });
+    expect(hoisted.rpc).toHaveBeenCalledWith('record_rider_location', {
+      p_rider_id: 'rider-1',
+      p_lat: 24.7901,
+      p_lng: 85.01,
+      p_order_stamps: [],
+    });
+  });
+
+  it('#104: measures elapsed on the DB clock, so app-clock skew cannot freeze a legitimate fix', async () => {
+    const dbNow = Date.parse('2026-12-13T12:00:00.000Z');
+    const prevStamp = new Date(dbNow - 10_000).toISOString();
+    routeTables(
+      ordersQuery({ data: [], error: null }),
+      { data: { current_location: { lat: 24.79, lng: 85.01 }, location_updated_at: prevStamp }, error: null },
+    );
+    hoisted.rpc.mockImplementation((fn: string) => {
+      if (fn === 'db_now') return Promise.resolve({ data: new Date(dbNow).toISOString(), error: null });
+      return Promise.resolve({ error: null });
+    });
+    // App clock five minutes behind the DB clock: the old mixed-clock guard
+    // saw negative elapsed and rejected ~101 m of legitimate movement.
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(dbNow - 5 * 60_000);
+    try {
+      const result = await recordRiderLocation('rider-1', 24.79, 85.011);
+
+      expect(result).toEqual({ success: true });
+      expect(hoisted.rpc).toHaveBeenCalledWith('db_now');
+      expect(hoisted.rpc).toHaveBeenCalledWith(
+        'record_rider_location',
+        expect.objectContaining({ p_lat: 24.79, p_lng: 85.011 }),
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('#104: a rejected teleport cannot delay the next plausible fix beyond one cadence', async () => {
+    const t0 = Date.parse('2026-12-13T12:00:00.000Z');
+    let dbNow = t0 + 10_000;
+    hoisted.rpc.mockImplementation((fn: string) => {
+      if (fn === 'db_now') return Promise.resolve({ data: new Date(dbNow).toISOString(), error: null });
+      return Promise.resolve({ error: null });
+    });
+    routeTables(
+      ordersQuery({ data: [], error: null }),
+      { data: { current_location: { lat: 24.79, lng: 85.01 }, location_updated_at: new Date(t0).toISOString() }, error: null },
+    );
+
+    // 10 s after the anchor, a ~2 km jump (~727 km/h) is refused.
+    const rejected = await recordRiderLocation('rider-1', 24.79, 85.03);
+    expect(rejected).toEqual({
+      success: false,
+      rejected: true,
+      error: 'Location update rejected: impossible travel speed',
+    });
+    expect(hoisted.rpc).not.toHaveBeenCalledWith('record_rider_location', expect.anything());
+
+    // One cadence later (~300 m in 20 s ≈ 54 km/h) is plausible from the
+    // unchanged anchor and is accepted immediately.
+    dbNow = t0 + 20_000;
+    const accepted = await recordRiderLocation('rider-1', 24.79, 85.013);
+
+    expect(accepted).toEqual({ success: true });
+    expect(hoisted.rpc).toHaveBeenCalledWith(
+      'record_rider_location',
+      expect.objectContaining({ p_lat: 24.79, p_lng: 85.013 }),
+    );
   });
 });
 

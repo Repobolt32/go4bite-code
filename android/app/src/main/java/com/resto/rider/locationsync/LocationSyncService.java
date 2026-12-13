@@ -179,9 +179,10 @@ public class LocationSyncService extends Service {
         int distance = intent.getIntExtra(EXTRA_DISTANCE_METERS, DEFAULT_DISTANCE_METERS);
         int heartbeatMillis = intent.getIntExtra(EXTRA_STATIONARY_HEARTBEAT_MILLIS, DEFAULT_STATIONARY_HEARTBEAT_MILLIS);
 
-        // Moving cadence (unchanged): 25 m gate keeps the fast upload rate while
-        // the rider moves. Stationary, the fused provider delivers NO callback for
-        // this request — measured 0 uploads for 117+ s parked at the delivery pin.
+        // Moving cadence (issue #104): time-bounded, not distance-gated. The app
+        // passes distanceFilterMeters = 0, so the fused provider delivers a fix
+        // every interval regardless of how far the rider moved. The previous
+        // 25 m gate silently dropped sub-25 m progress until the heartbeat.
         LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, interval)
                 .setMinUpdateIntervalMillis(interval)
                 .setMinUpdateDistanceMeters((float) distance)
@@ -200,10 +201,10 @@ public class LocationSyncService extends Service {
 
         // S3 stationary heartbeat: a second, distance-ungated request ticks every
         // heartbeatMillis and uploads an unchanged position, so the customer map
-        // ages honestly while the rider is parked. The elapsed guard below keeps
-        // it silent whenever the moving cadence already delivered a fix inside the
-        // heartbeat window — the heartbeat only fires when no movement threshold
-        // was met.
+        // ages honestly while the rider is parked. With the moving cadence now
+        // time-bounded this normally stays silent (the elapsed guard below sees a
+        // fresh fix), which is exactly the no-double-post contract; it remains the
+        // backstop if the moving request stalls.
         LocationRequest heartbeatRequest = null;
         if (heartbeatMillis > 0) {
             heartbeatRequest = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, heartbeatMillis)
@@ -288,6 +289,12 @@ public class LocationSyncService extends Service {
                 // Token expired/invalid. Log and keep running; rider must re-login.
                 Logger.warn("LocationSync", "Upload rejected with 401; token may have expired");
                 recordUploadFailure(401);
+            } else if (code == 400) {
+                // Per-sample refusal (e.g. the server's impossible-travel guard).
+                // The next fix is retried on the normal cadence; counting this as
+                // a connection failure would warn the rider and flip them offline
+                // after 3 samples, stopping the very retries that recover.
+                Logger.warn("LocationSync", "Upload refused with HTTP 400; retrying on next fix");
             } else if (code >= 400) {
                 Logger.warn("LocationSync", "Upload failed with HTTP " + code);
                 recordUploadFailure(code);
