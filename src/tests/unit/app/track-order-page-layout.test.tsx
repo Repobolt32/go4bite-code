@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, fireEvent } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { OrderRecord } from '@/types/orders';
 
@@ -32,20 +32,31 @@ vi.mock('next/link', () => ({
   ),
 }));
 
-vi.mock('framer-motion', () => ({
-  motion: new Proxy(
-    {},
-    {
-      get: () =>
-        ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
-          <div {...rest}>{children}</div>,
-    },
-  ),
-  AnimatePresence: ({ children }: { children?: ReactNode }) => <>{children}</>,
-  useDragControls: () => ({ start: vi.fn() }),
-}));
+vi.mock('framer-motion', () => {
+  // One stable component type: returning a fresh function per property access
+  // makes React remount motion subtrees on every render, which would reset
+  // component state (e.g. the revealed map) between polls.
+  const MotionElement = ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+    <div {...rest}>{children}</div>
+  );
+  return {
+    motion: new Proxy({}, { get: () => MotionElement }),
+    AnimatePresence: ({ children }: { children?: ReactNode }) => <>{children}</>,
+    useDragControls: () => ({ start: vi.fn() }),
+  };
+});
 
 vi.mock('@/lib/googleMapsLoader', () => ({ loadGoogleMaps: vi.fn().mockResolvedValue(undefined) }));
+
+vi.mock('@/components/LiveRiderMap', () => ({
+  default: ({ riderLat, riderLng }: { riderLat: number | null; riderLng: number | null }) => (
+    <div
+      data-testid="live-rider-map"
+      data-lat={riderLat ?? ''}
+      data-lng={riderLng ?? ''}
+    />
+  ),
+}));
 
 vi.mock('@/lib/supabase', () => ({
   supabase: {
@@ -213,6 +224,56 @@ describe('Track order page — map background + sheet layout', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
 
       expect(mocks.getOrderTrackingData.mock.calls.length).toBe(callsAfterLoad);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows a newly written rider position within the next 10 s poll', async () => {
+    vi.useFakeTimers();
+    try {
+      const outForDelivery = { ...baseOrder, order_status: 'out_for_delivery', rider_id: 'rider-1' };
+      mocks.getOrderTrackingData
+        .mockResolvedValueOnce({
+          success: true,
+          order: outForDelivery,
+          serverNow: new Date().toISOString(),
+          riderLocation: {
+            success: true,
+            riderId: 'rider-1',
+            location: { lat: 24.801, lng: 85.021 },
+            locationTs: new Date().toISOString(),
+          },
+        })
+        .mockResolvedValue({
+          success: true,
+          order: outForDelivery,
+          serverNow: new Date().toISOString(),
+          riderLocation: {
+            success: true,
+            riderId: 'rider-1',
+            location: { lat: 24.802, lng: 85.022 },
+            locationTs: new Date().toISOString(),
+          },
+        });
+
+      await act(async () => { render(<SingleOrderPage />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      fireEvent.click(screen.getByTestId('show-map-button'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      const map = screen.getByTestId('live-rider-map');
+      expect(map.getAttribute('data-lat')).toBe('24.801');
+      expect(map.getAttribute('data-lng')).toBe('85.021');
+
+      // One 10 s poll later the server has stored the next fix; the tracker
+      // must render it without any further interaction.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+
+      expect(mocks.getOrderTrackingData.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(screen.getByTestId('live-rider-map').getAttribute('data-lat')).toBe('24.802');
+      expect(screen.getByTestId('live-rider-map').getAttribute('data-lng')).toBe('85.022');
     } finally {
       vi.useRealTimers();
     }

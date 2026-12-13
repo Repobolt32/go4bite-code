@@ -901,7 +901,16 @@ export async function markOrderAsDeliveredRider(
   return { success: true };
 }
 
-export async function updateLocation(sessionToken: string, riderId: string, lat: number, lng: number) {
+export type UpdateLocationResult =
+  | { success: true }
+  | { success: false; error: string; rejected?: boolean };
+
+export async function updateLocation(
+  sessionToken: string,
+  riderId: string,
+  lat: number,
+  lng: number,
+): Promise<UpdateLocationResult> {
   if (!isValidUUID(riderId)) {
     return { success: false, error: 'Invalid rider ID' };
   }
@@ -910,7 +919,7 @@ export async function updateLocation(sessionToken: string, riderId: string, lat:
   }
 
   const session = await verifyRiderToken(sessionToken);
-  if (!session.success) return { success: false, error: session.error };
+  if (!session.success) return { success: false, error: session.error || 'Unauthorized' };
   if (!session.session || session.session.id !== riderId) {
     return { success: false, error: 'Unauthorized: rider session does not match' };
   }
@@ -922,7 +931,13 @@ export async function updateLocation(sessionToken: string, riderId: string, lat:
 
   const writeResult = await recordRiderLocation(riderId, lat, lng);
   if (!writeResult.success) {
-    return { success: false, error: writeResult.error || 'Location write failed' };
+    return {
+      success: false,
+      error: writeResult.error || 'Location write failed',
+      // Policy rejection (velocity guard): the client must keep its normal
+      // cadence instead of treating it as a dead connection / auth failure.
+      ...(writeResult.rejected ? { rejected: true } : {}),
+    };
   }
 
   return { success: true };

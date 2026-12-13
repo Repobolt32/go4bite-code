@@ -64,6 +64,23 @@ describe('POST /api/rider/location', () => {
     await expect(res.json()).resolves.toEqual({ success: false, error: 'db down' });
   });
 
+  it('returns 400 with rejected:true for an impossible-speed policy rejection', async () => {
+    hoisted.recordRiderLocation.mockResolvedValueOnce({
+      success: false,
+      rejected: true,
+      error: 'Location update rejected: impossible travel speed',
+    });
+
+    const res = await POST(makeRequest({ lat: 24.79, lng: 85.03 }, { authorization: 'Bearer tok' }));
+
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({
+      success: false,
+      rejected: true,
+      error: 'Location update rejected: impossible travel speed',
+    });
+  });
+
   it('rejects invalid coordinates before any write', async () => {
     const res = await POST(makeRequest({ lat: 999, lng: 85.01 }, { authorization: 'Bearer tok' }));
 

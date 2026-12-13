@@ -67,8 +67,10 @@ public class LocationSyncPlugin extends Plugin {
      * Options (all from JS):
      *   token              String  Rider JWT, sent as `Authorization: Bearer <token>`
      *   url                String  Absolute URL to POST {lat,lng} to
-     *   intervalMillis     int     GPS sample interval (default 8000)
-     *   distanceFilterMeters int    Min distance between fixes (default 10)
+     *   intervalMillis     int     GPS sample + upload interval (default 10000)
+     *   distanceFilterMeters int    Min distance between fixes; 0 disables the
+     *                              gate so the interval bounds the cadence
+     *                              (default 0)
      *   stationaryHeartbeatMillis int Same-point upload cadence while stationary,
      *                              so a parked rider's map ages honestly (default 60000)
      *

@@ -47,7 +47,12 @@ const ROUTE = encodePolyline([
 describe('recordRiderLocation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    hoisted.rpc.mockResolvedValue({ error: null });
+    // db_now() is the writer's clock source; record_rider_location is the write.
+    hoisted.rpc.mockImplementation(async (fn: string) =>
+      fn === 'db_now'
+        ? { data: new Date().toISOString(), error: null }
+        : { error: null },
+    );
   });
 
   it('calls the RPC with no stamps when the rider has no active order', async () => {
@@ -149,12 +154,16 @@ describe('recordRiderLocation', () => {
     const result = await recordRiderLocation('rider-1', 24.79, 85.01);
 
     expect(result).toEqual({ success: false, error: 'read boom' });
-    expect(hoisted.rpc).not.toHaveBeenCalled();
+    expect(hoisted.rpc).not.toHaveBeenCalledWith('record_rider_location', expect.anything());
   });
 
   it('returns an error when the RPC fails', async () => {
     routeTables(ordersQuery({ data: [], error: null }));
-    hoisted.rpc.mockResolvedValueOnce({ error: { message: 'rpc boom' } });
+    hoisted.rpc.mockImplementation(async (fn: string) =>
+      fn === 'record_rider_location'
+        ? { error: { message: 'rpc boom' } }
+        : { data: new Date().toISOString(), error: null },
+    );
 
     const result = await recordRiderLocation('rider-1', 24.79, 85.01);
 
@@ -197,7 +206,101 @@ describe('recordRiderLocation', () => {
       rejected: true,
       error: 'Location update rejected: impossible travel speed',
     });
-    expect(hoisted.rpc).not.toHaveBeenCalled();
+    expect(hoisted.rpc).not.toHaveBeenCalledWith('record_rider_location', expect.anything());
+  });
+
+  it('stores a sub-25 m move on the next cadence tick (slow mover)', async () => {
+    const prevStamp = new Date(Date.now() - 10_000).toISOString();
+    routeTables(
+      ordersQuery({ data: [], error: null }),
+      { data: { current_location: { lat: 24.8, lng: 85.0 }, location_updated_at: prevStamp }, error: null },
+    );
+
+    // ~11 m step: below the old native/web 25 m gate, well inside 120 km/h.
+    const result = await recordRiderLocation('rider-1', 24.8001, 85.0);
+
+    expect(result).toEqual({ success: true });
+    expect(hoisted.rpc).toHaveBeenCalledWith('record_rider_location', {
+      p_rider_id: 'rider-1',
+      p_lat: 24.8001,
+      p_lng: 85.0,
+      p_order_stamps: [],
+    });
+  });
+
+  it('accepts the next legitimate fix one cadence after a rejected ping', async () => {
+    const prevStamp = new Date(Date.now() - 10_000).toISOString();
+    routeTables(
+      ordersQuery({ data: [], error: null }),
+      { data: { current_location: { lat: 24.8, lng: 85.0 }, location_updated_at: prevStamp }, error: null },
+    );
+
+    const rejected = await recordRiderLocation('rider-1', 24.9, 85.1);
+    expect(rejected.rejected).toBe(true);
+    expect(hoisted.rpc).not.toHaveBeenCalledWith('record_rider_location', expect.anything());
+
+    // Next accepted-position sample: the client keeps its cadence, so the
+    // legitimate fix a few metres away is written on the very next tick.
+    const accepted = await recordRiderLocation('rider-1', 24.8001, 85.0);
+
+    expect(accepted).toEqual({ success: true });
+    expect(hoisted.rpc).toHaveBeenCalledWith('record_rider_location', {
+      p_rider_id: 'rider-1',
+      p_lat: 24.8001,
+      p_lng: 85.0,
+      p_order_stamps: [],
+    });
+  });
+
+  it('uses the DB clock so an app clock behind the stored stamp cannot wedge the guard', async () => {
+    const dbNow = Date.now();
+    const prevStamp = new Date(dbNow - 10_000).toISOString();
+    routeTables(
+      ordersQuery({ data: [], error: null }),
+      { data: { current_location: { lat: 24.8, lng: 85.0 }, location_updated_at: prevStamp }, error: null },
+    );
+    // App server clock is two minutes behind the DB; the old writer computed a
+    // negative interval and rejected every >50 m fix forever.
+    const appClockSpy = vi.spyOn(Date, 'now').mockReturnValue(dbNow - 120_000);
+    hoisted.rpc.mockImplementation(async (fn: string) =>
+      fn === 'db_now'
+        ? { data: new Date(dbNow).toISOString(), error: null }
+        : { error: null },
+    );
+
+    // ~111 m in the DB's 10 s (≈40 km/h) is plausible. The old writer used the
+    // skewed app clock, saw a negative interval and rejected every >50 m fix.
+    const result = await recordRiderLocation('rider-1', 24.801, 85.0);
+
+    appClockSpy.mockRestore();
+
+    expect(result).toEqual({ success: true });
+    expect(hoisted.rpc).toHaveBeenCalledWith('record_rider_location', {
+      p_rider_id: 'rider-1',
+      p_lat: 24.801,
+      p_lng: 85.0,
+      p_order_stamps: [],
+    });
+  });
+
+  it('re-anchors after the bounded anchor age, so a teleport cannot freeze the writer past it', async () => {
+    const prevStamp = new Date(Date.now() - 90_000).toISOString();
+    routeTables(
+      ordersQuery({ data: [], error: null }),
+      { data: { current_location: { lat: 24.8, lng: 85.0 }, location_updated_at: prevStamp }, error: null },
+    );
+
+    // 2.02 km in 90 s is still >120 km/h; the anchor has expired, so the fix
+    // becomes the new trusted anchor instead of freezing for another minute.
+    const result = await recordRiderLocation('rider-1', 24.8, 85.02);
+
+    expect(result).toEqual({ success: true });
+    expect(hoisted.rpc).toHaveBeenCalledWith('record_rider_location', {
+      p_rider_id: 'rider-1',
+      p_lat: 24.8,
+      p_lng: 85.02,
+      p_order_stamps: [],
+    });
   });
 });
 

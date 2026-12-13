@@ -15,6 +15,34 @@ export interface RiderLocationWriteResult {
 const MAX_RIDER_SPEED_KMH = 120;
 /** Ignore distance below this when clocks show no elapsed time (GPS jitter). */
 const ZERO_ELAPSED_TOLERANCE_KM = 0.05;
+/**
+ * Upper bound on how long a trusted anchor may veto new fixes. The app uploads
+ * every 10 s while moving and every 60 s at rest (stationary heartbeat), so an
+ * anchor older than this means the writer stalled or every ping was rejected
+ * (GPS jump / simulator reset). Past this bound the next fix becomes the new
+ * anchor instead of being rejected against a stale point, so a freeze can
+ * never grow with jump distance / 120 km/h.
+ */
+const MAX_SPEED_ANCHOR_AGE_MS = 90_000;
+
+/**
+ * Authoritative "now" from the DB clock — the same clock the
+ * `trg_rider_location_updated_at` trigger uses to stamp location_updated_at.
+ * Falls back to the app clock only when db_now() is unavailable.
+ */
+async function dbNowMs(): Promise<number> {
+  try {
+    const { data, error } = await supabaseAdmin.rpc('db_now');
+    if (!error && typeof data === 'string') {
+      const parsed = Date.parse(data);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    if (error) logger.warn('recordRiderLocation: db_now() unavailable, using app clock:', error.message);
+  } catch (err) {
+    logger.warn('recordRiderLocation: db_now() call failed, using app clock:', err);
+  }
+  return Date.now();
+}
 
 interface ActiveTripRow {
   id: string;
@@ -39,11 +67,16 @@ export async function recordRiderLocation(
   lng: number,
 ): Promise<RiderLocationWriteResult> {
   try {
-    const { data: rider, error: riderError } = await supabaseAdmin
-      .from('riders')
-      .select('current_location, location_updated_at')
-      .eq('id', riderId)
-      .maybeSingle();
+    // Read the trusted anchor and the DB clock together: both must come from
+    // the database so the elapsed interval is never app-clock vs DB-clock.
+    const [{ data: rider, error: riderError }, nowMs] = await Promise.all([
+      supabaseAdmin
+        .from('riders')
+        .select('current_location, location_updated_at')
+        .eq('id', riderId)
+        .maybeSingle(),
+      dbNowMs(),
+    ]);
 
     if (riderError) {
       logger.error('recordRiderLocation: failed to read trusted location:', riderError.message);
@@ -57,21 +90,34 @@ export async function recordRiderLocation(
     if (typeof prevLat === 'number' && typeof prevLng === 'number' && Number.isFinite(prevLat) && Number.isFinite(prevLng)) {
       const prevMs = typeof prevStamp === 'string' ? Date.parse(prevStamp) : NaN;
       if (Number.isFinite(prevMs)) {
-        const elapsedHours = (Date.now() - prevMs) / 3_600_000;
+        const elapsedMs = nowMs - prevMs;
         const km = haversineKm({ lat: prevLat, lng: prevLng }, { lat, lng });
-        const impossible =
-          elapsedHours > 0
-            ? km / elapsedHours > MAX_RIDER_SPEED_KMH
-            : km > ZERO_ELAPSED_TOLERANCE_KM;
-        if (impossible) {
+        // A negative interval means the clocks disagree (fallback app clock
+        // behind the DB-stamped fix). Never let that reject forever: the fix
+        // is adopted as a new anchor below instead of freezing the writer.
+        const clockDisagrees = elapsedMs < 0;
+        const anchorExpired = elapsedMs >= MAX_SPEED_ANCHOR_AGE_MS;
+        if (!clockDisagrees && !anchorExpired) {
+          const impossible =
+            elapsedMs > 0
+              ? km / (elapsedMs / 3_600_000) > MAX_RIDER_SPEED_KMH
+              : km > ZERO_ELAPSED_TOLERANCE_KM;
+          if (impossible) {
+            logger.warn(
+              `recordRiderLocation: rejected ping for rider ${riderId} — ${km.toFixed(2)} km in ${(elapsedMs / 1000).toFixed(0)} s`,
+            );
+            return {
+              success: false,
+              rejected: true,
+              error: 'Location update rejected: impossible travel speed',
+            };
+          }
+        } else if (km > ZERO_ELAPSED_TOLERANCE_KM) {
+          // Bounded re-anchor: a stale anchor or a clock mismatch must not
+          // delay the next legitimate fix beyond the bounded interval.
           logger.warn(
-            `recordRiderLocation: rejected ping for rider ${riderId} — ${km.toFixed(2)} km in ${(elapsedHours * 3600).toFixed(0)} s`,
+            `recordRiderLocation: re-anchoring rider ${riderId} after ${(elapsedMs / 1000).toFixed(0)} s old anchor (${clockDisagrees ? 'clock mismatch' : 'stale'})`,
           );
-          return {
-            success: false,
-            rejected: true,
-            error: 'Location update rejected: impossible travel speed',
-          };
         }
       }
     }

@@ -60,7 +60,11 @@ export async function POST(req: NextRequest) {
   const writeResult = await recordRiderLocation(riderId, latNum, lngNum);
   if (!writeResult.success) {
     return NextResponse.json(
-      { success: false, error: writeResult.error || 'Location write failed' },
+      {
+        success: false,
+        error: writeResult.error || 'Location write failed',
+        ...(writeResult.rejected ? { rejected: true } : {}),
+      },
       { status: writeResult.rejected ? 400 : 500 },
     );
   }

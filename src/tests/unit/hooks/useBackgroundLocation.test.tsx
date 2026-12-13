@@ -248,7 +248,7 @@ describe('useBackgroundLocation', () => {
     expect(result.current.geoError).toBeNull();
   });
 
-  it('S3: native startTracking params carry the 60 s stationary heartbeat alongside the unchanged moving cadence', async () => {
+  it('S3: native startTracking params are time-bounded (10 s cadence, no distance gate) plus the 60 s heartbeat', async () => {
     const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
 
     renderHook(() => useBackgroundLocation('rider-123', true, undefined, 'token-1'));
@@ -258,13 +258,14 @@ describe('useBackgroundLocation', () => {
 
     expect(mockStartTracking).toHaveBeenCalledTimes(1);
     // Parameter-selection contract: heartbeat present for the stationary case,
-    // while the moving cadence keeps its exact 10 s interval + 25 m gate.
+    // while the moving cadence is bounded by time (0 m distance gate) instead
+    // of suppressing sub-25 m movement.
     expect(mockStartTracking).toHaveBeenCalledWith(
       expect.objectContaining({
         token: 'token-1',
         url: expect.stringMatching(/^https?:\/\//),
         intervalMillis: 10000,
-        distanceFilterMeters: 25,
+        distanceFilterMeters: 0,
         stationaryHeartbeatMillis: 60000,
       })
     );
@@ -283,7 +284,7 @@ describe('useBackgroundLocation', () => {
     expect(mockStartTracking).toHaveBeenCalledTimes(1);
 
     // The service re-applies params in place on a token refresh — the
-    // heartbeat must survive that re-apply, not just the initial start.
+    // heartbeat and time-bounded cadence must survive that re-apply.
     await act(async () => { rerender({ token: 'token-2' }); });
 
     expect(mockStartTracking).toHaveBeenCalledTimes(2);
@@ -291,7 +292,7 @@ describe('useBackgroundLocation', () => {
       expect.objectContaining({
         token: 'token-2',
         intervalMillis: 10000,
-        distanceFilterMeters: 25,
+        distanceFilterMeters: 0,
         stationaryHeartbeatMillis: 60000,
       })
     );
@@ -532,7 +533,7 @@ describe('useBackgroundLocation', () => {
     expect(mockUpdateLocation).toHaveBeenLastCalledWith('', 'rider-123', 12.36, 56.80);
   });
 
-  it('should skip writes smaller than the 25 m movement gate even after 10 s', async () => {
+  it('uploads a sub-25 m mover on the bounded 10 s cadence (no distance gate)', async () => {
     delete (window as Record<string, unknown>).Capacitor;
 
     let watchCallback: ((pos: GeolocationPosition) => void) | undefined;
@@ -572,16 +573,85 @@ describe('useBackgroundLocation', () => {
     });
     expect(mockUpdateLocation).toHaveBeenCalledTimes(1);
 
-    nowSpy.mockReturnValue(25000);
+    // ~11 m move after only 5 s: still inside the 10 s cadence window.
+    nowSpy.mockReturnValue(15000);
     await act(async () => {
       watchCallback!({ coords: { latitude: 24.8001, longitude: 85.0 } });
     });
     expect(mockUpdateLocation).toHaveBeenCalledTimes(1);
 
-    nowSpy.mockReturnValue(40000);
+    // ~11 m move after a full 10 s: stored despite being below the old 25 m gate.
+    nowSpy.mockReturnValue(20000);
     await act(async () => {
-      watchCallback!({ coords: { latitude: 24.8005, longitude: 85.0 } });
+      watchCallback!({ coords: { latitude: 24.8002, longitude: 85.0 } });
     });
+    expect(mockUpdateLocation).toHaveBeenCalledTimes(2);
+    expect(mockUpdateLocation).toHaveBeenLastCalledWith('', 'rider-123', 24.8002, 85.0);
+
+    nowSpy.mockReturnValue(30000);
+    await act(async () => {
+      watchCallback!({ coords: { latitude: 24.8003, longitude: 85.0 } });
+    });
+    expect(mockUpdateLocation).toHaveBeenCalledTimes(3);
+    expect(mockUpdateLocation).toHaveBeenLastCalledWith('', 'rider-123', 24.8003, 85.0);
+  });
+
+  it('keeps the cadence after a velocity-guard rejection instead of flipping the rider offline', async () => {
+    delete (window as Record<string, unknown>).Capacitor;
+
+    let watchCallback: ((pos: GeolocationPosition) => void) | undefined;
+    const watchMock = vi.fn().mockImplementation((success) => {
+      watchCallback = success;
+      return 123;
+    });
+
+    if (typeof window !== 'undefined') {
+      Object.defineProperty(window.navigator, 'geolocation', {
+        value: {
+          watchPosition: watchMock,
+          clearWatch: vi.fn(),
+          getCurrentPosition: vi.fn(),
+        },
+        configurable: true,
+        writable: true,
+      });
+    }
+
+    const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
+    const { updateLocation } = await import('@/app/actions/riderActions');
+    const mockUpdateLocation = vi.mocked(updateLocation);
+    mockUpdateLocation
+      .mockResolvedValueOnce({
+        success: false,
+        rejected: true,
+        error: 'Location update rejected: impossible travel speed',
+      })
+      .mockResolvedValueOnce({ success: true });
+
+    const onLocationError = vi.fn();
+    const { result } = renderHook(() =>
+      useBackgroundLocation('rider-123', true, onLocationError, 'token-1')
+    );
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+
+    const nowSpy = vi.spyOn(Date, 'now');
+    nowSpy.mockReturnValue(10000);
+    await act(async () => {
+      watchCallback!({ coords: { latitude: 24.8, longitude: 85.0 } } as GeolocationPosition);
+    });
+
+    expect(mockUpdateLocation).toHaveBeenCalledTimes(1);
+    // A refused fix is a policy outcome, not a dead session: keep tracking.
+    expect(onLocationError).not.toHaveBeenCalled();
+    expect(result.current.geoError).toBeNull();
+
+    nowSpy.mockReturnValue(20000);
+    await act(async () => {
+      watchCallback!({ coords: { latitude: 24.80001, longitude: 85.0 } } as GeolocationPosition);
+    });
+
     expect(mockUpdateLocation).toHaveBeenCalledTimes(2);
   });
 

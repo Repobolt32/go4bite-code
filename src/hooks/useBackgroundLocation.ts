@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { updateLocation } from '@/app/actions/riderActions';
-import { haversineKm } from '@/lib/batch';
 
 interface WindowWithCapacitor extends Window {
   Capacitor?: {
@@ -26,6 +25,7 @@ interface LocationSyncPlugin {
     token: string;
     url: string;
     intervalMillis?: number;
+    /** Min distance between fixes; 0 disables the gate (time-bound cadence). */
     distanceFilterMeters?: number;
     /** Same-point upload cadence while stationary (S3 heartbeat). */
     stationaryHeartbeatMillis?: number;
@@ -51,13 +51,18 @@ interface LocationSyncPlugin {
 
 export const LocationSync = registerPlugin<LocationSyncPlugin>('LocationSync');
 
-const MIN_MOVE_KM = 0.025;
+/**
+ * Bounded upload cadence. Time-bounded, not distance-gated: a rider moving
+ * slower than the old 25 m step still writes a fix every interval, so the
+ * customer tracker can never go a minute without a new position.
+ */
+const LOCATION_UPLOAD_INTERVAL_MILLIS = 10000;
 
 /**
- * S3: stationary heartbeat. The native request gates fixes on distance (25 m),
- * so a parked rider uploads nothing and the customer map freezes. This
- * time-based interval keeps an unchanged position flowing (~60 s) while the
- * moving cadence keeps the 25 m gate.
+ * S3: stationary heartbeat. Even if the fused provider withholds callbacks
+ * while parked, this time-based interval re-uploads an unchanged position so
+ * the customer map ages honestly. The native service suppresses the heartbeat
+ * when a regular fix already landed inside the window (no double-post).
  */
 const STATIONARY_HEARTBEAT_MILLIS = 60000;
 
@@ -75,7 +80,6 @@ export function useBackgroundLocation(
   const [lastFixAt, setLastFixAt] = useState<number | null>(null);
   const consecutiveErrorsRef = useRef(0);
   const lastUpdateRef = useRef<number>(0);
-  const lastSentRef = useRef<{ lat: number; lng: number } | null>(null);
 
   // Latest callback/token read *inside* the tracking effect WITHOUT making them
   // effect deps. A token refresh (or a fresh onLocationError identity from the
@@ -179,29 +183,28 @@ export function useBackgroundLocation(
           setLastLng(longitude);
           setLastFixAt(Date.now());
           const now = Date.now();
-          if (now - lastUpdateRef.current >= 10000) {
-            const movedEnough =
-              !lastSentRef.current ||
-              haversineKm(lastSentRef.current, { lat: latitude, lng: longitude }) >= MIN_MOVE_KM;
-            if (movedEnough) {
-              lastUpdateRef.current = now;
-              // F12: the server resolves {success:false} on auth/throttle/DB
-              // failure — inspect it instead of fire-and-forget.
-              const res = await updateLocation(sessionTokenRef.current || '', riderId, latitude, longitude);
-              // F12 (review): unmounted while the write was in flight — do not
-              // surface a stale result against a dead subscription.
-              if (!isSubscribed) return;
-              if (!res.success) {
-                consecutiveErrorsRef.current += 1;
-                // Server rejections are specific (auth/throttle) — surface
-                // immediately; the >=3 gate stays for flaky browser errors.
-                const errorMsg = res.error || 'Location update rejected by server.';
-                setGeoError(errorMsg);
-                onLocationErrorRef.current?.(errorMsg);
-                return;
-              }
-              lastSentRef.current = { lat: latitude, lng: longitude };
+          if (now - lastUpdateRef.current >= LOCATION_UPLOAD_INTERVAL_MILLIS) {
+            // Time-bounded cadence: upload every interval even when the rider
+            // moved less than the old 25 m gate (slow traffic, jitter, parked).
+            lastUpdateRef.current = now;
+            // F12: the server resolves {success:false} on auth/throttle/DB
+            // failure — inspect it instead of fire-and-forget.
+            const res = await updateLocation(sessionTokenRef.current || '', riderId, latitude, longitude);
+            // F12 (review): unmounted while the write was in flight — do not
+            // surface a stale result against a dead subscription.
+            if (!isSubscribed) return;
+            if (!res.success && !res.rejected) {
+              consecutiveErrorsRef.current += 1;
+              // Server rejections are specific (auth/throttle) — surface
+              // immediately; the >=3 gate stays for flaky browser errors.
+              const errorMsg = res.error || 'Location update rejected by server.';
+              setGeoError(errorMsg);
+              onLocationErrorRef.current?.(errorMsg);
+              return;
             }
+            // A velocity-guard rejection (res.rejected) is a policy outcome,
+            // not a dead session: keep the cadence for the next fix and never
+            // flip the rider offline, which would freeze every later fix too.
           }
           setGeoError(null);
           consecutiveErrorsRef.current = 0;
@@ -245,14 +248,14 @@ export function useBackgroundLocation(
             lastUpdateRef.current = Date.now();
             const res = await updateLocation(sessionTokenRef.current || '', riderId, latitude, longitude);
             if (!isSubscribed) return;
-            if (!res.success) {
+            if (!res.success && !res.rejected) {
               consecutiveErrorsRef.current += 1;
               const errorMsg = res.error || 'Location update rejected by server.';
               setGeoError(errorMsg);
               onLocationErrorRef.current?.(errorMsg);
               return;
             }
-            lastSentRef.current = { lat: latitude, lng: longitude };
+            // Policy rejection only — keep tracking and the normal cadence.
             setGeoError(null);
             consecutiveErrorsRef.current = 0;
           },
@@ -330,8 +333,10 @@ export function useBackgroundLocation(
 
           nativeParamsRef.current = {
             url: targetBaseUrl + '/api/rider/location',
-            intervalMillis: 10000,
-            distanceFilterMeters: 25,
+            intervalMillis: LOCATION_UPLOAD_INTERVAL_MILLIS,
+            // 0 disables the native distance gate: the interval (not movement)
+            // bounds the cadence, so slow movers still upload every tick.
+            distanceFilterMeters: 0,
             stationaryHeartbeatMillis: STATIONARY_HEARTBEAT_MILLIS,
           };
           const startResult = await LocationSync.startTracking({

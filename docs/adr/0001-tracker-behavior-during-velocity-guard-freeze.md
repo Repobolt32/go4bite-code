@@ -5,6 +5,16 @@
 Proposed — in force once a human approves and merges the PR carrying this
 record (issue #10).
 
+> **Amendment #104 (2026-12-13).** D1's reject-without-write semantics are
+> retained *within* the trusted anchor's lifetime. The writer now measures the
+> elapsed interval on the DB clock (`db_now()`, the same clock that stamps
+> `location_updated_at`), and once the stored anchor is older than
+> `MAX_SPEED_ANCHOR_AGE_MS` (90 s — above the 10 s moving cadence and 60 s
+> stationary heartbeat) the next fix is adopted as a new anchor instead of
+> being rejected against a stale point. The 120 km/h cap and the
+> reject-below-the-bound behaviour are unchanged. Issue #104 is the decision
+> record for this amendment.
+
 - **Date:** 2026-12-05
 - **Supersedes:** none
 - **Related:** spec issue #5 (item S5); implementation ticket #11 (blocked on

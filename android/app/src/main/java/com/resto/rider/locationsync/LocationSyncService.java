@@ -56,8 +56,9 @@ public class LocationSyncService extends Service {
     public static final String EXTRA_DISTANCE_METERS = "distanceFilterMeters";
     public static final String EXTRA_STATIONARY_HEARTBEAT_MILLIS = "stationaryHeartbeatMillis";
 
-    public static final int DEFAULT_INTERVAL_MILLIS = 8000;
-    public static final int DEFAULT_DISTANCE_METERS = 10;
+    public static final int DEFAULT_INTERVAL_MILLIS = 10000;
+    /** 0 = time-bound cadence: no distance gate suppressing slow movement. */
+    public static final int DEFAULT_DISTANCE_METERS = 0;
     public static final int DEFAULT_STATIONARY_HEARTBEAT_MILLIS = 60000;
 
     private static final String CHANNEL_ID = "Resto_location_sync";
@@ -97,13 +98,30 @@ public class LocationSyncService extends Service {
     private LocationCallback heartbeatCallback;
 
     /**
-     * S3: elapsed-realtime stamp of the last uploaded fix. The stationary
-     * heartbeat only fires when no distance-gated (moving) fix arrived within
-     * the heartbeat interval, so it never adds uploads on top of the moving
-     * cadence.
+     * Elapsed-realtime stamp of the last uploaded fix. Both the regular cadence
+     * and the stationary heartbeat claim an upload through {@link #claimUpload}
+     * so two callbacks firing in the same tick can never double-post.
      */
-    private final java.util.concurrent.atomic.AtomicLong lastFixElapsedMillis =
+    private final java.util.concurrent.atomic.AtomicLong lastUploadElapsedMillis =
             new java.util.concurrent.atomic.AtomicLong(0);
+
+    /**
+     * Atomically claim the next upload slot. Returns false when an upload
+     * already happened within {@code minGapMillis}, which is what keeps the
+     * heartbeat from adding an upload on top of a regular fix.
+     */
+    private boolean claimUpload(long minGapMillis) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        while (true) {
+            long last = lastUploadElapsedMillis.get();
+            if (last != 0 && now - last < minGapMillis) {
+                return false;
+            }
+            if (lastUploadElapsedMillis.compareAndSet(last, now)) {
+                return true;
+            }
+        }
+    }
 
     // Connection params for the running session; cleared on stop.
     private final AtomicReference<String> tokenRef = new AtomicReference<>();
@@ -179,31 +197,35 @@ public class LocationSyncService extends Service {
         int distance = intent.getIntExtra(EXTRA_DISTANCE_METERS, DEFAULT_DISTANCE_METERS);
         int heartbeatMillis = intent.getIntExtra(EXTRA_STATIONARY_HEARTBEAT_MILLIS, DEFAULT_STATIONARY_HEARTBEAT_MILLIS);
 
-        // Moving cadence (unchanged): 25 m gate keeps the fast upload rate while
-        // the rider moves. Stationary, the fused provider delivers NO callback for
-        // this request — measured 0 uploads for 117+ s parked at the delivery pin.
-        LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, interval)
-                .setMinUpdateIntervalMillis(interval)
-                .setMinUpdateDistanceMeters((float) distance)
-                .setWaitForAccurateLocation(false)
-                .build();
+        // Primary cadence: interval-bounded, NOT distance-gated. The old 25 m
+        // filter suppressed every fix from a rider moving slower than that
+        // between samples, so the customer map could sit for 60-130 s. Distance
+        // is still honoured when a caller passes a positive value; 0 disables it.
+        LocationRequest.Builder requestBuilder =
+                new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, interval)
+                        .setMinUpdateIntervalMillis(interval)
+                        .setWaitForAccurateLocation(false);
+        if (distance > 0) {
+            requestBuilder.setMinUpdateDistanceMeters((float) distance);
+        }
+        LocationRequest request = requestBuilder.build();
 
         movingCallback = new LocationCallback() {
             @Override
             public void onLocationResult(@androidx.annotation.NonNull LocationResult result) {
                 Location location = result.getLastLocation();
                 if (location != null) {
-                    handleFix(location.getLatitude(), location.getLongitude());
+                    // Claim with the interval as the floor: at most one upload
+                    // per configured cadence, regardless of provider fan-out.
+                    handleFix(location.getLatitude(), location.getLongitude(), interval);
                 }
             }
         };
 
         // S3 stationary heartbeat: a second, distance-ungated request ticks every
-        // heartbeatMillis and uploads an unchanged position, so the customer map
-        // ages honestly while the rider is parked. The elapsed guard below keeps
-        // it silent whenever the moving cadence already delivered a fix inside the
-        // heartbeat window — the heartbeat only fires when no movement threshold
-        // was met.
+        // heartbeatMillis and uploads an unchanged position when no regular fix
+        // landed inside the window. claimUpload() makes the no-double-post
+        // guarantee atomic even when both callbacks fire in the same tick.
         LocationRequest heartbeatRequest = null;
         if (heartbeatMillis > 0) {
             heartbeatRequest = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, heartbeatMillis)
@@ -215,12 +237,8 @@ public class LocationSyncService extends Service {
                 @Override
                 public void onLocationResult(@androidx.annotation.NonNull LocationResult result) {
                     Location location = result.getLastLocation();
-                    if (location == null) {
-                        return;
-                    }
-                    long sinceLastFix = android.os.SystemClock.elapsedRealtime() - lastFixElapsedMillis.get();
-                    if (sinceLastFix >= heartbeatMillis) {
-                        handleFix(location.getLatitude(), location.getLongitude());
+                    if (location != null) {
+                        handleFix(location.getLatitude(), location.getLongitude(), heartbeatMillis);
                     }
                 }
             };
@@ -238,8 +256,15 @@ public class LocationSyncService extends Service {
         }
     }
 
-    private void handleFix(double lat, double lng) {
-        lastFixElapsedMillis.set(android.os.SystemClock.elapsedRealtime());
+    /**
+     * Upload a fix if the minimum gap has elapsed since the last upload. The
+     * claim is atomic, so a regular fix and the heartbeat firing in the same
+     * tick upload once in total.
+     */
+    private void handleFix(double lat, double lng, long minGapMillis) {
+        if (!claimUpload(minGapMillis)) {
+            return;
+        }
 
         // Upload on this (executor) thread. Ignore result; failures are logged and swallowed
         // so a transient server/429 error never tears down tracking.
@@ -284,6 +309,14 @@ public class LocationSyncService extends Service {
             int code = conn.getResponseCode();
             if (code == 429) {
                 // Rate-limited by the server; just skip this fix.
+            } else if (code == 400) {
+                // Policy rejection (impossible-speed guard). The server is
+                // reachable and tracking is healthy: keep the normal cadence so
+                // a later fix can re-anchor. Counting this as a failure would
+                // eventually surface an upload error, which flips the rider
+                // offline and stops every subsequent fix.
+                Logger.warn("LocationSync", "Upload rejected by policy with HTTP 400");
+                consecutiveUploadFailures.set(0);
             } else if (code == 401) {
                 // Token expired/invalid. Log and keep running; rider must re-login.
                 Logger.warn("LocationSync", "Upload rejected with 401; token may have expired");
