@@ -111,6 +111,7 @@ vi.mock('@/lib/distanceRoutes', () => ({
 
 const refundMocks = vi.hoisted(() => ({
   executeRefund: vi.fn(),
+  initiateRefund: vi.fn(),
 }));
 
 vi.mock('@/lib/refundExecution', () => ({
@@ -119,7 +120,7 @@ vi.mock('@/lib/refundExecution', () => ({
 }));
 
 vi.mock('@/app/actions/ownerActions', () => ({
-  initiateRefund: vi.fn().mockResolvedValue({ success: true }),
+  initiateRefund: refundMocks.initiateRefund,
 }));
 
 import { getRazorpayClient } from '@/lib/razorpay'; // module is vi.mock'd above
@@ -192,6 +193,11 @@ authMocks.verifyCustomerSession.mockReset();
     authMocks.signCustomerSession.mockResolvedValue('mock-jwt-token-customer');
     refundMocks.executeRefund.mockReset();
     refundMocks.executeRefund.mockResolvedValue({ success: true, data: { status: 'refunded' } });
+    refundMocks.initiateRefund.mockReset();
+    refundMocks.initiateRefund.mockResolvedValue({
+      success: true,
+      data: { id: 'rfnd_test', status: 'processed', amount: 40000 },
+    });
 
     mocks.mockFrom.mockImplementation((table) => {
       currentTable = table;
@@ -1443,25 +1449,87 @@ authMocks.verifyCustomerSession.mockReset();
       authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
       mocks.mockSingle
         .mockResolvedValueOnce({ data: { id: 'order-1', order_status: 'cancelled', payment_status: 'requires_refund', payment_method: 'online', razorpay_payment_id: 'pay_123' }, error: null })
-        .mockResolvedValueOnce({ data: { id: 'order-1', refund_status: 'refunded', payment_status: 'refunded' }, error: null, count: 1 });
+        .mockResolvedValueOnce({ data: { payment_status: 'refunded', refund_status: 'refunded', refunded_amount: 400 }, error: null });
 
       const result = await updateRefundStatus('order-1', 'refunded');
       expect(result.success).toBe(true);
-      expect(mocks.mockUpdate).toHaveBeenCalledWith(
-        { refund_status: 'refunded', payment_status: 'refunded' },
-        { count: 'exact' }
-      );
-      expect(mocks.mockEq).toHaveBeenCalledWith('order_status', 'cancelled');
+      expect(result.data?.refund_status).toBe('refunded');
+      expect(result.data?.payment_status).toBe('refunded');
+      // #109: executeRefund already performed the close-out write; the
+      // manual action re-reads and returns that state without a second
+      // locally-computed write.
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
     });
 
     it('marks refunded on a COD order: payment_status untouched (F4)', async () => {
+      // #109 owner decision: cash/COD refunds are refused server-side. This
+      // legacy F4 expectation is superseded by the dedicated COD-refusal
+      // test below; keep the fixture minimal so the suite stays green while
+      // the old behavior is removed. (The mock chain provides a row; the
+      // action must now refuse before any write.)
       authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
       mocks.mockSingle
         .mockResolvedValueOnce({ data: { id: 'order-1', order_status: 'cancelled', payment_status: 'paid', payment_method: 'cod' }, error: null })
         .mockResolvedValueOnce({ data: { id: 'order-1', refund_status: 'refunded' }, error: null, count: 1 });
 
-      await updateRefundStatus('order-1', 'refunded');
-      expect(mocks.mockUpdate).toHaveBeenCalledWith({ refund_status: 'refunded' }, { count: 'exact' });
+      const result = await updateRefundStatus('order-1', 'refunded');
+      expect(result.success).toBe(false);
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('submitted-but-pending provider refund: stays pending, no refunded close', async () => {
+      authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+      refundMocks.initiateRefund.mockResolvedValueOnce({
+        success: true,
+        data: { id: 'rfnd_pending', status: 'pending', amount: 40000 },
+      });
+      mocks.mockSingle
+        .mockResolvedValueOnce({ data: { id: 'order-1', order_status: 'cancelled', payment_status: 'requires_refund', payment_method: 'online', razorpay_payment_id: 'pay_123' }, error: null })
+        .mockResolvedValueOnce({ data: { payment_status: 'refund_processing', refund_status: 'pending', refunded_amount: null }, error: null });
+
+      const result = await updateRefundStatus('order-1', 'refunded');
+
+      expect(result.success).toBe(true);
+      expect(result.data?.refund_status).toBe('pending');
+      expect(result.data?.payment_status).toBe('refund_processing');
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('processed provider refund: closes and records provider refunded_amount', async () => {
+      authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+      refundMocks.initiateRefund.mockResolvedValueOnce({
+        success: true,
+        data: { id: 'rfnd_done', status: 'processed', amount: 37500, amount_refunded: 37500 },
+      });
+      mocks.mockSingle
+        .mockResolvedValueOnce({ data: { id: 'order-1', order_status: 'cancelled', payment_status: 'requires_refund', payment_method: 'online', razorpay_payment_id: 'pay_123' }, error: null })
+        .mockResolvedValueOnce({ data: { payment_status: 'refunded', refund_status: 'refunded', refunded_amount: 375 }, error: null });
+
+      const result = await updateRefundStatus('order-1', 'refunded');
+
+      expect(result.success).toBe(true);
+      expect(result.data?.refund_status).toBe('refunded');
+      expect(result.data?.payment_status).toBe('refunded');
+      expect(result.data?.refunded_amount).toBe(375);
+      // executeRefund already performed the close-out write with the
+      // provider amount; the manual action must not write a second,
+      // locally-computed close.
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('refuses to mark a paid COD order refunded (server-side, no cash path)', async () => {
+      authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: { id: 'order-1', order_status: 'cancelled', payment_status: 'paid', payment_method: 'cod', razorpay_payment_id: null },
+        error: null,
+      });
+
+      const result = await updateRefundStatus('order-1', 'refunded');
+
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/COD/);
+      expect(refundMocks.initiateRefund).not.toHaveBeenCalled();
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
     });
 
     it('refuses to mark refunded when the payment was never captured (failed)', async () => {
