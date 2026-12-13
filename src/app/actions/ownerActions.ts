@@ -1822,7 +1822,7 @@ export async function getWeeklyRiderPayouts() {
       // earnings: positive means carried debt was absorbed, negative means the
       // settlement created debt (shortfall carried forward).
       const debtAbsorbed = settlement
-        ? Math.round((settlement.totalEarnings - penaltiesApplied - settledAmount) * 100) / 100
+        ? (Math.round((settlement.totalEarnings - penaltiesApplied - settledAmount) * 100) / 100 || 0)
         : 0;
       return {
         riderId,
