@@ -54,13 +54,19 @@ async function seedDeliverableOrder(): Promise<string> {
 async function resetRiderLocation(location: { lat: number; lng: number }): Promise<void> {
   const { error } = await supabase
     .from('riders')
-    .update({
-      current_location: location,
-      location_updated_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-      is_online: true,
-    })
+    .update({ current_location: location, is_online: true })
     .eq('id', testRiderId);
   if (error) throw new Error(`Failed to reset rider location: ${error.message}`);
+
+  // The BEFORE UPDATE trigger stamps location_updated_at = now() whenever
+  // current_location changes, discarding the backdate above. Set it in a
+  // second update that leaves current_location untouched, so the trigger
+  // does not fire and the writer accepts the next fix as "stale, not spoofed".
+  const { error: stampError } = await supabase
+    .from('riders')
+    .update({ location_updated_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() })
+    .eq('id', testRiderId);
+  if (stampError) throw new Error(`Failed to backdate rider location: ${stampError.message}`);
 }
 
 async function addRiderCookie(context: BrowserContext): Promise<string> {

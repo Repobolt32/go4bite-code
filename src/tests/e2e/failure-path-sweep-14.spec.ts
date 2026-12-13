@@ -80,7 +80,10 @@ test.describe('1.4 distance service unavailable (keyless server)', () => {
       await expect(page.locator('input[name="lat"]')).toHaveCount(1);
       // Server is the gate: rejects instead of writing a zero-fee order.
       await page.locator('button:has-text("Cash on Delivery")').click();
-      await expect(page.locator('text=/unable to calculate delivery route/i')).toBeVisible({ timeout: 60000 });
+      // .first(): the same message can also surface in the Next dev error
+      // overlay (it captures the client's console.error), which would trigger
+      // a strict-mode violation. The first match is the visible banner.
+      await expect(page.locator('text=/unable to calculate delivery route/i').first()).toBeVisible({ timeout: 60000 });
       expect(page.url()).toContain('/checkout');
       expect(page.url()).not.toContain('/checkout/success');
       expect(await ordersByPhone(phone)).toHaveLength(0);
