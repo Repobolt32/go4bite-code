@@ -308,9 +308,16 @@ describe('rider/owner settlement parity', () => {
     expect(riderResult.settlement?.penaltiesApplied).toBe(410);
     expect(riderResult.settlement?.debtAbsorbed).toBe(0);
 
-    const riderBalance = week.netTotal - (riderResult.settlement?.settledAmount ?? 0);
-    expect(riderBalance).toBe(expectedNet - 69);
-    expect(ownerRow.balance).toBe(expectedNet - 69);
+    // A settled week is fully reconciled: the owner action reports 0 balance,
+    // and the rider payable balance clamps at 0 (ADR-0002 D2).
+    const riderBalance = Math.max(
+      0,
+      week.netTotal
+        - (riderResult.settlement?.settledAmount ?? 0)
+        - (riderResult.settlement?.debtAbsorbed ?? 0),
+    );
+    expect(riderBalance).toBe(0);
+    expect(ownerRow.balance).toBe(0);
     expect(ownerRow.balance).toBe(riderBalance);
   });
 });
