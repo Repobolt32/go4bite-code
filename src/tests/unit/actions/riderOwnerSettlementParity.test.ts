@@ -116,6 +116,7 @@ const cancelled: DbRow[] = [
     deleted_at: nowIso,
   },
 ];
+const settlementId = 'ssssssss-1111-2222-3333-000000000001';
 const returns = [
   {
     id: 'rrrrrrrr-1111-2222-3333-000000000001',
@@ -126,12 +127,16 @@ const returns = [
     penalty_amount: 410,
     penalty_reason: '410',
     confirmed_at: weekIso(0),
+    penalty_applied_at: weekIso(4),
+    penalty_applied_settlement_id: settlementId,
     orders: { friendly_id: 'A12' },
   },
 ];
 const settlement = {
+  id: settlementId,
   rider_id: RIDER_ID,
   week_start: weekStart,
+  total_earnings: 313,
   total_amount: 69,
   settled_at: weekIso(4),
   notes: 'cash',
@@ -298,6 +303,10 @@ describe('rider/owner settlement parity', () => {
     expect(ownerRow.settledAmount).toBe(69);
     expect(ownerRow.settledAt).toBe(settlement.settled_at);
     expect(riderResult.settlement?.settledAmount).toBe(69);
+    // The applied marker ties the ₹410 penalty to this settlement even though
+    // it was confirmed earlier in the week.
+    expect(riderResult.settlement?.penaltiesApplied).toBe(410);
+    expect(riderResult.settlement?.debtAbsorbed).toBe(0);
 
     const riderBalance = week.netTotal - (riderResult.settlement?.settledAmount ?? 0);
     expect(riderBalance).toBe(expectedNet - 69);
