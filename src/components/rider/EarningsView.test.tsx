@@ -66,6 +66,7 @@ const baseData: RiderEarningsSummary = {
     { orderId: 'order-d4', reference: 'D4', at: '2026-11-07T06:30:00.000Z', amount: 25 },
     { orderId: 'order-d5', reference: 'D5', at: '2026-11-06T06:30:00.000Z', amount: 30 },
   ],
+  cancelledOrders: [],
   settlement: null,
   outstandingPenaltyDebt: 0,
   unappliedPenaltyTotal: 0,
@@ -162,6 +163,44 @@ describe('EarningsView', () => {
     expect(rows[4]).toHaveTextContent('Penalty');
   });
 
+  it('breaks out cancelled pay and lists the cancelled trip in Recent Activity', async () => {
+    mocks.getRiderEarningHistory.mockResolvedValue({
+      success: true,
+      data: {
+        ...baseData,
+        cancelledOrders: [
+          { orderId: 'order-c1', reference: 'C1', at: '2026-11-09T05:15:00.000Z', amount: 60 },
+        ],
+      },
+    });
+    await renderView();
+
+    // Month (default): the line item uses the month cancelled bucket, while
+    // total income still sums delivered + cancelled + returns unchanged.
+    expect(screen.getByTestId('cancelled-earnings')).toHaveTextContent('Cancelled orders');
+    expect(screen.getByTestId('cancelled-earnings')).toHaveTextContent('₹60');
+    expect(within(screen.getByTestId('kpi-total-income')).getByText('₹234')).toBeInTheDocument();
+
+    // The period has delivered + cancelled + penalty activity, all visible.
+    const activity = screen.getByTestId('recent-activity');
+    expect(within(activity).getAllByTestId('activity-delivery').length).toBeGreaterThan(0);
+    expect(within(activity).getAllByTestId('activity-penalty').length).toBeGreaterThan(0);
+    const cancelledRow = within(activity).getByTestId('activity-cancelled');
+    expect(cancelledRow).toHaveTextContent('Order #C1');
+    expect(cancelledRow).toHaveTextContent('+₹60');
+    expect(cancelledRow).toHaveTextContent('Cancelled after pickup');
+    expect(cancelledRow).not.toHaveTextContent('−');
+
+    // The line item follows the selected period: today has no cancelled pay,
+    // the week and month each carry the ₹60 cancellation.
+    await act(async () => { fireEvent.click(screen.getByTestId('period-day')); });
+    expect(screen.getByTestId('cancelled-earnings')).toHaveTextContent('₹0');
+    await act(async () => { fireEvent.click(screen.getByTestId('period-week')); });
+    expect(screen.getByTestId('cancelled-earnings')).toHaveTextContent('₹60');
+    await act(async () => { fireEvent.click(screen.getByTestId('period-month')); });
+    expect(screen.getByTestId('cancelled-earnings')).toHaveTextContent('₹60');
+  });
+
   it('shows the empty activity state and hides a zero penalty strip', async () => {
     mocks.getRiderEarningHistory.mockResolvedValue({
       success: true,
@@ -175,6 +214,7 @@ describe('EarningsView', () => {
         })),
         penalties: [],
         recentOrders: [],
+        cancelledOrders: [],
         settlement: null,
         outstandingPenaltyDebt: 0,
       },

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Bike, ChevronDown, Moon, RefreshCw, Sun } from 'lucide-react';
+import { AlertTriangle, Bike, ChevronDown, Moon, RefreshCw, Sun, XCircle } from 'lucide-react';
 import { getRiderEarningHistory } from '@/app/actions/riderActions';
 import type {
   ActivityOrder,
@@ -27,6 +27,10 @@ type Tab = 'overview' | 'payout';
 type Period = 'day' | 'week' | 'month';
 type Theme = 'dark' | 'light';
 type PayoutStatus = 'unsettled' | 'settled' | 'partial' | 'owes';
+type ActivityItem =
+  | ({ kind: 'delivery' } & ActivityOrder)
+  | ({ kind: 'cancelled' } & ActivityOrder)
+  | ({ kind: 'penalty' } & PenaltyItem);
 
 const THEME_KEY = 'rider-earnings-theme';
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
@@ -192,6 +196,7 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
   const monthWeeks = useMemo(() => data?.monthWeeks ?? [], [data]);
   const penalties = useMemo(() => data?.penalties ?? [], [data]);
   const recentOrders = useMemo(() => data?.recentOrders ?? [], [data]);
+  const cancelledOrders = useMemo(() => data?.cancelledOrders ?? [], [data]);
 
   const weekTotal = useMemo(() => sumBuckets(weekDays), [weekDays]);
   const monthTotal = useMemo(() => sumBuckets(monthWeeks), [monthWeeks]);
@@ -214,9 +219,13 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
     [penalties, periodStart, periodEnd],
   );
 
-  const recentActivity = useMemo(() => {
+  const recentActivity = useMemo<ActivityItem[]>(() => {
     const deliveries = recentOrders.map((order: ActivityOrder) => ({
       kind: 'delivery' as const,
+      ...order,
+    }));
+    const cancelledTrips = cancelledOrders.map((order: ActivityOrder) => ({
+      kind: 'cancelled' as const,
       ...order,
     }));
     const penaltyItems = penalties.map((penalty: PenaltyItem) => ({
@@ -224,11 +233,11 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
       ...penalty,
     }));
 
-    return [...deliveries, ...penaltyItems]
+    return [...deliveries, ...cancelledTrips, ...penaltyItems]
       .filter((item) => inDateRange(istDateKey(item.at), periodStart, periodEnd))
       .sort((a, b) => b.at.localeCompare(a.at))
       .slice(0, 5);
-  }, [recentOrders, penalties, periodStart, periodEnd]);
+  }, [recentOrders, cancelledOrders, penalties, periodStart, periodEnd]);
 
   const chartBars: ChartBar[] = useMemo(() => {
     if (period === 'month') {
@@ -409,6 +418,14 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
             </div>
           </div>
 
+          <div
+            data-testid="cancelled-earnings"
+            className={`flex items-center justify-between rounded-xl border px-4 py-2.5 ${palette.surface}`}
+          >
+            <span className={`text-xs font-medium ${palette.muted}`}>Cancelled orders</span>
+            <span className="text-xs font-bold">{formatCurrency(selectedTotal.cancelledEarnings)}</span>
+          </div>
+
           {selectedTotal.penaltyTotal > 0 && (
             <div className={`rounded-xl border-l-4 border-[#E23744] ${palette.surface}`}>
               <button
@@ -465,9 +482,9 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
                     className="flex items-center justify-between gap-2"
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      {item.kind === 'delivery'
-                        ? <Bike size={14} className="shrink-0 text-[#3AB757]" />
-                        : <AlertTriangle size={14} className="shrink-0 text-[#E23744]" />}
+                      {item.kind === 'delivery' && <Bike size={14} className="shrink-0 text-[#3AB757]" />}
+                      {item.kind === 'cancelled' && <XCircle size={14} className={`shrink-0 ${palette.muted}`} />}
+                      {item.kind === 'penalty' && <AlertTriangle size={14} className="shrink-0 text-[#E23744]" />}
                       <div className="min-w-0">
                         <p className="truncate text-[11px] font-bold">
                           Order {formatFriendlyId(item.reference, item.orderId)}
@@ -476,14 +493,24 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
                           {formatRelativeTime(item.at)}
                           {item.kind === 'penalty'
                             ? ` · Penalty · ${penaltyLabel(item.reason)}`
-                            : ' · Delivered'}
+                            : item.kind === 'cancelled'
+                              ? ' · Cancelled after pickup'
+                              : ' · Delivered'}
                         </p>
                       </div>
                     </div>
-                    <span className={`shrink-0 text-xs font-bold ${item.kind === 'delivery' ? 'text-[#3AB757]' : 'text-[#E23744]'}`}>
-                      {item.kind === 'delivery'
-                        ? formatSignedCurrency(item.amount, '+')
-                        : formatSignedCurrency(item.amount, '−')}
+                    <span
+                      className={`shrink-0 text-xs font-bold ${
+                        item.kind === 'delivery'
+                          ? 'text-[#3AB757]'
+                          : item.kind === 'cancelled'
+                            ? palette.text
+                            : 'text-[#E23744]'
+                      }`}
+                    >
+                      {item.kind === 'penalty'
+                        ? formatSignedCurrency(item.amount, '−')
+                        : formatSignedCurrency(item.amount, '+')}
                     </span>
                   </div>
                 ))}

@@ -2068,6 +2068,68 @@ describe('riderActions', () => {
       });
     });
 
+    it('returns cancelled-after-pickup activity rows with friendly ids and earned amounts', async () => {
+      vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+      mocks.mockFrom
+        .mockReturnValueOnce(historyChain({ data: [] }))
+        .mockReturnValueOnce(returnsChain({ data: [] }))
+        .mockReturnValueOnce(cancelledChain({
+          data: [
+            { id: 'c-1', friendly_id: 'C1', rider_earning: 50, updated_at: '2026-11-09T04:30:00.000Z' },
+            { id: 'c-2', friendly_id: 'C2', rider_earning: null, updated_at: '2026-11-09T05:00:00.000Z' },
+            { id: 'c-3', friendly_id: null, rider_earning: 0, updated_at: '2026-11-09T05:30:00.000Z' },
+            { id: 'c-4', friendly_id: 'C4', rider_earning: 30, updated_at: '2026-11-09T06:00:00.000Z' },
+          ],
+        }))
+        .mockReturnValueOnce(settlementChain({ data: null }))
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }));
+
+      const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
+      const data = result.data!;
+
+      // Newest first; rows with no earning (null or zero) are not activity.
+      expect(data.cancelledOrders).toEqual([
+        { orderId: 'c-4', reference: 'C4', at: '2026-11-09T06:00:00.000Z', amount: 30 },
+        { orderId: 'c-1', reference: 'C1', at: '2026-11-09T04:30:00.000Z', amount: 50 },
+      ]);
+      // The aggregate still counts every cancelled row's earning, unchanged.
+      expect(data.weekDays[0].cancelledEarnings).toBe(80);
+      expect(data.weekDays[0].netTotal).toBe(80);
+    });
+
+    it('scopes the cancelled read to this rider and after-pickup rows', async () => {
+      vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+      const cancelledFilters: Array<[string, unknown]> = [];
+      const recordingCancelledChain = {
+        select: () => recordingCancelledChain,
+        is: () => recordingCancelledChain,
+        eq: (column: string, value: unknown) => {
+          cancelledFilters.push([column, value]);
+          return recordingCancelledChain;
+        },
+        not: (column: string, operator: string, value: unknown) => {
+          cancelledFilters.push([`${column}:${operator}`, value]);
+          return recordingCancelledChain;
+        },
+        gte: () => recordingCancelledChain,
+        lte: () => Promise.resolve({ data: [], error: null }),
+      };
+      mocks.mockFrom
+        .mockReturnValueOnce(historyChain({ data: [] }))
+        .mockReturnValueOnce(returnsChain({ data: [] }))
+        .mockReturnValueOnce(recordingCancelledChain)
+        .mockReturnValueOnce(settlementChain({ data: null }))
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }));
+
+      await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
+
+      expect(cancelledFilters).toContainEqual(['rider_id', VALID_RIDER_ID]);
+      expect(cancelledFilters).toContainEqual(['order_status', 'cancelled']);
+      expect(cancelledFilters).toContainEqual(['cancellation_stage:is', null]);
+    });
+
     it('keeps prior-month days in weekDays but not in monthWeeks', async () => {
       vi.setSystemTime(new Date('2026-12-01T12:00:00+05:30'));
       mocks.mockFrom
