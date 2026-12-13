@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import { ensureE2EMenu, SEED_CATEGORIES, SEED_MENU_ITEMS } from './e2eMenuSeed';
+import { resetE2ERateLimits } from './e2eRateLimit';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -62,10 +63,17 @@ test.beforeAll(async () => {
   await ensureE2EMenu(supabase);
   const { error } = await supabase.from('app_settings').update(SEEDED_FEES).eq('id', 'global');
   if (error) throw new Error(`Failed to seed delivery fees: ${error.message}`);
+  // /checkout reads fees through unstable_cache (stale-while-revalidate), so the
+  // page would keep rendering the previously cached row (e.g. the defaults left
+  // behind by the last run) until a later render completed the refresh. Purge
+  // the settings tags after seeding so the first render reads the seed.
+  await resetE2ERateLimits();
 });
 
 test.afterAll(async () => {
   await supabase.from('app_settings').update(DEFAULT_FEES).eq('id', 'global');
+  // Drop the seeded config from the cache too, or later specs render 50s/60s.
+  await resetE2ERateLimits();
 });
 
 test.describe('Checkout delivery fee display', () => {

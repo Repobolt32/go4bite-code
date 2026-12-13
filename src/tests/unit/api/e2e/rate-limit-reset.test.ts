@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server';
 const mocks = vi.hoisted(() => ({
   mockReset: vi.fn(),
   mockDeleteThrottle: vi.fn(),
+  mockRevalidateTag: vi.fn(),
 }));
 
 vi.mock('@/lib/rateLimit', () => ({
@@ -14,6 +15,10 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: () => ({ delete: () => ({ neq: mocks.mockDeleteThrottle }) }),
   },
+}));
+
+vi.mock('next/cache', () => ({
+  revalidateTag: mocks.mockRevalidateTag,
 }));
 
 import { POST } from '@/app/api/e2e/rate-limit-reset/route';
@@ -73,12 +78,14 @@ describe('/api/e2e/rate-limit-reset route', () => {
     expect(mocks.mockReset).not.toHaveBeenCalled();
   });
 
-  it('resets both stores when every gate matches', async () => {
+  it('resets every store when every gate matches', async () => {
     const res = await POST(resetRequest(SECRET));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
     expect(mocks.mockReset).toHaveBeenCalledTimes(1);
     expect(mocks.mockDeleteThrottle).toHaveBeenCalledWith('key', '');
+    expect(mocks.mockRevalidateTag).toHaveBeenCalledWith('settings', { expire: 0 });
+    expect(mocks.mockRevalidateTag).toHaveBeenCalledWith('delivery-fee', { expire: 0 });
   });
 
   it('returns 500 when the durable throttle clear fails', async () => {
@@ -86,5 +93,6 @@ describe('/api/e2e/rate-limit-reset route', () => {
     const res = await POST(resetRequest(SECRET));
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ ok: false, error: 'DB down' });
+    expect(mocks.mockRevalidateTag).not.toHaveBeenCalled();
   });
 });
