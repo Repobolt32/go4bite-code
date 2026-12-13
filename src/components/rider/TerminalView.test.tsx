@@ -700,4 +700,61 @@ describe('TerminalView', () => {
     expect(screen.queryByText('Batch Trip · 2 stops')).not.toBeInTheDocument();
     expect(screen.getAllByText('Active Delivery')).toHaveLength(2);
   });
+
+  // ─── Return-to-restaurant cards (issue #107) ─────────────────────
+  it('renders each pending return with its own order identity', () => {
+    render(
+      <TerminalView
+        riderId="rider-1"
+        sessionToken="token"
+        isOnline={true}
+        geoError={null}
+        stats={defaultStats}
+        activeOrders={[]}
+        actionLoading={false}
+        onToggleOnline={vi.fn()}
+        onStartRiding={vi.fn()}
+        onDelivered={vi.fn()}
+        onAcceptBroadcast={vi.fn()}
+        pendingReturns={[
+          {
+            returnId: 'ret-1',
+            orderId: 'order-abc',
+            createdAt: null,
+            friendlyId: 'F-9',
+            customerName: 'Asha Verma',
+            customerPhone: '9876543210',
+            cancelReason: 'Cancelled by customer',
+            customerHelpMessage: null,
+            totalAmount: 199,
+          },
+          {
+            returnId: 'ret-2',
+            orderId: 'order-def',
+            createdAt: null,
+            friendlyId: null,
+            customerName: 'Ravi Kumar',
+            customerPhone: null,
+            cancelReason: null,
+            customerHelpMessage: 'Call on arrival',
+            totalAmount: null,
+          },
+        ]}
+      />
+    );
+
+    expect(screen.getByTestId('return-order-id-order-abc')).toHaveTextContent('#F-9');
+    expect(screen.getByTestId('return-customer-order-abc')).toHaveTextContent('Asha Verma');
+    expect(screen.getByTestId('return-phone-order-abc')).toHaveAttribute('href', 'tel:9876543210');
+    expect(screen.getByTestId('return-total-order-abc')).toHaveTextContent('₹199');
+    expect(screen.getByTestId('return-cancel-reason-order-abc')).toHaveTextContent(
+      'Cancelled by customer',
+    );
+
+    expect(screen.getByTestId('return-order-id-order-def')).toHaveTextContent('#order-de');
+    expect(screen.getByTestId('return-customer-order-def')).toHaveTextContent('Ravi Kumar');
+    expect(screen.getByTestId('return-phone-order-def')).toHaveTextContent('Phone unavailable');
+    expect(screen.getByTestId('return-help-message-order-def')).toHaveTextContent('Call on arrival');
+    expect(screen.queryByTestId('return-total-order-def')).not.toBeInTheDocument();
+  });
 });
