@@ -79,3 +79,58 @@ describe('ReturnToRestaurantCard — handback OTP entry (R-2)', () => {
     expect(await screen.findByText('Network error — try again')).toBeInTheDocument();
   });
 });
+
+describe('ReturnToRestaurantCard — order identity (issue #95)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('shows friendly order id, customer, callable phone, total, and cancellation details', () => {
+    renderCard({
+      friendlyId: 'AB-1042',
+      customerName: 'Asha Verma',
+      customerPhone: '+91 98765 43210',
+      cancelReason: 'Customer cancelled after pickup',
+      customerHelpMessage: 'Please hand it back at the counter',
+      totalAmount: 349,
+    });
+
+    expect(screen.getByTestId(`return-order-id-${ORDER_ID}`)).toHaveTextContent('#AB-1042');
+    expect(screen.getByTestId(`return-customer-${ORDER_ID}`)).toHaveTextContent('Asha Verma');
+    const phone = screen.getByTestId(`return-phone-${ORDER_ID}`);
+    expect(phone).toHaveTextContent('+91 98765 43210');
+    expect(phone).toHaveAttribute('href', 'tel:+91 98765 43210');
+    expect(screen.getByTestId(`return-total-${ORDER_ID}`)).toHaveTextContent('₹349');
+    expect(screen.getByTestId(`return-cancel-reason-${ORDER_ID}`)).toHaveTextContent(
+      'Customer cancelled after pickup',
+    );
+    expect(screen.getByTestId(`return-help-message-${ORDER_ID}`)).toHaveTextContent(
+      'Please hand it back at the counter',
+    );
+  });
+
+  it('falls back safely when every identity field is missing', () => {
+    renderCard();
+
+    expect(screen.getByTestId(`return-order-id-${ORDER_ID}`)).toHaveTextContent(
+      `#${ORDER_ID.slice(0, 8)}`,
+    );
+    expect(screen.getByTestId(`return-customer-${ORDER_ID}`)).toHaveTextContent('Name unavailable');
+    expect(screen.getByTestId(`return-phone-${ORDER_ID}`)).toHaveTextContent('Phone unavailable');
+    expect(screen.queryByTestId(`return-total-${ORDER_ID}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`return-cancel-reason-${ORDER_ID}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`return-help-message-${ORDER_ID}`)).not.toBeInTheDocument();
+    // Handback flow stays available with no identity.
+    expect(screen.getByTestId(`return-otp-input-${ORDER_ID}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`return-otp-submit-${ORDER_ID}`)).toBeInTheDocument();
+  });
+
+  it('shows the customer help message when there is no cancel reason', () => {
+    renderCard({ customerHelpMessage: 'Call me when you reach the gate' });
+
+    expect(screen.getByTestId(`return-help-message-${ORDER_ID}`)).toHaveTextContent(
+      'Call me when you reach the gate',
+    );
+    expect(screen.queryByTestId(`return-cancel-reason-${ORDER_ID}`)).not.toBeInTheDocument();
+  });
+});

@@ -172,6 +172,42 @@ describe('getRiderDashboardData', () => {
     expect(res.penaltyNotice).toBeUndefined();
   });
 
+  it('pendingReturns carry the order identity the return card renders (issue #95)', async () => {
+    const returnRow = {
+      id: 'r1',
+      order_id: 'o1',
+      created_at: '2026-12-13T00:00:00.000Z',
+      orders: {
+        friendly_id: 'AB-1042',
+        customer_name: 'Asha Verma',
+        customer_phone: '9876543210',
+        cancel_reason: 'Customer cancelled after pickup',
+        customer_help_message: 'Please hand it back at the counter',
+        total_amount: 349,
+      },
+    };
+    fromMock.mockImplementation((table: string) => {
+      if (table === 'riders') return chainable(statsRow);
+      if (table === 'order_returns') return chainable({ data: [returnRow], error: null });
+      return chainable({ data: [], count: 0 });
+    });
+
+    const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');
+    const res = await getRiderDashboardData('tok', RIDER);
+
+    expect(res.pendingReturns).toEqual([{
+      returnId: 'r1',
+      orderId: 'o1',
+      createdAt: '2026-12-13T00:00:00.000Z',
+      friendlyId: 'AB-1042',
+      customerName: 'Asha Verma',
+      customerPhone: '9876543210',
+      cancelReason: 'Customer cancelled after pickup',
+      customerHelpMessage: 'Please hand it back at the counter',
+      totalAmount: 349,
+    }]);
+  });
+
   it('derives penaltyNotice from the penalties the next payout deducts', async () => {
     const returnsRow = { id: 'r1', order_id: 'o1', created_at: null, penalty_amount: 410 };
     fromMock.mockImplementation((table: string) => {
