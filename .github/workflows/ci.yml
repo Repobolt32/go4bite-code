@@ -15,7 +15,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Include the event name so a nightly schedule run is not cancelled by a
+  # push/dispatch on the same ref (and vice versa) mid-way through a long E2E.
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -50,7 +52,13 @@ jobs:
 
   smoke:
     name: Playwright smoke
-    if: ${{ vars.E2E_ENABLED == 'true' }}
+    # Skip fork PRs: they cannot read secrets, so the suite would run against
+    # placeholder config and fail for a reason the PR cannot fix.
+    if: ${{ vars.E2E_ENABLED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    # One shared database: smoke, full-e2e and integration must never overlap.
+    concurrency:
+      group: e2e-shared-db
+      cancel-in-progress: false
     # ubuntu-latest now resolves to 26.04, which Playwright 1.59 has no build for.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -100,8 +108,13 @@ jobs:
   full-e2e:
     name: Playwright full suite (on demand)
     # The full suite takes ~30-45 min and mutates the configured database.
-    # Dispatch it explicitly; it is not part of the PR gate.
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    # Dispatch it explicitly or let the nightly schedule run it; it is not
+    # part of the PR gate.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    # One shared database: smoke, full-e2e and integration must never overlap.
+    concurrency:
+      group: e2e-shared-db
+      cancel-in-progress: false
     # ubuntu-latest now resolves to 26.04, which Playwright 1.59 has no build for.
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -168,7 +181,13 @@ jobs:
 
   integration:
     name: Integration tests
-    if: ${{ vars.INTEGRATION_ENABLED == 'true' }}
+    # Nightly + on demand only: the DB integration suite is slow and hits the
+    # same shared database the E2E jobs use.
+    if: ${{ vars.INTEGRATION_ENABLED == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    # One shared database: smoke, full-e2e and integration must never overlap.
+    concurrency:
+      group: e2e-shared-db
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
