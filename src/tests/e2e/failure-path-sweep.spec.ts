@@ -276,7 +276,13 @@ test.describe('failure-path sweep: owner & tracking', () => {
       await page.goto('/admin/orders');
       await page.waitForSelector('text=Owner Dashboard', { timeout: 30000 });
       const label: string = (order as { friendly_id?: string } | null)?.friendly_id || orderId.slice(0, 8);
-      await expect(page.locator(`text=${label}`).first()).toBeVisible({ timeout: 30000 });
+      // Issue #40 hides a confirmed order until the free-cancel window ends
+      // (30 s from created_at, app-clock check) and the bell only surfaces it on
+      // its next 15 s poll, so the toast can land ~49 s after creation when the
+      // DB clock runs slightly ahead of the app. 60 s covers that; a 30 s wait
+      // lost this race on every CI attempt (local runs only passed because the
+      // local DB clock runs ~20 s behind, releasing the order early).
+      await expect(page.locator(`text=${label}`).first()).toBeVisible({ timeout: 60000 });
     } finally {
       await cleanupOrdersByPhone(phone);
     }

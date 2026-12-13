@@ -73,7 +73,9 @@ test.describe('Checkout delivery fee display', () => {
     test.setTimeout(90000);
     await seedCheckoutStorage(page);
 
-    await expect(page.getByText(SEED_MENU_ITEMS[0].name).first()).toBeVisible({ timeout: 20000 });
+    // Cold dev-server compile + cart hydration from localStorage can exceed
+    // 20 s on the CI runner (observed flaky); 45 s stays inside the 90 s budget.
+    await expect(page.getByText(SEED_MENU_ITEMS[0].name).first()).toBeVisible({ timeout: 45000 });
     await expect(page.getByTestId(`address-radio-${ADDRESS_ID}`)).toBeVisible({ timeout: 15000 });
     await page.getByTestId(`address-radio-${ADDRESS_ID}`).click();
 
