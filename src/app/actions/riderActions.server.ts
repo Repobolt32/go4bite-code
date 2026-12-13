@@ -1507,6 +1507,8 @@ export interface RiderEarningsSummary {
   monthWeeks: EarningsWeek[];
   penalties: PenaltyItem[];
   recentOrders: ActivityOrder[];
+  /** Cancelled-after-pickup orders whose frozen earning paid the rider. */
+  cancelledOrders: ActivityOrder[];
   settlement: RiderEarningsSettlement | null;
   /** riders.outstanding_penalty_debt — positive means the rider owes the owner. */
   outstandingPenaltyDebt: number;
@@ -1528,6 +1530,7 @@ interface RiderDeliveredRow {
 
 interface RiderCancelledRow {
   id: string;
+  friendly_id: string | null;
   rider_earning: number | null;
   updated_at: string;
 }
@@ -1683,7 +1686,7 @@ export async function getRiderEarningHistory(
     fetchRiderReturns(riderId, windowStartIso),
     supabaseAdmin
       .from('orders')
-      .select('id, rider_earning, updated_at')
+      .select('id, friendly_id, rider_earning, updated_at')
       .is('deleted_at', null)
       .eq('rider_id', riderId)
       .eq('order_status', 'cancelled')
@@ -1841,6 +1844,19 @@ export async function getRiderEarningHistory(
         (row.distance_km != null ? calculateRiderPayout(row.distance_km, payoutConfig) : 0),
     }));
 
+  // Only paid cancelled legs are surfaced; an unpaid cancel must not look like
+  // an earning row. Bucket totals are untouched — a zero/null earning adds 0.
+  const cancelledOrders: ActivityOrder[] = cancelled
+    .filter((row) => Number(row.rider_earning ?? 0) > 0)
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .slice(0, 20)
+    .map((row) => ({
+      orderId: row.id,
+      reference: row.friendly_id,
+      at: row.updated_at,
+      amount: Number(row.rider_earning ?? 0),
+    }));
+
   const settlement: RiderEarningsSettlement | null = settlementRow
     ? {
         settledAmount: Number(settlementRow.total_amount ?? 0),
@@ -1861,6 +1877,7 @@ export async function getRiderEarningHistory(
       monthWeeks,
       penalties,
       recentOrders,
+      cancelledOrders,
       settlement,
       outstandingPenaltyDebt: Number(riderDebtRow?.outstanding_penalty_debt ?? 0),
       unappliedPenaltyTotal,
