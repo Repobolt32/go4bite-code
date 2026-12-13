@@ -1751,6 +1751,9 @@ export async function getWeeklyRiderPayouts() {
     ...cancelledByRider.keys(),
     ...returnsByRider.keys(),
     ...unappliedPenaltiesByRider.keys(),
+    // Keep a rider settled this week visible even when the settlement was
+    // penalty-only and no earnings/returns remain in the live window.
+    ...settlementMap.keys(),
   ]);
 
   if (allRiderIds.size === 0) return { success: true, data: [] };

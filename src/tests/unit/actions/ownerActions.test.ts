@@ -463,6 +463,41 @@ describe('ownerActions', () => {
       expect(row.grossEarnings - row.penaltiesApplied - row.debtAbsorbed).toBe(row.cashPaid);
     });
 
+    it('keeps a penalty-only settled week visible for reconciliation', async () => {
+      ownerChains({
+        unappliedPenalties: { data: [], error: null },
+        appliedPenalties: {
+          data: [{ penalty_applied_settlement_id: 'settlement-4', penalty_amount: 100 }],
+          error: null,
+        },
+        settlements: {
+          data: [{
+            id: 'settlement-4',
+            rider_id: 'rider-1',
+            total_amount: 0,
+            total_earnings: 0,
+            settled_at: '2026-06-01T10:00:00.000Z',
+          }],
+          error: null,
+        },
+        riders: { data: [{ ...riderRow, outstanding_penalty_debt: 100 }], error: null },
+      });
+
+      const result = await getWeeklyRiderPayouts();
+
+      expect(result.data).toHaveLength(1);
+      const row = result.data![0];
+      expect(row.riderId).toBe('rider-1');
+      expect(row.weekDeliveries).toBe(0);
+      expect(row.grossEarnings).toBe(0);
+      expect(row.penaltiesApplied).toBe(100);
+      expect(row.debtAbsorbed).toBe(-100);
+      expect(row.cashPaid).toBe(0);
+      expect(row.hasSettlement).toBe(true);
+      expect(row.isSettled).toBe(true);
+      expect(row.balance).toBe(0);
+    });
+
     it('fails closed when the applied-penalty lookup errors', async () => {
       ownerChains({
         delivered: {
