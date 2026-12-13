@@ -1644,12 +1644,40 @@ export async function getWeeklyRiderPayouts() {
   const weekStartDate = `${mondayYyyy}-${mondayMm}-${mondayDd}`;
   const { data: settlements, error: settlementsError } = await supabaseAdmin
     .from('rider_settlements')
-    .select('rider_id, total_amount, total_earnings, settled_at')
+    .select('id, rider_id, total_amount, total_earnings, settled_at')
     .eq('week_start', weekStartDate);
 
   if (settlementsError) {
     logger.error('[OwnerActions] weekly payouts settlements query failed', settlementsError);
     return { success: false, error: 'Could not load rider payouts' };
+  }
+
+  // Penalties live on order_returns; the applied marker says which settlement
+  // deducted them. Reading them back lets the owner reconcile cash paid with
+  // earnings and deductions, including penalties confirmed in an earlier week.
+  const settlementIds = (settlements ?? [])
+    .map((s) => s.id)
+    .filter((id): id is string => typeof id === 'string');
+  const penaltiesAppliedBySettlement = new Map<string, number>();
+  if (settlementIds.length > 0) {
+    const { data: appliedPenalties, error: appliedPenaltiesError } = await supabaseAdmin
+      .from('order_returns')
+      .select('penalty_applied_settlement_id, penalty_amount')
+      .in('penalty_applied_settlement_id', settlementIds);
+
+    if (appliedPenaltiesError) {
+      logger.error('[OwnerActions] weekly payouts applied penalties query failed', appliedPenaltiesError);
+      return { success: false, error: 'Could not load rider payouts' };
+    }
+
+    for (const penalty of appliedPenalties ?? []) {
+      const settlementId = penalty.penalty_applied_settlement_id;
+      if (!settlementId) continue;
+      penaltiesAppliedBySettlement.set(
+        settlementId,
+        (penaltiesAppliedBySettlement.get(settlementId) ?? 0) + Number(penalty.penalty_amount ?? 0),
+      );
+    }
   }
 
   // Group delivered by rider
@@ -1710,6 +1738,7 @@ export async function getWeeklyRiderPayouts() {
     (settlements ?? []).map((s) => [
       s.rider_id,
       {
+        id: s.id,
         totalAmount: Number(s.total_amount ?? 0),
         totalEarnings: Number(s.total_earnings ?? 0),
         settledAt: s.settled_at ?? null,
@@ -1722,6 +1751,9 @@ export async function getWeeklyRiderPayouts() {
     ...cancelledByRider.keys(),
     ...returnsByRider.keys(),
     ...unappliedPenaltiesByRider.keys(),
+    // Keep a rider settled this week visible even when the settlement was
+    // penalty-only and no earnings/returns remain in the live window.
+    ...settlementMap.keys(),
   ]);
 
   if (allRiderIds.size === 0) return { success: true, data: [] };
@@ -1773,7 +1805,6 @@ export async function getWeeklyRiderPayouts() {
       );
       const settlement = settlementMap.get(riderId);
       const settledAmount = settlement?.totalAmount ?? 0;
-      const balance = weekTotalDue - settledAmount;
       // A settlement row plus no unapplied penalties and no new earnings means
       // this week is settled — including owed weeks where cash paid was ₹0 and
       // the shortfall moved to carried debt.
@@ -1781,6 +1812,18 @@ export async function getWeeklyRiderPayouts() {
         settlement != null &&
         unappliedPenaltyTotal <= 0 &&
         grossEarnings <= settlement.totalEarnings + 0.01;
+      const balance = isSettled ? 0 : weekTotalDue - settledAmount;
+      // Penalties actually deducted by this week's settlement (not merely the
+      // returns confirmed this week — a penalty may be applied weeks later).
+      const penaltiesApplied = settlement
+        ? penaltiesAppliedBySettlement.get(settlement.id) ?? 0
+        : 0;
+      // Cash paid + applied penalties subtracted from the settlement's stored
+      // earnings: positive means carried debt was absorbed, negative means the
+      // settlement created debt (shortfall carried forward).
+      const debtAbsorbed = settlement
+        ? (Math.round((settlement.totalEarnings - penaltiesApplied - settledAmount) * 100) / 100 || 0)
+        : 0;
       return {
         riderId,
         riderName: riderInfo?.name || 'Unknown',
@@ -1788,11 +1831,16 @@ export async function getWeeklyRiderPayouts() {
         isOnline: riderInfo?.is_online ?? null,
         weekDeliveries: stats.deliveries,
         weekDeliveryFees: breakdown.deliveredEarnings,
+        deliveredEarnings: breakdown.deliveredEarnings,
+        cancelledLegEarnings: breakdown.cancelledLegEarnings,
+        returnLegEarnings: breakdown.returnLegEarnings,
         weekPickupPay: stats.pickupPay,
         weekBonus: 0,
         weekTotalDue,
         grossEarnings,
         penaltyTotal,
+        penaltiesApplied,
+        debtAbsorbed,
         unappliedPenaltyTotal,
         outstandingPenaltyDebt: Number(riderInfo?.outstanding_penalty_debt ?? 0),
         settledAmount,

@@ -25,6 +25,33 @@ describe('SettlementHistory', () => {
     vi.clearAllMocks();
   });
 
+  it('does not render the dead Bonus column', async () => {
+    mocks.getSettlementHistory.mockResolvedValue({
+      success: true,
+      data: [{
+        id: 's0',
+        rider_id: 'r1',
+        week_start: '2025-12-29',
+        week_end: '2026-01-04',
+        total_deliveries: 1,
+        total_earnings: 100,
+        total_bonus: 0,
+        total_amount: 100,
+        settled_at: '2026-01-04T10:00:00.000Z',
+        notes: null,
+        riders: { name: 'Rider Zero', phone: '1' },
+        cash_paid: 100,
+        penalties_applied: 0,
+        debt_carried: 0,
+      }],
+    });
+
+    render(<SettlementHistory />);
+
+    expect(await screen.findByTestId('settlement-paid-s0')).toHaveTextContent('₹100');
+    expect(screen.queryByText('Bonus')).not.toBeInTheDocument();
+  });
+
   it('shows cash paid and carried debt as separate values', async () => {
     mocks.getSettlementHistory.mockResolvedValue({
       success: true,

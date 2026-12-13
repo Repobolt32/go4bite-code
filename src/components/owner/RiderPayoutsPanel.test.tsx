@@ -116,7 +116,7 @@ describe('RiderPayoutsPanel', () => {
     expect(screen.getByText('9876543211')).toBeInTheDocument();
   });
 
-  it('should render all table headers', async () => {
+  it('should render all table headers without the dead Pickup and Bonus columns', async () => {
     mocks.getWeeklyRiderPayouts.mockResolvedValue({
       success: true,
       data: [
@@ -126,9 +126,7 @@ describe('RiderPayoutsPanel', () => {
           riderPhone: '9999999999',
           weekDeliveries: 1,
           weekDeliveryFees: 100,
-          weekPickupPay: 10,
-          weekBonus: 0,
-          weekTotalDue: 110,
+          weekTotalDue: 100,
         },
       ],
     });
@@ -142,11 +140,15 @@ describe('RiderPayoutsPanel', () => {
     expect(within(thead!).getByText('Rider')).toBeInTheDocument();
     expect(within(thead!).getByText('Orders')).toBeInTheDocument();
     expect(within(thead!).getByText('Delivery')).toBeInTheDocument();
-    expect(within(thead!).getByText('Pickup')).toBeInTheDocument();
-    expect(within(thead!).getByText('Bonus')).toBeInTheDocument();
+    expect(within(thead!).getByText('Cancelled')).toBeInTheDocument();
+    expect(within(thead!).getByText('Returns')).toBeInTheDocument();
     expect(within(thead!).getByText('Penalty')).toBeInTheDocument();
+    expect(within(thead!).getByText('Debt')).toBeInTheDocument();
     expect(within(thead!).getByText('Balance')).toBeInTheDocument();
+    expect(within(thead!).getByText('Cash Paid')).toBeInTheDocument();
     expect(within(thead!).getByText('Action')).toBeInTheDocument();
+    expect(within(thead!).queryByText('Pickup')).not.toBeInTheDocument();
+    expect(within(thead!).queryByText('Bonus')).not.toBeInTheDocument();
   });
 
   it('should calculate correct totals row', async () => {
@@ -159,8 +161,9 @@ describe('RiderPayoutsPanel', () => {
           riderPhone: '1',
           weekDeliveries: 10,
           weekDeliveryFees: 500,
-          weekPickupPay: 100,
-          weekBonus: 50,
+          deliveredEarnings: 500,
+          cancelledLegEarnings: 100,
+          returnLegEarnings: 50,
           weekTotalDue: 650,
           penaltyTotal: 0,
           balance: 650,
@@ -171,8 +174,9 @@ describe('RiderPayoutsPanel', () => {
           riderPhone: '2',
           weekDeliveries: 20,
           weekDeliveryFees: 1000,
-          weekPickupPay: 200,
-          weekBonus: 150,
+          deliveredEarnings: 1000,
+          cancelledLegEarnings: 200,
+          returnLegEarnings: 150,
           weekTotalDue: 1350,
           penaltyTotal: 0,
           balance: 1350,
@@ -194,19 +198,20 @@ describe('RiderPayoutsPanel', () => {
     expect(within(tfoot!).getByText('₹2,000')).toBeInTheDocument();
   });
 
-  it('should handle zero bonus riders correctly', async () => {
+  it('should render zero earnings components as ₹0', async () => {
     mocks.getWeeklyRiderPayouts.mockResolvedValue({
       success: true,
       data: [
         {
           riderId: 'rider-1',
-          riderName: 'NoBonus Rider',
+          riderName: 'Zero Components Rider',
           riderPhone: '9999999999',
           weekDeliveries: 3,
           weekDeliveryFees: 200,
-          weekPickupPay: 20,
-          weekBonus: 0,
-          weekTotalDue: 220,
+          deliveredEarnings: 200,
+          cancelledLegEarnings: 0,
+          returnLegEarnings: 0,
+          weekTotalDue: 200,
         },
       ],
     });
@@ -215,12 +220,12 @@ describe('RiderPayoutsPanel', () => {
       render(<RiderPayoutsPanel />);
     });
 
-    expect(screen.getByText('NoBonus Rider')).toBeInTheDocument();
-    const bonusCells = screen.getAllByText('₹0');
-    expect(bonusCells.length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Zero Components Rider')).toBeInTheDocument();
+    expect(screen.getByTestId('cancelled-rider-1')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('returns-rider-1')).toHaveTextContent('₹0');
   });
 
-  it('should handle single rider with all values', async () => {
+  it('should handle single rider with all earnings components', async () => {
     mocks.getWeeklyRiderPayouts.mockResolvedValue({
       success: true,
       data: [
@@ -230,8 +235,9 @@ describe('RiderPayoutsPanel', () => {
           riderPhone: '1111111111',
           weekDeliveries: 42,
           weekDeliveryFees: 3500,
-          weekPickupPay: 400,
-          weekBonus: 200,
+          deliveredEarnings: 3500,
+          cancelledLegEarnings: 400,
+          returnLegEarnings: 200,
           weekTotalDue: 4100,
         },
       ],
@@ -243,9 +249,9 @@ describe('RiderPayoutsPanel', () => {
 
     expect(screen.getByText('Solo Rider')).toBeInTheDocument();
     expect(screen.getAllByText('42').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('₹3,500').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('₹400').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('₹200').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByTestId('delivery-sol-rider')).toHaveTextContent('₹3,500');
+    expect(screen.getByTestId('cancelled-sol-rider')).toHaveTextContent('₹400');
+    expect(screen.getByTestId('returns-sol-rider')).toHaveTextContent('₹200');
     expect(screen.getAllByText('₹4,100').length).toBeGreaterThanOrEqual(1);
   });
 
@@ -311,14 +317,15 @@ describe('RiderPayoutsPanel', () => {
     confirmSpy.mockRestore();
   });
 
-  it('shows penalty and balance columns', async () => {
+  it('shows pending penalty and balance columns before settlement', async () => {
     mocks.getWeeklyRiderPayouts.mockResolvedValue({
       success: true,
       data: [{
         riderId: 'rider-1', riderName: 'Rider One', riderPhone: '1',
-        weekDeliveries: 5, weekDeliveryFees: 265, weekPickupPay: 0, weekBonus: 0,
-        weekTotalDue: -145, penaltyTotal: 410, settledAmount: 69, settledAt: null,
-        balance: -214, isSettled: false,
+        weekDeliveries: 5, weekDeliveryFees: 265,
+        weekTotalDue: -145, penaltyTotal: 410, unappliedPenaltyTotal: 410,
+        settledAmount: 0, settledAt: null,
+        balance: -214, isSettled: false, hasSettlement: false,
       }],
     });
 
@@ -326,8 +333,8 @@ describe('RiderPayoutsPanel', () => {
 
     expect(screen.getByText('Penalty')).toBeInTheDocument();
     expect(screen.getByText('Balance')).toBeInTheDocument();
-    expect(screen.getAllByText('₹410').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('-₹214').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByTestId('penalty-rider-1')).toHaveTextContent('₹410');
+    expect(screen.getByTestId('balance-rider-1')).toHaveTextContent('-₹214');
   });
 
   it('refetches immediately after a successful settle', async () => {
@@ -501,36 +508,119 @@ describe('RiderPayoutsPanel', () => {
     confirmSpy.mockRestore();
   });
 
-  it('shows outstanding penalty debt and cash paid as separate values', async () => {
+  it('shows carried debt applied by the settlement and cash paid as separate values', async () => {
     mocks.getWeeklyRiderPayouts.mockResolvedValue({
       success: true,
       data: [
         {
           riderId: 'owed-settled', riderName: 'Owed Settled', riderPhone: '1',
-          weekDeliveries: 1, weekDeliveryFees: 265, weekPickupPay: 0, weekBonus: 0,
-          weekTotalDue: -145, penaltyTotal: 410, unappliedPenaltyTotal: 0,
-          outstandingPenaltyDebt: 145, settledAmount: 0, cashPaid: 0, hasSettlement: true,
-          balance: -145, isSettled: true, hasPayableActivity: true,
+          weekDeliveries: 1, weekDeliveryFees: 265, deliveredEarnings: 265,
+          weekTotalDue: -145, penaltyTotal: 410, penaltiesApplied: 410, debtAbsorbed: -145,
+          unappliedPenaltyTotal: 0, outstandingPenaltyDebt: 145, settledAmount: 0,
+          cashPaid: 0, hasSettlement: true, balance: 0, isSettled: true,
+          hasPayableActivity: true,
         },
         {
           riderId: 'paid', riderName: 'Paid Rider', riderPhone: '2',
-          weekDeliveries: 2, weekDeliveryFees: 300, weekPickupPay: 0, weekBonus: 0,
-          weekTotalDue: 300, penaltyTotal: 0, unappliedPenaltyTotal: 0,
-          outstandingPenaltyDebt: 0, settledAmount: 100, cashPaid: 100, hasSettlement: true,
-          balance: 0, isSettled: true, hasPayableActivity: true,
+          weekDeliveries: 2, weekDeliveryFees: 300, deliveredEarnings: 300,
+          weekTotalDue: 300, penaltyTotal: 0, penaltiesApplied: 0, debtAbsorbed: 0,
+          unappliedPenaltyTotal: 0, outstandingPenaltyDebt: 0, settledAmount: 100,
+          cashPaid: 100, hasSettlement: true, balance: 0, isSettled: true,
+          hasPayableActivity: true,
         },
       ],
     });
 
     await act(async () => { render(<RiderPayoutsPanel />); });
 
-    expect(screen.getByTestId('debt-owed-settled')).toHaveTextContent('₹145');
+    // Shortfall week: earnings could not absorb the penalty, so ₹145 of debt
+    // was created and shown as the negative debt adjustment.
+    expect(screen.getByTestId('penalty-owed-settled')).toHaveTextContent('₹410');
+    expect(screen.getByTestId('debt-owed-settled')).toHaveTextContent('-₹145');
     expect(screen.getByTestId('paid-owed-settled')).toHaveTextContent('₹0');
     expect(screen.getByTestId('balance-owed-settled')).toHaveTextContent('₹0');
     expect(screen.getByTestId('debt-paid')).toHaveTextContent('₹0');
     expect(screen.getByTestId('paid-paid')).toHaveTextContent('₹100');
-    expect(screen.getByTestId('total-debt')).toHaveTextContent('₹145');
+    expect(screen.getByTestId('total-debt')).toHaveTextContent('-₹145');
     expect(screen.getByTestId('total-paid')).toHaveTextContent('₹100');
+  });
+
+  it('reconciles a settled row: earnings components − penalties applied − debt absorbed = cash paid', async () => {
+    mocks.getWeeklyRiderPayouts.mockResolvedValue({
+      success: true,
+      data: [{
+        riderId: 'settled-reconciled', riderName: 'Reconciled Rider', riderPhone: '1',
+        weekDeliveries: 3,
+        weekDeliveryFees: 92, deliveredEarnings: 92,
+        cancelledLegEarnings: 300, returnLegEarnings: 50,
+        grossEarnings: 442, weekTotalDue: 442,
+        penaltyTotal: 0, penaltiesApplied: 0, debtAbsorbed: 0,
+        unappliedPenaltyTotal: 0, outstandingPenaltyDebt: 0,
+        settledAmount: 442, cashPaid: 442, hasSettlement: true,
+        balance: 0, isSettled: true, hasPayableActivity: true,
+      }],
+    });
+
+    await act(async () => { render(<RiderPayoutsPanel />); });
+
+    expect(screen.getByTestId('delivery-settled-reconciled')).toHaveTextContent('₹92');
+    expect(screen.getByTestId('cancelled-settled-reconciled')).toHaveTextContent('₹300');
+    expect(screen.getByTestId('returns-settled-reconciled')).toHaveTextContent('₹50');
+    expect(screen.getByTestId('penalty-settled-reconciled')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('debt-settled-reconciled')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('balance-settled-reconciled')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('paid-settled-reconciled')).toHaveTextContent('₹442');
+  });
+
+  it('shows a penalty confirmed in an earlier week but applied in this settlement', async () => {
+    mocks.getWeeklyRiderPayouts.mockResolvedValue({
+      success: true,
+      data: [{
+        riderId: 'older-penalty', riderName: 'Older Penalty Rider', riderPhone: '1',
+        weekDeliveries: 3,
+        weekDeliveryFees: 92, deliveredEarnings: 92,
+        cancelledLegEarnings: 300, returnLegEarnings: 50,
+        grossEarnings: 442, weekTotalDue: 442,
+        // No return was confirmed this week, but the settlement applied ₹50.
+        penaltyTotal: 0, penaltiesApplied: 50, debtAbsorbed: 0,
+        unappliedPenaltyTotal: 0, outstandingPenaltyDebt: 0,
+        settledAmount: 392, cashPaid: 392, hasSettlement: true,
+        balance: 0, isSettled: true, hasPayableActivity: true,
+      }],
+    });
+
+    await act(async () => { render(<RiderPayoutsPanel />); });
+
+    expect(screen.getByTestId('penalty-older-penalty')).toHaveTextContent('₹50');
+    expect(screen.getByTestId('debt-older-penalty')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('balance-older-penalty')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('paid-older-penalty')).toHaveTextContent('₹392');
+  });
+
+  it('shows carried debt absorbed by the settlement', async () => {
+    mocks.getWeeklyRiderPayouts.mockResolvedValue({
+      success: true,
+      data: [{
+        riderId: 'debt-absorbed', riderName: 'Debt Absorbed Rider', riderPhone: '1',
+        weekDeliveries: 5,
+        weekDeliveryFees: 500, deliveredEarnings: 500,
+        cancelledLegEarnings: 0, returnLegEarnings: 0,
+        grossEarnings: 500, weekTotalDue: 500,
+        penaltyTotal: 0, penaltiesApplied: 0, debtAbsorbed: 60,
+        unappliedPenaltyTotal: 0, outstandingPenaltyDebt: 0,
+        settledAmount: 440, cashPaid: 440, hasSettlement: true,
+        balance: 0, isSettled: true, hasPayableActivity: true,
+      }],
+    });
+
+    await act(async () => { render(<RiderPayoutsPanel />); });
+
+    expect(screen.getByTestId('delivery-debt-absorbed')).toHaveTextContent('₹500');
+    expect(screen.getByTestId('penalty-debt-absorbed')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('debt-debt-absorbed')).toHaveTextContent('₹60');
+    expect(screen.getByTestId('balance-debt-absorbed')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('paid-debt-absorbed')).toHaveTextContent('₹440');
+    expect(500 - 0 - 60).toBe(440);
   });
 
   it('enables Settle by payable activity, not balance or delivery count', async () => {

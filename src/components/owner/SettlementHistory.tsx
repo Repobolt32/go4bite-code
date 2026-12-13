@@ -11,7 +11,6 @@ interface Settlement {
   week_end: string;
   total_deliveries: number;
   total_earnings: number;
-  total_bonus: number;
   total_amount: number;
   settled_at: string;
   notes: string | null;
@@ -112,7 +111,6 @@ export default function SettlementHistory() {
                 <th className="text-left px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Week</th>
                 <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Orders</th>
                 <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Earnings</th>
-                <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Bonus</th>
                 <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Penalties</th>
                 <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Cash Paid</th>
                 <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Debt Carried</th>
@@ -130,7 +128,6 @@ export default function SettlementHistory() {
                   <td className="px-4 py-3 text-xs font-bold text-slate-600">{formatWeek(s.week_start, s.week_end)}</td>
                   <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">{s.total_deliveries}</td>
                   <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">{formatCurrency(s.total_earnings)}</td>
-                  <td className="text-right px-4 py-3 text-sm font-bold text-emerald-600">{formatCurrency(s.total_bonus)}</td>
                   <td
                     data-testid={`settlement-penalties-${s.id}`}
                     className="text-right px-4 py-3 text-sm font-bold text-slate-600"
