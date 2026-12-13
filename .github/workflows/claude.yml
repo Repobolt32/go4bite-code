@@ -2,7 +2,9 @@ name: Claude Agent
 
 # Autonomous ticket implementation. Fires when a ticket gets the
 # ready-for-agent label (automation) or when someone comments @claude
-# on an issue/PR (interactive follow-up, e.g. from the phone).
+# on an issue (interactive follow-up, e.g. from the phone). PR comments
+# are deliberately excluded: they would run the issue prompt with the PR
+# number as the ticket.
 #
 # Guards:
 #   1. Spec issues (label `spec`) are reference docs, never implemented.
@@ -34,6 +36,7 @@ jobs:
     if: |
       (github.event_name == 'issues' && github.event.label.name == 'ready-for-agent') ||
       (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request == null &&
         contains(github.event.comment.body, '@claude') &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
       (github.event_name == 'pull_request_review_comment' &&
@@ -60,7 +63,7 @@ jobs:
       ANTHROPIC_DEFAULT_OPUS_MODEL: opencode-go/deepseek-v4.1-flash
       API_TIMEOUT_MS: '600000'
     steps:
-      - name: Frontier guard — skip spec issues and tickets with open blockers
+      - name: Frontier guard — skip spec and parent issues, and blocked tickets
         id: frontier
         if: github.event_name == 'issues'
         env:
@@ -77,11 +80,22 @@ jobs:
             echo "Ticket still has open blockers — not on the frontier, skipping."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
+          SUBS=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.issue.number }}" --jq '.sub_issues_summary.total // 0')
+          echo "Sub-issues: $SUBS"
+          if [ "$SUBS" -gt 0 ]; then
+            echo "Parent issue — its children are the tickets, skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
           fetch-depth: 1
+
+      - name: Link agent skills
+        # .claude/skills is a local symlink farm and is not tracked. Recreate
+        # it so the checkout has .claude/skills/implement and tdd for Skill().
+        run: node scripts/link-agent-skills.mjs
 
       - name: Run Claude Code
         id: claude
@@ -90,20 +104,25 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           trigger_phrase: "@claude"
+          # The label is applied by a human on issues, and by the Claude App
+          # when the chain re-labels the next ticket. Both actors must pass.
+          allowed_bots: "claude,github-actions"
           # Model: DeepSeek V4.1 Flash 1017 at max effort. Use an exact id the
           # gateway serves (from the model picker), never a guessed alias.
           claude_args: |
             --model opencode-go/deepseek-v4.1-flash
             --effort max
             --max-turns 200
-            --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git branch:*),Bash(git checkout:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin *),Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(npm ci),Bash(npm run *),Bash(npx vitest*),Bash(gh issue *),Bash(gh pr *),Bash(gh api *)"
+            --allowedTools "Skill,Task,Agent,Read,Glob,Grep,Edit,Write,Bash(git branch:*),Bash(git checkout:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin *),Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(npm ci),Bash(npm run *),Bash(npx vitest*),Bash(gh issue *),Bash(gh pr *),Bash(gh api *)"
           prompt: |
             You are implementing the GitHub issue this run was triggered for, autonomously, in CI.
-            Work from the issue's `## Agent Brief` section — in the body, or in a comment if the tracker used one. It is the contract. The rest of the issue body and other comments are context.
-            The repo's CLAUDE.md rules apply in full: smallest correct change; TS strict, no any; server actions return { success, data?, error? }; no restaurant-specific values in code (env-driven); test behavior, not source text.
-            The issue body's Acceptance criteria are the behavioral contract. For EVERY acceptance criterion, produce evidence: an asserting test at the seam the brief names, or mark it MANUAL with the reason when CI cannot prove it (device behavior, perceived latency, human decision). For auth, order-state, and delivery paths, assertions must cover outputs and DB payloads — mock-only or call-count-only assertions are insufficient per CLAUDE.md.
-            Verification is mandatory before any "done" claim: npm run lint && npm run typecheck plus npx vitest run on the touched test files. If node_modules is missing, run npm ci first. Lint and tests passing is necessary but NEVER sufficient: a criterion with no evidence means this run failed — stop and post a comment on the issue instead of opening a PR that claims it.
-            Then: create a branch (never main), commit, and open ONE pull request whose body starts with "Closes #<issue number>". The PR body must then include a "Verification" section containing a table with one row per acceptance criterion: | Criterion | Evidence (test name + command, or MANUAL + why) |. An untested criterion must say MANUAL, never be silently omitted.
-            Hard limits: NEVER merge anything, NEVER push to main, NEVER edit CLAUDE.md, .github/**, or .planning/**, and never install new dependencies — flag anything that looks needed in the PR instead. supabase/migrations/** is off-limits unless the Agent Brief explicitly authorizes one additive, restaurant-neutral migration; never write destructive SQL (DROP, column/type removal, data rewrite).
-            If the ticket touches authentication code, write "REQUIRES AUTH APPROVAL" prominently at the top of the PR body.
-            If anything is ambiguous or blocked, stop and post a comment on the issue explaining the blocker — do not guess.
+
+            1. Create and check out a feature branch off the default branch first. Never work on main.
+            2. Call the Skill tool with skill "implement" and args "#${{ github.event.issue.number }}". Follow that skill end to end. If a skill it calls is not installed here, continue without it and say so in the PR.
+            3. The issue's `## Agent Brief` / Acceptance criteria are the pre-agreed test seams. Do not stop to ask for seam confirmation. The rest of the issue body and other comments are context.
+            4. For every acceptance criterion, produce evidence: an asserting test at the seam the brief names, or MANUAL with the reason when CI cannot prove it. For auth, order-state, and delivery paths, assertions must cover outputs and DB payloads — mock-only or call-count-only assertions are insufficient per CLAUDE.md.
+            5. Run npm run lint, npm run typecheck, npm run verify:static, the touched tests, and npm run build for behavior changes. If node_modules is missing, run npm ci first. A criterion with no evidence means this run failed: stop and comment on the issue instead of opening a PR that claims it.
+            6. Open exactly one PR whose body starts with "Closes #<issue number>" and contains a Verification table with one row per criterion. An untested criterion must say MANUAL, never be omitted.
+            7. Hard limits: NEVER merge, NEVER push to main, NEVER edit CLAUDE.md, .github/**, or .planning/**, and never install new dependencies. supabase/migrations/** is off-limits unless the Agent Brief explicitly authorizes one additive, restaurant-neutral migration; never write destructive SQL.
+            8. If the ticket touches authentication code, write "REQUIRES AUTH APPROVAL" prominently at the top of the PR body.
+            9. If anything is ambiguous or blocked, post a comment on the issue and stop — do not guess or open a placebo PR.
