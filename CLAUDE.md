@@ -19,11 +19,12 @@ Restaurant ordering template (clone-per-restaurant): customer menu/checkout, adm
 |---------|---------|
 | `npm run dev` | Dev server |
 | `npm run build` | Prod build |
-| `npm run lint` | ESLint + types |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | TypeScript (`tsc --noEmit`; ~20s) |
 | `npm run test` | Vitest unit (~2,650 tests / ~5.5 min) |
 | `npm run test:integration` | DB integration (test Supabase; nightly) |
 | `npm run test:e2e:smoke` | Critical E2E (6 specs / 15 tests, ~5 min) |
-| `npx playwright test` | Full E2E (87 tests / 29 files; nightly/pre-deploy) |
+| `npx playwright test` | Full E2E (165 tests / 54 files; nightly/pre-deploy) |
 | `npm run verify:static` | Template/safety static gates |
 | `npm run verify:predeploy` | Lint + unit + build + full E2E |
 | `npm run skills:link` | Link `.agents/skills` into `.claude/skills` (once per clone) |
@@ -33,6 +34,46 @@ Restaurant ordering template (clone-per-restaurant): customer menu/checkout, adm
 - Smallest correct change. No new abstraction/file/dependency unless needed.
 - Read file first; follow its patterns.
 - Don't ask what an obvious fix answers. Ask only when wrong guess = real waste.
+
+## Task routing (ask-matt — mandatory)
+
+- Before starting any non-trivial request, read `.agents/skills/ask-matt/SKILL.md` and follow its route. State the chosen flow and why in the first response.
+- New idea or build → `/grill-with-docs` → `/to-spec` → `/to-tickets` → `/implement`.
+- Suspected defect or regression → `/diagnosing-bugs`; build the tight red loop before editing.
+- Incoming bug reports or feature requests → `/triage`. Do not triage tickets produced by `/to-tickets`.
+- Codebase health → `/improve-codebase-architecture`.
+- Do not invent a workflow, and do not start ad-hoc probing, when a listed skill covers the situation.
+- If ask-matt names a skill that is not in `.agents/skills/` (several upstream skills are not installed here), treat it as unavailable and say so — do not fake the flow.
+
+## Manual / device testing protocol
+
+A test-only action is still an action. Before any UI poking, adb interaction, or live-DB write:
+
+1. Write the plan to `docs/plans/<YYYY-MM-DD>-<slug>-TEST-PLAN.md`. It must contain: canonical source, fixture (exact IDs), expected numeric values, pass/fail per step, write risk, cleanup.
+2. Read the canonical source first, in order: migration/RPC → server action → UI. State the invariant the test proves.
+3. Run read-only queries first and record the snapshot in the plan.
+4. No live-data write until the owner names the fixture in writing. Put the options and their consequences in the plan.
+5. No adb taps or device navigation until the step exists in the plan.
+6. Record each observation in the plan (or ticket) as it happens; do not rely on chat context.
+7. If a test changes generated or native config, restore it and run `npm run verify:static` before ending the turn.
+8. For long or destructive loops, state the cost and the rollback path once, then proceed only within the approved fixture.
+
+## Session discipline
+
+- One ticket/task per session, taken from the tracker or todo.md. Unbounded briefs ("fix everything"):
+  first split into tickets, then work one at a time.
+- Working state lives in the ticket (or todo.md) and is updated after every settled step —
+  context is scratch, not storage.
+- Cross-session facts (env quirks, verified gotchas) go to `.agents/memory/MEMORY.md`, not chat; read it at session start if your harness does not auto-load it.
+- Prune stale todo.md items at session start.
+- Compaction is normal; it only loses what was never written down — hence the rules above.
+  But the **second auto-compact in one session is a stop signal**: write state to disk,
+  report, and hand off to a fresh session. Post-compaction error rates multiply (measured
+  5–9× in this repo), so grinding past it is worse than restarting.
+- Price long loops (CI dispatches, full test runs) out loud before starting — state the
+  cost, then proceed; owner can interrupt.
+- Broad exploration → Explore subagent with short summaries, never main-context grinding.
+- Big logs/artifacts: download once to disk, grep locally, never re-pull.
 
 ## Code Style
 
@@ -64,18 +105,18 @@ Proof, not claims. Run smallest tier that proves the change.
 
 | Tier | When | Run This | Cost |
 |------|------|----------|------|
-| 1 — Targeted | Any code change | `npm run lint` + `npx vitest run <touched test files>` | seconds |
+| 1 — Targeted | Any code change | `npm run lint && npm run typecheck` + `npx vitest run <touched test files>` | ~30s |
 | 2 — Component | Logic/behavior change | Tier 1 + `npm run build` | ~3 min |
-| 3 — Milestone | Batch pre-commit, post-merge, session end | `npm run lint && npm run verify:static && npm run test && npm run build` | ~7 min |
+| 3 — Milestone | Batch pre-commit, post-merge, session end | `npm run lint && npm run typecheck && npm run verify:static && npm run test && npm run build` | ~7 min |
 | 4 — Pre-deploy | Release / push main | `npm run verify:static && npm run verify:predeploy` (+ `npm run test:integration` if test DB configured) | ~30 min |
 
-E2E: `npm run test:e2e:smoke` = 6 critical specs / 15 tests (~5 min) — cart, COD happy+cancel, blocked-order, owner-rider, Razorpay CSP — PR gate. Full `npx playwright test` = 87 tests / 29 files, nightly/pre-deploy; needs `e2e-serial-global` (shared DB state). Flake? Rerun single spec `--workers=1`.
+E2E: `npm run test:e2e:smoke` = 6 critical specs / 15 tests (~5 min) — cart, COD happy+cancel, blocked-order, owner-rider, Razorpay CSP — PR gate. Full `npx playwright test` = 165 tests / 54 files, nightly/pre-deploy; needs `e2e-serial-global` (shared DB state). Flake? Rerun single spec `--workers=1`.
 
 **"Done" = tier above passed, no regressions. Skipping tiers silently = only sin; full suite not needed for a 5-line change.**
 
 ## Fact Discipline (hard rule)
 
-Any checkable claim — versions, CLIs, APIs, repos, prices, benchmarks, doc contents — verify with tool (WebSearch/WebFetch, `gh`, `--version`, file read) BEFORE stating. Tag `[verified: <source/command>]`. Unverified → write `[unverified]`; never state as fact. Long sessions, compressed context, "I remember" = highest risk. GitHub/local → `gh`/file reads; open web → WebSearch/WebFetch (or `agent-reach` for platform sources). Tool contradicts prior claim → correct explicitly next message.
+Any checkable claim — versions, CLIs, APIs, repos, prices, benchmarks, doc contents — verify with tool (`gh`, `--version`, file read, Tavily, WebFetch) BEFORE stating. Tag `[verified: <source/command>]`. Unverified → write `[unverified]`; never state as fact. Long sessions, compressed context, "I remember" = highest risk. GitHub/local → `gh`/file reads; open web → Tavily CLI (`tvly search "<query>" --max-results N --json`) or WebFetch — the built-in `WebSearch` tool is non-functional in this environment. Tool contradicts prior claim → correct explicitly next message.
 
 ## CI Gates
 
@@ -101,10 +142,8 @@ Green local ≠ gate unless CI enforces. Never merge with red `quality`/`smoke`.
 - Don't trust client input — validate server-side
 - No `any`
 - Don't skip error handling
-- No "done" claims without verification
 - Don't batch unrelated changes
 - No source-string/meta tests; no asserting on another test file
-- No undocumented/unreasoned skipped tests
 - No E2E as sole coverage for business logic
 
 ## Agent skills

@@ -98,9 +98,6 @@ import { createRider, resetRiderPassword } from '@/app/actions/riderManagementAc
 import {
   ADMIN_LOGIN_IP_POLICY,
   ADMIN_LOGIN_GLOBAL_POLICY,
-  RIDER_LOGIN_PHONE_POLICY,
-  RIDER_LOGIN_IP_POLICY,
-  RIDER_LOGIN_GLOBAL_POLICY,
 } from '@/lib/authThrottle';
 
 describe('authHardening (VC-3.1 & VC-3.2)', () => {
@@ -243,9 +240,9 @@ describe('authHardening (VC-3.1 & VC-3.2)', () => {
   });
 
   // ══════════════════════════════════════════════════════════════════════════
-  // VC-3.1: Durable Throttling — Rider Login
+  // VC-3.1: Rider Login — deliberately unthrottled
   // ══════════════════════════════════════════════════════════════════════════
-  describe('VC-3.1: Rider login throttling', () => {
+  describe('VC-3.1: Rider login is not throttled', () => {
     const RIDER_PHONE = '+91 91234 56789';
     const RIDER_PASS = 'RiderPassSecret123!';
     const MOCK_RIDER = {
@@ -261,105 +258,30 @@ describe('authHardening (VC-3.1 & VC-3.2)', () => {
       supabaseMocks.single.mockResolvedValue({ data: MOCK_RIDER, error: null });
     });
 
-    it('phone key is hashed HMAC, never exposes raw phone number', async () => {
-      await loginRider(RIDER_PHONE, RIDER_PASS);
-
-      expect(throttleMocks.consumeAuthAttempt).toHaveBeenCalled();
-      const calls = throttleMocks.consumeAuthAttempt.mock.calls;
-      const phoneCall = calls.find((c: [string, unknown]) => c[0].startsWith('rider:login:phone:'));
-      expect(phoneCall).toBeDefined();
-
-      const key = phoneCall![0] as string;
-      expect(key).toMatch(/^rider:login:phone:[a-f0-9]{64}$/);
-      expect(key.includes('9123456789')).toBe(false);
-      expect(key.includes('91234')).toBe(false);
+    it('logs in with the correct password after repeated attempts', async () => {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const res = await loginRider(RIDER_PHONE, RIDER_PASS);
+        expect(res.success).toBe(true);
+      }
     });
 
-    it('when durable throttle denies (phone limit reached), rider login fails and sets no cookie', async () => {
-      throttleMocks.consumeAuthAttempt.mockImplementation(async (key: string) => {
-        if (key.startsWith('rider:login:phone:')) {
-          return { allowed: false, remaining: 0, retryAfterSeconds: 900 };
-        }
-        return { allowed: true, remaining: 10, retryAfterSeconds: 0 };
-      });
-
-      const res = await loginRider(RIDER_PHONE, RIDER_PASS);
-
-      expect(res.success).toBe(false);
-      expect(res.error).toBe('Too many login attempts. Please try again later.');
-      expect(authMocks.signRiderSession).not.toHaveBeenCalled();
-      expect(mockCookiesStore.set).not.toHaveBeenCalled();
-    });
-
-    it('when durable throttle denies (IP limit reached), rider login fails', async () => {
-      throttleMocks.consumeAuthAttempt.mockImplementation(async (key: string) => {
-        if (key.startsWith('rider:login:ip:')) {
-          return { allowed: false, remaining: 0, retryAfterSeconds: 900 };
-        }
-        return { allowed: true, remaining: 10, retryAfterSeconds: 0 };
-      });
-
-      const res = await loginRider(RIDER_PHONE, RIDER_PASS);
-
-      expect(res.success).toBe(false);
-      expect(res.error).toBe('Too many login attempts. Please try again later.');
-      expect(authMocks.signRiderSession).not.toHaveBeenCalled();
-    });
-
-    it('when durable throttle denies (global limit reached), rider login fails', async () => {
-      throttleMocks.consumeAuthAttempt.mockImplementation(async (key: string) => {
-        if (key === 'rider:login:global') {
-          return { allowed: false, remaining: 0, retryAfterSeconds: 900 };
-        }
-        return { allowed: true, remaining: 10, retryAfterSeconds: 0 };
-      });
-
-      const res = await loginRider(RIDER_PHONE, RIDER_PASS);
-
-      expect(res.success).toBe(false);
-      expect(res.error).toBe('Too many login attempts. Please try again later.');
-      expect(authMocks.signRiderSession).not.toHaveBeenCalled();
-    });
-
-    it('successful login clears phone and IP keys, NOT global key', async () => {
+    it('does not consult the auth throttle', async () => {
       const res = await loginRider(RIDER_PHONE, RIDER_PASS);
 
       expect(res.success).toBe(true);
-      expect(throttleMocks.clearAuthAttempts).toHaveBeenCalledTimes(1);
-
-      const clearedKeys = throttleMocks.clearAuthAttempts.mock.calls[0][0] as string[];
-      expect(Array.isArray(clearedKeys)).toBe(true);
-      expect(clearedKeys).toHaveLength(2);
-      expect(clearedKeys.some((k) => k.startsWith('rider:login:phone:'))).toBe(true);
-      expect(clearedKeys).toContain('rider:login:ip:198.51.100.2');
-      expect(clearedKeys).not.toContain('rider:login:global');
-
-      expect(authMocks.signRiderSession).toHaveBeenCalledOnce();
-      expect(mockCookiesStore.set).toHaveBeenCalledWith(
-        'rider_session',
-        'rider_token_jwt',
-        expect.any(Object)
-      );
+      expect(throttleMocks.consumeAuthAttempt).not.toHaveBeenCalled();
+      expect(throttleMocks.clearAuthAttempts).not.toHaveBeenCalled();
     });
 
-    it('failed rider login does not call clearAuthAttempts', async () => {
+    it('failed rider login does not create a session', async () => {
       vi.mocked(bcrypt.compare).mockResolvedValue(false as never);
 
       const res = await loginRider(RIDER_PHONE, 'WrongPassword!');
 
       expect(res.success).toBe(false);
       expect(res.error).toBe('Invalid phone or password');
-      expect(throttleMocks.clearAuthAttempts).not.toHaveBeenCalled();
       expect(authMocks.signRiderSession).not.toHaveBeenCalled();
-    });
-
-    it('verifies consumeAuthAttempt invoked with RIDER policies', async () => {
-      await loginRider(RIDER_PHONE, RIDER_PASS);
-
-      const calls = throttleMocks.consumeAuthAttempt.mock.calls;
-      expect(calls.some(([k, p]: [string, unknown]) => k.startsWith('rider:login:phone:') && p === RIDER_LOGIN_PHONE_POLICY)).toBe(true);
-      expect(calls.some(([k, p]: [string, unknown]) => k === 'rider:login:ip:198.51.100.2' && p === RIDER_LOGIN_IP_POLICY)).toBe(true);
-      expect(calls.some(([k, p]: [string, unknown]) => k === 'rider:login:global' && p === RIDER_LOGIN_GLOBAL_POLICY)).toBe(true);
+      expect(mockCookiesStore.set).not.toHaveBeenCalled();
     });
   });
 

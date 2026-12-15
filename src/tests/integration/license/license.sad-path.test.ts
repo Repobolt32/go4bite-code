@@ -77,6 +77,7 @@ vi.mock('next/headers', () => ({
 
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
+  unstable_cache: (fn: unknown) => fn,
 }));
 
 vi.mock('@/lib/rateLimit', () => ({
@@ -181,7 +182,20 @@ describe('license sad path (live central DB)', () => {
       data: { id: 'order-1', online_status: true, payment_status: 'pending', total_amount: 400, razorpay_order_id: null, customer_phone: '9876543210', order_status: 'confirmed' },
       error: null,
     });
-    mocks.mockRpc.mockResolvedValue({ data: 'order-1', error: null });
+    // login() calls the durable throttle RPCs; answering them with the
+    // create-order payload fails closed ("too many attempts").
+    mocks.mockRpc.mockImplementation((fn: string) => {
+      if (fn === 'consume_auth_attempt') {
+        return Promise.resolve({
+          data: { allowed: true, remaining: 4, retry_after_seconds: 0 },
+          error: null,
+        });
+      }
+      if (fn === 'clear_auth_attempts') {
+        return Promise.resolve({ data: null, error: null });
+      }
+      return Promise.resolve({ data: 'order-1', error: null });
+    });
   });
 
   afterEach(() => {

@@ -23,6 +23,9 @@ describe.skipIf(!isDBConfigured)('auto-cancel writes cancellation stage + amount
   it('a paid stale confirmed order is stamped stage 0 with a full-refund amount', async () => {
     await client.query('BEGIN');
     try {
+      // 5 is below the migration-enforced floor, so the RPC clamps it to 30
+      // (20261122000000). The row is 45 minutes old to be stale under either
+      // value and to pin the clamp.
       await client.query(
         'UPDATE public.restaurant_settings SET auto_reject_minutes = $1, cancellation_fee = $2, updated_at = now() WHERE id = 1',
         [5, 30]
@@ -32,7 +35,7 @@ describe.skipIf(!isDBConfigured)('auto-cancel writes cancellation stage + amount
            (customer_name, customer_phone, delivery_address, payment_method, payment_status,
             total_amount, items, order_status, created_at)
          VALUES ('ZZ-AUTO-STAGE0', '9000000011', 'Test Address', 'online', 'paid',
-                 340, '[]'::jsonb, 'confirmed', now() - INTERVAL '30 minutes')
+                 340, '[]'::jsonb, 'confirmed', now() - INTERVAL '45 minutes')
          RETURNING id, total_amount`
       );
       const orderId = inserted.rows[0].id as string;

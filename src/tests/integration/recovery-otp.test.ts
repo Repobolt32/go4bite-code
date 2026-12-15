@@ -57,6 +57,11 @@ vi.mock('next/headers', () => ({
   })),
 }));
 
+vi.mock('next/cache', () => ({
+  revalidatePath: vi.fn(),
+  unstable_cache: (fn: unknown) => fn,
+}));
+
 vi.mock('@/lib/whatsapp', async () => {
   const actual = await vi.importActual<typeof import('@/lib/whatsapp')>('@/lib/whatsapp');
   return {

@@ -4,15 +4,22 @@ import { acceptOrder, markFoodReady, getOrderPickupCode } from '@/app/actions/ow
 import { acceptOrder as riderAcceptOrder, verifyRiderPickupCode, markOrderAsDeliveredRider } from '@/app/actions/riderActions';
 import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
 import { Category } from '@/types/menu';
+import { PICKUP_CODE_LENGTH } from '@/lib/pickupCode';
+import { decryptDeliveryCode } from '@/lib/deliveryCode';
 import bcrypt from 'bcryptjs';
 
-const authMocks = vi.hoisted(() => ({
-  verifyCustomerSession: vi.fn(),
-  signCustomerSession: vi.fn(),
-  verifyAdminSession: vi.fn(),
-  verifyRiderSession: vi.fn(),
-  verifyRiderToken: vi.fn(),
-}));
+const authMocks = vi.hoisted(() => {
+  // This spec drives the lifecycle immediately; the release window itself is
+  // tested by the pure releaseWindow unit tests, not by waiting 30 s here.
+  process.env.CANCEL_FREE_WINDOW_SECONDS = '0';
+  return {
+    verifyCustomerSession: vi.fn(),
+    signCustomerSession: vi.fn(),
+    verifyAdminSession: vi.fn(),
+    verifyRiderSession: vi.fn(),
+    verifyRiderToken: vi.fn(),
+  };
+});
 
 vi.mock('@/lib/auth', () => ({
   verifyCustomerSession: authMocks.verifyCustomerSession,
@@ -36,6 +43,7 @@ vi.mock('next/headers', () => ({
 
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
+  unstable_cache: (fn: unknown) => fn,
 }));
 
 describe('COD Integration: Owner Lifecycle', () => {
@@ -183,7 +191,7 @@ describe('COD Integration: Owner Lifecycle', () => {
     const read = await getOrderPickupCode(testOrderId as string);
     expect(read.success).toBe(true);
     const code = read.data?.code as string;
-    expect(code).toMatch(/^[0-9]{6}$/);
+    expect(code).toMatch(new RegExp(`^[0-9]{${PICKUP_CODE_LENGTH}}$`));
 
     // 6. Rider enters the code -> out_for_delivery + proof + code closed
     const verifyResult = await verifyRiderPickupCode(
@@ -214,10 +222,25 @@ describe('COD Integration: Owner Lifecycle', () => {
     expect(codeRow?.closed_reason).toBe('dispatched');
 
     // deliver_order also requires the rider GPS at the drop location.
-    await supabase.from('riders').update({ current_location: { lat: 24.79, lng: 85.01 } }).eq('id', testRiderId as string);
+    await supabase.from('riders').update({
+      current_location: { lat: 24.79, lng: 85.01 },
+      location_updated_at: new Date().toISOString(),
+    }).eq('id', testRiderId as string);
 
-    // 7. Rider marks delivered -> delivered
-    const deliverResult = await markOrderAsDeliveredRider('mock-rider-token', testOrderId as string, testRiderId as string);
+    // 7. Rider marks delivered with the customer's handover code -> delivered
+    const { data: deliveryRow } = await supabase
+      .from('orders')
+      .select('delivery_code_encrypted')
+      .eq('id', testOrderId as string)
+      .single();
+    const deliveryCode = decryptDeliveryCode(deliveryRow?.delivery_code_encrypted as string | null);
+    expect(deliveryCode).toMatch(/^\d{4}$/);
+    const deliverResult = await markOrderAsDeliveredRider(
+      'mock-rider-token',
+      testOrderId as string,
+      testRiderId as string,
+      deliveryCode as string,
+    );
     expect(deliverResult.success).toBe(true);
 
     const { data: deliveredOrder } = await supabase

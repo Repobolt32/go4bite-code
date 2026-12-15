@@ -65,4 +65,22 @@ describe('computeSettlementEarnings', () => {
     );
     expect(total).toBe(-90);
   });
+
+  // Rule A (decided 2026-12-13): the distance earning is stored on the order
+  // when the rider is assigned, and every cancelled-after-assignment order is
+  // paid it — stage 2 (assigned, not picked up) and stage 3 (picked up) alike.
+  // Stage 3 additionally pays the return leg. A 4 km trip pays the ₹48 slab.
+  it('G: rule A — a stage-2 cancellation (assigned, not picked up) pays the distance earning', async () => {
+    const total = await computeSettlementEarnings([], [{ rider_earning: 48 }], []);
+    expect(total).toBe(48);
+  });
+
+  it('H: rule A — a stage-3 cancellation (picked up) pays the leg plus the return leg', async () => {
+    const total = await computeSettlementEarnings(
+      [],
+      [{ rider_earning: 48 }],
+      [{ status: 'returned', return_leg_earning: 48 }],
+    );
+    expect(total).toBe(96);
+  });
 });

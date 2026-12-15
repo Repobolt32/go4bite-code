@@ -118,7 +118,7 @@ describe('BUG #2 VERIFICATION: Rider session token is returned and verified', ()
     expect(authMocks.verifyRiderToken).toHaveBeenCalledWith('invalid_token');
   });
 
-  it('loginRider rate limits after 5 unsuccessful or successful attempts within 1 minute', async () => {
+  it('loginRider is not rate limited: the correct password always succeeds', async () => {
     const chain = {
       select: mocks.mockSelect,
       eq: mocks.mockEq,
@@ -130,15 +130,10 @@ describe('BUG #2 VERIFICATION: Rider session token is returned and verified', ()
       error: null,
     });
 
-    // Call loginRider 5 times. All should succeed.
-    for (let i = 0; i < 5; i++) {
+    // Repeated logins must never lock the rider out of the correct password.
+    for (let i = 0; i < 6; i++) {
       const res = await loginRider('8888888888', 'password');
       expect(res.success).toBe(true);
     }
-
-    // The 6th attempt should be blocked by rate limit.
-    const resBlocked = await loginRider('8888888888', 'password');
-    expect(resBlocked.success).toBe(false);
-    expect(resBlocked.error).toBe('Too many login attempts. Please try again in 1 minute.');
   });
 });

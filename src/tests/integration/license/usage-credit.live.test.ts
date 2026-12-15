@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -18,12 +18,29 @@ vi.mock('@/lib/auth', () => ({
 import { getMonthlyUsage } from '@/app/actions/usageActions';
 import { getLicensePlanInfo, checkLicense, resetLicenseCache } from '@/lib/license';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { countBillableOrdersThisMonth } from './license-helpers';
+import { countBillableOrdersThisMonth, restoreTestRow } from './license-helpers';
 
 const DRILL_ID = 'test-drill-resto';
 
-describe('live credit system core logic (real central DB)', () => {
+// Live central-DB test: only meaningful where the license service is configured.
+const isLicenseConfigured = Boolean(
+  process.env.NEXT_PUBLIC_LICENSE_URL && process.env.CENTRAL_SUPABASE_SERVICE_ROLE_KEY,
+);
+
+describe.skipIf(!isLicenseConfigured)('live credit system core logic (real central DB)', () => {
   const originalRestoId = process.env.NEXT_PUBLIC_RESTO_ID;
+
+  beforeAll(async () => {
+    // The drill row is shared state; pin the healthy fixture this suite asserts
+    // instead of depending on whatever the last manual/E2E run left behind.
+    await restoreTestRow();
+    resetLicenseCache();
+  });
+
+  afterAll(async () => {
+    await restoreTestRow();
+    resetLicenseCache();
+  });
 
   beforeEach(() => {
     process.env.NEXT_PUBLIC_RESTO_ID = DRILL_ID;

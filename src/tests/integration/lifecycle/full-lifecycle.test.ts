@@ -12,14 +12,22 @@ import {
 import { getOrdersByPhone } from '@/app/actions/trackActions';
 import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
 import { Category } from '@/types/menu';
+import { PICKUP_CODE_LENGTH } from '@/lib/pickupCode';
+import { decryptDeliveryCode } from '@/lib/deliveryCode';
 import bcrypt from 'bcryptjs';
 
 // Mock only the cookie/session gates. Rider JWT helpers pass through for real
 // so loginRider -> acceptOrder -> startRiding -> delivered runs the real auth chain.
-const authMocks = vi.hoisted(() => ({
-  verifyCustomerSession: vi.fn(),
-  verifyAdminSession: vi.fn(),
-}));
+const authMocks = vi.hoisted(() => {
+  // Lifecycle steps act immediately after creation. The 30 s customer
+  // free-cancel window is covered by the pure releaseWindow tests; here it
+  // would only make every owner accept fail with ORDER_NOT_RELEASED.
+  process.env.CANCEL_FREE_WINDOW_SECONDS = '0';
+  return {
+    verifyCustomerSession: vi.fn(),
+    verifyAdminSession: vi.fn(),
+  };
+});
 
 vi.mock('@/lib/auth', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/auth')>();
@@ -44,6 +52,7 @@ vi.mock('next/headers', () => ({
 
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
+  unstable_cache: (fn: unknown) => fn,
 }));
 
 const TAG = `life${Date.now().toString(36)}`;
@@ -241,7 +250,7 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
     const read = await getOrderPickupCode(orderId as string);
     expect(read.success).toBe(true);
     pickupCode = (read.data?.code as string) ?? '';
-    expect(pickupCode).toMatch(/^[0-9]{6}$/);
+    expect(pickupCode).toMatch(new RegExp(`^[0-9]{${PICKUP_CODE_LENGTH}}$`));
     expect(codeRow?.code_hash).toMatch(/^[0-9a-f]{64}$/); // VC-2.4a: DB remains hash-only
     expect(codeRow?.code_hash).not.toBe(pickupCode);
   }, 30000);
@@ -269,7 +278,10 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
     expect(codeRow?.closed_reason).toBe('dispatched');
 
     // deliver_order requires the rider GPS at the drop location.
-    await supabase.from('riders').update({ current_location: { lat: 24.79, lng: 85.01 } }).eq('id', riderAId as string);
+    await supabase.from('riders').update({
+      current_location: { lat: 24.79, lng: 85.01 },
+      location_updated_at: new Date().toISOString(),
+    }).eq('id', riderAId as string);
   }, 45000);
 
   it('startRiding stays idempotent once out_for_delivery', async () => {
@@ -278,7 +290,19 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
   }, 30000);
 
   it('rider delivers -> delivered, stats settled', async () => {
-    const result = await markOrderAsDeliveredRider(riderAToken as string, orderId as string, riderAId as string);
+    const { data: deliveryRow } = await supabase
+      .from('orders')
+      .select('delivery_code_encrypted')
+      .eq('id', orderId as string)
+      .single();
+    const deliveryCode = decryptDeliveryCode(deliveryRow?.delivery_code_encrypted as string | null);
+    expect(deliveryCode).toMatch(/^\d{4}$/);
+    const result = await markOrderAsDeliveredRider(
+      riderAToken as string,
+      orderId as string,
+      riderAId as string,
+      deliveryCode as string,
+    );
     expect(result.success).toBe(true);
 
     const { data: order } = await supabase.from('orders').select('order_status, delivered_at').eq('id', orderId as string).single();

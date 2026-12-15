@@ -7,11 +7,13 @@ import { formatFriendlyId } from '@/lib/formatFriendlyId';
 interface HistoryOrder {
   id: string;
   friendly_id: string | null;
-  customer_name: string;
-  delivery_address: string;
+  customer_name: string | null;
+  delivery_address: string | null;
   distance_km: number | null;
   rider_earning: number | null;
   delivered_at: string | null;
+  updated_at: string | null;
+  order_status: string | null;
 }
 
 interface HistoryViewProps {
@@ -19,10 +21,10 @@ interface HistoryViewProps {
   loading: boolean;
 }
 
-function formatDeliveredTime(deliveredAtStr: string | null): string {
-  if (!deliveredAtStr) return 'Unknown';
+function formatTripTime(timestamp: string | null): string {
+  if (!timestamp) return 'Unknown';
   try {
-    const deliveredAt = new Date(deliveredAtStr);
+    const deliveredAt = new Date(timestamp);
     const now = new Date();
     const diffMs = now.getTime() - deliveredAt.getTime();
     const diffMins = Math.floor(diffMs / 60000);
@@ -66,11 +68,11 @@ export default function HistoryView({ orders, loading }: HistoryViewProps) {
         <div>
           <h2 className="font-heading text-lg font-bold text-white tracking-wide">Last 24 Hours</h2>
           <p className="text-xs text-[#9C9C9C] font-medium tracking-wide mt-0.5">
-            Your recent completed deliveries
+            Your recent trips
           </p>
         </div>
         <span className="text-xs bg-[#252525] border border-[#363636] text-[#9C9C9C] font-bold px-3 py-1.5 rounded-full">
-          {orders.length} {orders.length === 1 ? 'delivery' : 'deliveries'}
+          {orders.length} {orders.length === 1 ? 'trip' : 'trips'}
         </span>
       </div>
 
@@ -82,7 +84,9 @@ export default function HistoryView({ orders, loading }: HistoryViewProps) {
           const address = order.delivery_address || 'No address';
           const distance = order.distance_km != null ? `${order.distance_km} km` : '—';
           const earning = order.rider_earning != null ? `₹${order.rider_earning}` : '₹0';
-          const timeLabel = formatDeliveredTime(order.delivered_at);
+          // A cancelled trip has no delivered_at — its paid timestamp is updated_at.
+          const timeLabel = formatTripTime(order.delivered_at ?? order.updated_at);
+          const isCancelled = order.order_status === 'cancelled';
 
           return (
             <motion.div
@@ -97,6 +101,11 @@ export default function HistoryView({ orders, loading }: HistoryViewProps) {
                   <span className="text-xs font-black text-white bg-[#1C1C1C] px-2.5 py-1 rounded-lg border border-[#363636]">
                     {orderNum}
                   </span>
+                  {isCancelled && (
+                    <span className="text-[10px] font-black uppercase tracking-wider text-[#E23744] bg-[#E23744]/10 border border-[#E23744]/40 px-2 py-0.5 rounded-full">
+                      Cancelled
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-1.5 text-xs text-[#9C9C9C] font-semibold">
                   <Clock size={13} className="text-[#9C9C9C]" />
@@ -140,7 +149,7 @@ export default function HistoryView({ orders, loading }: HistoryViewProps) {
               <Calendar size={24} />
             </div>
             <p className="text-xs text-[#9C9C9C] font-bold text-center">
-              No deliveries in the last 24 hours
+              No trips in the last 24 hours
             </p>
           </motion.div>
         )}
