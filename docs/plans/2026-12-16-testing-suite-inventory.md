@@ -3,12 +3,11 @@
 Date: 2026-12-16
 Branch: `fix/e2e-determinism-migration-ledger`
 Archive commit: `0f9e361` (working tree snapshot before removal)
-Archive tag: `archive/testing-suite-pre-rebuild-2026-12-16`
 Plan of record: `review-e2e-tests.md`
 
 This file records what the old suite covered **before** the E2E + integration
 layers are removed for the rebuild, so no invariant is lost when the files are
-deleted. The full files remain recoverable from the archive tag and commit.
+deleted. The full files remain recoverable from commit `0f9e361`.
 
 ## Summary
 
@@ -41,7 +40,7 @@ test seams under `src/app/api/e2e/` and `src/proxy.ts` (step 6/7, skipped).
 | Remaining `src/tests/unit` (18 root-level + 22 in checkout/design/electron/hooks/printer/printing/redirect/rider/scripts/track/types/ui) | 40 | Regression files for bugs 049–065, HUNT issues, template drift, settlement cancelled, payout config, cart isolation, tracker/riders, printing, hooks, types, design, scripts, redirect |
 | Co-located `src/**/*.test.*` | 27 | Component/lib/hook/app tests next to their source (not under `src/tests/`; not included in the 366 above) |
 
-Full file list: `git ls-tree -r --name-only archive/testing-suite-pre-rebuild-2026-12-16 src/tests/unit src | grep '\.test\.'`
+Full file list: `git ls-tree -r --name-only 0f9e361 src/tests/unit src | grep '\.test\.'`
 
 ## Layer 2 — Integration (removed)
 
