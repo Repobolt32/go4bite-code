@@ -1,12 +1,12 @@
 import { configDefaults, defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import dotenv from 'dotenv';
-import path from 'path';
+import path from 'node:path';
 
 dotenv.config();
 
-// Integration tests must prove real Server Actions, RLS and DB rules against a
-// dedicated hosted test Supabase project. Fail at config load instead of
+// Integration tests prove real Server Actions, RLS and DB rules against the
+// hosted Supabase project configured in .env. Fail at config load instead of
 // letting suites silently skip when the DB is unconfigured.
 function assertIntegrationEnv(): void {
   const hasAnonKey =
@@ -19,7 +19,7 @@ function assertIntegrationEnv(): void {
     ['NEXT_PUBLIC_SUPABASE_URL', process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ?? ''],
     ['NEXT_PUBLIC_SUPABASE_ANON_KEY or NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', hasAnonKey ?? ''],
     ['SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY', hasSecretKey ?? ''],
-    ['SUPABASE_DB_URL', process.env.SUPABASE_DB_URL?.trim() ?? ''],
+    ['NEXT_PUBLIC_RESTO_ID', process.env.NEXT_PUBLIC_RESTO_ID?.trim() ?? ''],
   ];
   const missing = required.filter(([, value]) => !value).map(([name]) => name);
   const placeholders = required
@@ -33,8 +33,8 @@ function assertIntegrationEnv(): void {
       .filter(Boolean)
       .join('; ');
     throw new Error(
-      `Integration tests require a dedicated hosted test Supabase project. ${details}. ` +
-        'Set the test-project env values before running the integration suite.',
+      `Integration tests require the hosted Supabase configuration from .env. ${details}. ` +
+        'Set the Supabase env values in .env before running the integration suite.',
     );
   }
 }
@@ -46,13 +46,14 @@ export default defineConfig({
   test: {
     environment: 'node',
     fileParallelism: false,
-    setupFiles: ['./src/tests/setup.ts'],
+    setupFiles: ['./src/tests/setup.node.ts', './src/tests/integration/setup.ts'],
     globals: true,
     clearMocks: true,
-    include: ['src/tests/integration/**/*'],
+    include: ['src/tests/integration/**/*.test.ts'],
     exclude: [
       ...configDefaults.exclude,
       '**/*-helpers.ts',
+      '**/src/tests/integration/support/**',
       '**/src/tests/e2e/**',
       '**/src/tests/unit/**',
       'tests/**',
