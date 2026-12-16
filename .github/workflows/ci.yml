@@ -15,8 +15,8 @@ permissions:
   contents: read
 
 concurrency:
-  # Include the event so a push to main cannot cancel a scheduled or manually
-  # dispatched full-E2E run on the same ref.
+  # Include the event name so a nightly schedule run is not cancelled by a
+  # push/dispatch on the same ref (and vice versa) mid-way through a long E2E.
   group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
@@ -53,17 +53,20 @@ jobs:
 
   smoke:
     name: Playwright smoke
-    # Fork PRs never receive repository secrets, so E2E can only run for
-    # branches in this repository.
-    if: ${{ vars.E2E_ENABLED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    # ubuntu-latest resolves to 26.04, which Playwright 1.59 has no build for.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    # Smoke and integration share one mutable database. Serialize them across
-    # every run so two PRs can never mutate it at the same time.
+    # Push/PR only — the full suite already covers these specs on
+    # schedule/dispatch. Skipping fork PRs: they cannot read secrets, so the
+    # suite would run against placeholder config and fail for a reason the PR
+    # cannot fix.
+    if: ${{ vars.E2E_ENABLED == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    # One shared database: smoke, full-e2e and integration must never overlap.
+    # Only one job may wait in this group (a third queued job evicts the
+    # pending one), hence the trigger split above: at most two per run.
     concurrency:
       group: e2e-shared-db
       cancel-in-progress: false
+    # ubuntu-latest now resolves to 26.04, which Playwright 1.59 has no build for.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
@@ -74,17 +77,25 @@ jobs:
       ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
       JWT_SECRET: ${{ secrets.JWT_SECRET }}
       E2E_VERIFICATION_SECRET: ${{ secrets.E2E_VERIFICATION_SECRET }}
-      # The browser map needs the public key; the server key cannot stand in.
+      # The browser map uses the public key; GOOGLE_MAPS_API_KEY is the
+      # server-side key and cannot stand in for it (different key).
       NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
-      GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+      # Inert E2E-only value: without it /api/health reports the cron config
+      # degraded (503), which fails specs that assert a clean console.
+      CRON_SECRET: ci-e2e-cron-secret-not-used-in-production
+      # The online golden path needs real test-mode credentials: without the
+      # public key the checkout disables online pay, and the server key is
+      # required to create provider orders.
       RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
       RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
       RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
-      # Inert E2E-only value: without it /api/health reports degraded (503).
-      CRON_SECRET: ci-e2e-cron-secret-not-used-in-production
+      NEXT_PUBLIC_RAZORPAY_KEY_ID: ${{ secrets.NEXT_PUBLIC_RAZORPAY_KEY_ID }}
+      NEXT_PUBLIC_LICENSE_URL: ${{ secrets.NEXT_PUBLIC_LICENSE_URL }}
+      CENTRAL_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CENTRAL_SUPABASE_SERVICE_ROLE_KEY }}
+      GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
       NEXT_PUBLIC_ENABLE_COD: 'true'
-      # Branding and slug must match a restaurants.restaurant_id row; the app
-      # throws PaymentTenantError when they do not. No placeholder fallbacks.
+      # Branding + tenant slug must match a restaurants.restaurant_id row;
+      # the app throws PaymentTenantError when it does not.
       NEXT_PUBLIC_RESTO_ID: ${{ vars.NEXT_PUBLIC_RESTO_ID }}
       NEXT_PUBLIC_RESTO_NAME: ${{ vars.NEXT_PUBLIC_RESTO_NAME }}
       NEXT_PUBLIC_RESTO_TAGLINE: ${{ vars.NEXT_PUBLIC_RESTO_TAGLINE }}
@@ -98,6 +109,21 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      # The smoke gate must fail loudly, never skip its money path, when the
+      # repo secrets it depends on are missing.
+      - name: Preflight — smoke secrets present
+        run: |
+          missing=""
+          for name in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY \
+            SUPABASE_SECRET_KEY ADMIN_PASSWORD JWT_SECRET E2E_VERIFICATION_SECRET \
+            RAZORPAY_KEY_ID RAZORPAY_KEY_SECRET NEXT_PUBLIC_RAZORPAY_KEY_ID \
+            NEXT_PUBLIC_GOOGLE_MAPS_API_KEY NEXT_PUBLIC_RESTO_ID; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing — add them before merging."
+            exit 1
+          fi
       - run: npm ci --ignore-scripts
       - run: npm run test:e2e:install
       - run: npm run test:e2e:smoke
@@ -113,16 +139,18 @@ jobs:
           retention-days: 7
 
   full-e2e:
-    name: Playwright full suite (nightly)
-    # Not a PR gate: the suite takes ~40-50 minutes and mutates the shared
-    # database. Runs nightly and on manual dispatch. Expect red until the
-    # residual E2E tickets (#3, #4, #83-#87) are fixed.
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    name: Playwright full suite (on demand)
+    # The full suite takes ~30-45 min and mutates the configured database.
+    # Dispatch it explicitly or let the nightly schedule run it; it is not
+    # part of the PR gate.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    # One shared database: smoke, full-e2e and integration must never overlap.
     concurrency:
       group: e2e-shared-db
       cancel-in-progress: false
+    # ubuntu-latest now resolves to 26.04, which Playwright 1.59 has no build for.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     env:
       NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
@@ -133,14 +161,22 @@ jobs:
       ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
       JWT_SECRET: ${{ secrets.JWT_SECRET }}
       E2E_VERIFICATION_SECRET: ${{ secrets.E2E_VERIFICATION_SECRET }}
+      # The browser map uses the public key; GOOGLE_MAPS_API_KEY is the
+      # server-side key and cannot stand in for it (different key).
       NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
-      GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+      # Inert E2E-only value: without it /api/health reports the cron config
+      # degraded (503), which fails specs that assert a clean console.
+      CRON_SECRET: ci-e2e-cron-secret-not-used-in-production
       RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
       RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
       RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
-      # Inert E2E-only value: without it /api/health reports degraded (503).
-      CRON_SECRET: ci-e2e-cron-secret-not-used-in-production
+      NEXT_PUBLIC_RAZORPAY_KEY_ID: ${{ secrets.NEXT_PUBLIC_RAZORPAY_KEY_ID }}
+      NEXT_PUBLIC_LICENSE_URL: ${{ secrets.NEXT_PUBLIC_LICENSE_URL }}
+      CENTRAL_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CENTRAL_SUPABASE_SERVICE_ROLE_KEY }}
+      GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
       NEXT_PUBLIC_ENABLE_COD: 'true'
+      # Branding + tenant slug must match a restaurants.restaurant_id row;
+      # the app throws PaymentTenantError when it does not.
       NEXT_PUBLIC_RESTO_ID: ${{ vars.NEXT_PUBLIC_RESTO_ID }}
       NEXT_PUBLIC_RESTO_NAME: ${{ vars.NEXT_PUBLIC_RESTO_NAME }}
       NEXT_PUBLIC_RESTO_TAGLINE: ${{ vars.NEXT_PUBLIC_RESTO_TAGLINE }}
@@ -160,7 +196,8 @@ jobs:
           for name in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY \
             SUPABASE_SECRET_KEY SUPABASE_DB_URL ADMIN_PASSWORD JWT_SECRET \
             E2E_VERIFICATION_SECRET RAZORPAY_KEY_ID RAZORPAY_KEY_SECRET RAZORPAY_WEBHOOK_SECRET \
-            NEXT_PUBLIC_GOOGLE_MAPS_API_KEY NEXT_PUBLIC_RESTO_ID; do
+            NEXT_PUBLIC_RAZORPAY_KEY_ID NEXT_PUBLIC_LICENSE_URL \
+            CENTRAL_SUPABASE_SERVICE_ROLE_KEY NEXT_PUBLIC_GOOGLE_MAPS_API_KEY NEXT_PUBLIC_RESTO_ID; do
             if [ -z "${!name}" ]; then missing="$missing $name"; fi
           done
           if [ -n "$missing" ]; then
@@ -170,7 +207,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run test:e2e:install
       - run: npm run test:e2e:full
-      # Public artifacts can contain auth cookies and request bodies.
+      # Artifacts are public on a public repo. Playwright traces can contain
+      # auth cookies and request bodies, so upload them only while private.
       - uses: actions/upload-artifact@v4
         if: failure() && github.event.repository.private == true
         with:
@@ -182,12 +220,15 @@ jobs:
 
   integration:
     name: Integration tests
-    if: ${{ vars.INTEGRATION_ENABLED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Nightly + on demand only: the DB integration suite is slow and hits the
+    # same shared database the E2E jobs use.
+    if: ${{ vars.INTEGRATION_ENABLED == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    # One shared database: smoke, full-e2e and integration must never overlap.
     concurrency:
       group: e2e-shared-db
       cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
@@ -203,7 +244,17 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - name: Run integration suite
-        run: npx vitest run --config vitest.integration.config.ts --reporter=json --outputFile=integration-results.json
+        # Two reporters: the default one prints failures to the log, the JSON
+        # one feeds the guard below (a single JSON reporter leaves the log
+        # blank, so a red job would carry no cause).
+        run: npx vitest run --config vitest.integration.config.ts --reporter=default --reporter=json --outputFile=integration-results.json
       - name: Fail when the suite silently skipped
         run: |
           node -e "const r=require('./integration-results.json');const total=r.numTotalTests||0;const passed=r.numPassedTests||0;if(total===0||passed===0){console.error('Integration suite ran no passing tests (DB not configured?)');process.exit(1)}"
+      - name: Upload the integration report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-results
+          path: integration-results.json
+          retention-days: 7

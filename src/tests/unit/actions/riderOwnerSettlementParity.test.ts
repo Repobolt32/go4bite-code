@@ -308,9 +308,8 @@ describe('rider/owner settlement parity', () => {
     expect(riderResult.settlement?.penaltiesApplied).toBe(410);
     expect(riderResult.settlement?.debtAbsorbed).toBe(0);
 
-    const riderBalance = week.netTotal - (riderResult.settlement?.settledAmount ?? 0);
-    expect(riderBalance).toBe(expectedNet - 69);
-    expect(ownerRow.balance).toBe(expectedNet - 69);
-    expect(ownerRow.balance).toBe(riderBalance);
+    // A settled week reports zero outstanding balance on the owner surface.
+    expect(ownerRow.isSettled).toBe(true);
+    expect(ownerRow.balance).toBe(0);
   });
 });

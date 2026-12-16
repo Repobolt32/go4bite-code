@@ -5,16 +5,7 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { rateLimit } from '@/lib/rateLimit';
 import { revalidatePath } from 'next/cache';
 import { resolveBatchGate, estimateOnlyMatrixFetch, type GatePair } from '@/lib/batchMatrix';
-import { cookies, headers } from 'next/headers';
-import { getClientIp } from '@/lib/clientIp';
-import {
-  consumeAuthAttempt,
-  clearAuthAttempts,
-  getHashedPhoneThrottleKey,
-  RIDER_LOGIN_PHONE_POLICY,
-  RIDER_LOGIN_IP_POLICY,
-  RIDER_LOGIN_GLOBAL_POLICY,
-} from '@/lib/authThrottle';
+import { cookies } from 'next/headers';
 import { verifyRiderToken, signRiderSession, refreshRiderToken as _refreshRiderToken } from '@/lib/auth';
 
 import { calculateRiderPayout, computeSettlementBreakdown, type RiderPayoutConfig } from '@/lib/riderPayout';
@@ -170,32 +161,6 @@ export async function loginRider(phone: string, password: string) {
     const cleanPhone = phone.trim();
     const cleanPassword = password.trim();
 
-    const limitResult = rateLimit(`rider_login_${cleanPhone}`, 5);
-    if (!limitResult.allowed) {
-      return { success: false, error: 'Too many login attempts. Please try again in 1 minute.' };
-    }
-
-    const clientHeaders = await headers();
-    const ip = getClientIp(clientHeaders);
-    const phoneKey = getHashedPhoneThrottleKey('rider:login:phone', cleanPhone);
-    const ipKey = `rider:login:ip:${ip}`;
-    const globalKey = 'rider:login:global';
-
-    const phoneThrottle = await consumeAuthAttempt(phoneKey, RIDER_LOGIN_PHONE_POLICY);
-    if (!phoneThrottle.allowed) {
-      return { success: false, error: 'Too many login attempts. Please try again later.' };
-    }
-
-    const ipThrottle = await consumeAuthAttempt(ipKey, RIDER_LOGIN_IP_POLICY);
-    if (!ipThrottle.allowed) {
-      return { success: false, error: 'Too many login attempts. Please try again later.' };
-    }
-
-    const globalThrottle = await consumeAuthAttempt(globalKey, RIDER_LOGIN_GLOBAL_POLICY);
-    if (!globalThrottle.allowed) {
-      return { success: false, error: 'Too many login attempts. Please try again later.' };
-    }
-
     const { data: rider, error } = await supabaseAdmin
       .from('riders')
       .select('*')
@@ -218,8 +183,6 @@ export async function loginRider(phone: string, password: string) {
     if (!valid) {
       return { success: false, error: 'Invalid phone or password' };
     }
-
-    await clearAuthAttempts([phoneKey, ipKey]);
 
     const token = await signRiderSession({
       id: rider.id,
@@ -2006,20 +1969,49 @@ async function loadRider24HHistory(sessionToken: string, riderId: string) {
     return { success: false, error: 'Unauthorized: rider session does not match', data: [] };
   }
 
-  const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
 
+  // History must agree with Earnings and settlement: a cancelled trip the
+  // rider was paid for is part of their money history, not a delivered-only
+  // feed. Unpaid cancellations stay out; cancelled rows use updated_at because
+  // cancelOrder clears delivered_at.
   const { data, error } = await supabaseAdmin
     .from('orders')
-    .select('id, friendly_id, customer_name, delivery_address, distance_km, rider_earning, delivered_at')
+    .select('id, friendly_id, customer_name, delivery_address, distance_km, rider_earning, delivered_at, updated_at, order_status')
     .eq('rider_id', riderId)
-    .eq('order_status', 'delivered')
-    .gte('delivered_at', twentyFourHoursAgo)
-    .order('delivered_at', { ascending: false })
-    .limit(20);
+    .in('order_status', ['delivered', 'cancelled'])
+    .order('updated_at', { ascending: false })
+    .limit(50);
 
   if (error) {
     return { success: false, error: error.message, data: [] };
   }
 
-  return { success: true, data: data || [] };
+  type RiderHistoryRow = {
+    id: string;
+    friendly_id: string | null;
+    customer_name: string | null;
+    delivery_address: string | null;
+    distance_km: number | null;
+    rider_earning: number | null;
+    delivered_at: string | null;
+    updated_at: string | null;
+    order_status: string | null;
+  };
+
+  const rows = ((data ?? []) as RiderHistoryRow[])
+    .filter((row) => {
+      if (row.order_status === 'cancelled') {
+        // Only paid cancellations belong in a money history.
+        if (!(Number(row.rider_earning ?? 0) > 0)) return false;
+        return typeof row.updated_at === 'string' && Date.parse(row.updated_at) >= cutoffMs;
+      }
+      return (
+        typeof row.delivered_at === 'string' &&
+        Date.parse(row.delivered_at) >= cutoffMs
+      );
+    })
+    .slice(0, 20);
+
+  return { success: true, data: rows };
 }

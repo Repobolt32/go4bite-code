@@ -67,11 +67,13 @@ interface ActiveOrder {
 interface HistoryOrder {
   id: string;
   friendly_id: string | null;
-  customer_name: string;
-  delivery_address: string;
+  customer_name: string | null;
+  delivery_address: string | null;
   distance_km: number | null;
   rider_earning: number | null;
   delivered_at: string | null;
+  updated_at: string | null;
+  order_status: string | null;
 }
 
 // BUG-011 (c): the rider session JWT lives ONLY in an httpOnly cookie (set by

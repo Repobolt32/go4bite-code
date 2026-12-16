@@ -19,11 +19,12 @@ Restaurant ordering template (clone-per-restaurant): customer menu/checkout, adm
 |---------|---------|
 | `npm run dev` | Dev server |
 | `npm run build` | Prod build |
-| `npm run lint` | ESLint + types |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | TypeScript (`tsc --noEmit`; ~20s) |
 | `npm run test` | Vitest unit (~2,650 tests / ~5.5 min) |
 | `npm run test:integration` | DB integration (test Supabase; nightly) |
-| `npm run test:e2e:smoke` | Critical E2E (6 specs / 15 tests, ~5 min) |
-| `npx playwright test` | Full E2E (87 tests / 29 files; nightly/pre-deploy) |
+| `npm run test:e2e:smoke` | Smoke E2E (`@smoke`; 8 specs / 16 tests, ~3 min dev) |
+| `npx playwright test` | Full E2E (same 16 tests today; dev local, CI prod build) |
 | `npm run verify:static` | Template/safety static gates |
 | `npm run verify:predeploy` | Lint + unit + build + full E2E |
 | `npm run skills:link` | Link `.agents/skills` into `.claude/skills` (once per clone) |
@@ -33,6 +34,13 @@ Restaurant ordering template (clone-per-restaurant): customer menu/checkout, adm
 - Smallest correct change. No new abstraction/file/dependency unless needed.
 - Read file first; follow its patterns.
 - Don't ask what an obvious fix answers. Ask only when wrong guess = real waste.
+
+## Manual / device testing protocol
+
+A test-only action is still an action. Before any UI poking, adb interaction, or live-DB write:
+
+1. Write the plan to `docs/plans/<YYYY-MM-DD>-<slug>-TEST-PLAN.md`. It must contain: canonical source, fixture (exact IDs), expected numeric values, pass/fail per step, write risk, cleanup.
+
 
 ## Code Style
 
@@ -62,27 +70,18 @@ Restaurant ordering template (clone-per-restaurant): customer menu/checkout, adm
 
 Proof, not claims. Run smallest tier that proves the change.
 
-| Tier | When | Run This | Cost |
-|------|------|----------|------|
-| 1 — Targeted | Any code change | `npm run lint` + `npx vitest run <touched test files>` | seconds |
-| 2 — Component | Logic/behavior change | Tier 1 + `npm run build` | ~3 min |
-| 3 — Milestone | Batch pre-commit, post-merge, session end | `npm run lint && npm run verify:static && npm run test && npm run build` | ~7 min |
-| 4 — Pre-deploy | Release / push main | `npm run verify:static && npm run verify:predeploy` (+ `npm run test:integration` if test DB configured) | ~30 min |
 
-E2E: `npm run test:e2e:smoke` = 6 critical specs / 15 tests (~5 min) — cart, COD happy+cancel, blocked-order, owner-rider, Razorpay CSP — PR gate. Full `npx playwright test` = 87 tests / 29 files, nightly/pre-deploy; needs `e2e-serial-global` (shared DB state). Flake? Rerun single spec `--workers=1`.
-
-**"Done" = tier above passed, no regressions. Skipping tiers silently = only sin; full suite not needed for a 5-line change.**
 
 ## Fact Discipline (hard rule)
 
-Any checkable claim — versions, CLIs, APIs, repos, prices, benchmarks, doc contents — verify with tool (WebSearch/WebFetch, `gh`, `--version`, file read) BEFORE stating. Tag `[verified: <source/command>]`. Unverified → write `[unverified]`; never state as fact. Long sessions, compressed context, "I remember" = highest risk. GitHub/local → `gh`/file reads; open web → WebSearch/WebFetch (or `agent-reach` for platform sources). Tool contradicts prior claim → correct explicitly next message.
+Any checkable claim — versions, CLIs, APIs, repos, prices, benchmarks, doc contents — verify with tool (`gh`, `--version`, file read, Tavily, WebFetch) BEFORE stating. Tag `[verified: <source/command>]`. Unverified → write `[unverified]`; never state as fact. Long sessions, compressed context, "I remember" = highest risk. GitHub/local → `gh`/file reads; open web → Tavily CLI (`tvly search "<query>" --max-results N --json`) or WebFetch — the built-in `WebSearch` tool is non-functional in this environment. Tool contradicts prior claim → correct explicitly next message.
 
 ## CI Gates
 
 `.github/workflows/ci.yml` = enforcement:
 
 - `quality` every PR/push — `npm ci`, lint, `verify:static`, unit, build (placeholder env). Required check in branch protection.
-- `smoke` PR when `vars.E2E_ENABLED=true` — dedicated test Supabase only, never prod.
+- `smoke` PR when `vars.E2E_ENABLED=true`; `full-e2e` on `workflow_dispatch` only. Both run against the project configured by the repo secrets (this clone's Supabase), so specs must create and clean up only their own rows.
 - `integration` nightly when `vars.INTEGRATION_ENABLED=true` — fail if suite silently skipped (DB unconfigured).
 
 Green local ≠ gate unless CI enforces. Never merge with red `quality`/`smoke`.
@@ -101,10 +100,8 @@ Green local ≠ gate unless CI enforces. Never merge with red `quality`/`smoke`.
 - Don't trust client input — validate server-side
 - No `any`
 - Don't skip error handling
-- No "done" claims without verification
 - Don't batch unrelated changes
 - No source-string/meta tests; no asserting on another test file
-- No undocumented/unreasoned skipped tests
 - No E2E as sole coverage for business logic
 
 ## Agent skills

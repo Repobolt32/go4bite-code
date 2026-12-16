@@ -137,6 +137,9 @@ scripts/bin/
 /skills-lock.json
 *.tsbuildinfo
 
+# generated device/e2e artifacts (APKs, screenshots)
+/artifacts/
+
 .opencode/goals/state.json.sessions/
 .opencode/goals/state.json.lock
 .opencode/goals/state.json.lock.claims-v2/

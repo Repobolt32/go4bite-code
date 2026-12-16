@@ -56,7 +56,12 @@ export default function ReturnOtpPanel({ orderId }: ReturnOtpPanelProps) {
         <p className="text-xs font-semibold text-amber-700 uppercase tracking-wider">Return Code</p>
         {expiresAt && <p className="text-xs text-amber-600">{secsLeft}s</p>}
       </div>
-      <p className="text-3xl font-bold tracking-[0.3em] text-amber-900">{otp}</p>
+      <p
+        data-testid="return-otp-code"
+        className="text-3xl font-bold tracking-[0.3em] text-amber-900"
+      >
+        {otp}
+      </p>
       <p className="text-xs text-amber-600 mt-2">Read this code to the rider at handback.</p>
       {attempts > 0 && <p className="text-xs text-amber-600 mt-1">Wrong attempts: {attempts}</p>}
     </div>
