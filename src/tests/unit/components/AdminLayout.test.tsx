@@ -1,7 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
 import AdminLayout from '@/app/admin/layout';
 import { acceptOrder, getConfirmedOrders } from '@/app/actions/ownerActions';
+import { getAppSettings, updateAppSettings } from '@/app/actions/settingsActions';
+import { getTodayCancelledOrders } from '@/app/actions/adminActions';
+import { emitDeliveryStatus } from '@/lib/deliveryStatus';
 import type { Database } from '@/types/database.types';
 
 // Mock useRouter, usePathname
@@ -311,5 +314,220 @@ describe('AdminLayout Electron Bell Triggers', () => {
       vi.useRealTimers();
       delete (window as unknown as Record<string, unknown>).electronAPI;
     }
+  });
+});
+
+class MockAudio {
+  loop = false;
+  currentTime = 0;
+  play = vi.fn().mockResolvedValue(undefined);
+  pause = vi.fn();
+  constructor() {
+    audioInstances.push(this);
+  }
+}
+
+let audioInstances: MockAudio[] = [];
+
+function mockConfirmedOrderOnce() {
+  vi.mocked(getConfirmedOrders).mockResolvedValueOnce({
+    success: true,
+    data: [mockOrderData as unknown as Database['public']['Tables']['orders']['Row']],
+    freeWindowSeconds: 30,
+  });
+}
+
+async function renderLayoutAndSettle() {
+  await act(async () => {
+    render(
+      <AdminLayout>
+        <div data-testid="admin-child">Dashboard Content</div>
+      </AdminLayout>,
+    );
+  });
+  await waitFor(() => expect(screen.getByTestId('delivery-toggle')).not.toBeDisabled());
+  await waitFor(() => expect(screen.getByTestId('new-order-popup')).toBeInTheDocument());
+}
+
+describe('AdminLayout owner bell online state', () => {
+  beforeEach(() => {
+    audioInstances = [];
+    vi.stubGlobal('Audio', MockAudio);
+    delete (window as unknown as Record<string, unknown>).electronAPI;
+    vi.mocked(getConfirmedOrders).mockResolvedValue({ success: true, data: [] });
+    vi.mocked(getAppSettings).mockResolvedValue({
+      success: true,
+      data: { delivery_enabled: true },
+    } as unknown as Awaited<ReturnType<typeof getAppSettings>>);
+    vi.mocked(updateAppSettings).mockResolvedValue({ success: true });
+    vi.mocked(acceptOrder).mockResolvedValue({
+      success: true,
+    } as unknown as Awaited<ReturnType<typeof acceptOrder>>);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    delete (window as unknown as Record<string, unknown>).electronAPI;
+  });
+
+  it('silences the bell when the header toggle goes offline and rings again online', async () => {
+    mockConfirmedOrderOnce();
+    await renderLayoutAndSettle();
+
+    expect(audioInstances).toHaveLength(1);
+    expect(audioInstances[0].play).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('delivery-toggle'));
+      await Promise.resolve();
+    });
+
+    expect(updateAppSettings).toHaveBeenCalledWith({ delivery_enabled: false });
+    expect(audioInstances[0].pause).toHaveBeenCalledTimes(1);
+    // The order stays visible as a non-audio badge.
+    expect(screen.getByTestId('new-order-popup')).toBeInTheDocument();
+    expect(audioInstances).toHaveLength(1);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('delivery-toggle'));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(updateAppSettings).toHaveBeenLastCalledWith({ delivery_enabled: true }));
+    await waitFor(() => expect(audioInstances).toHaveLength(2));
+    expect(audioInstances[1].play).toHaveBeenCalledTimes(1);
+  });
+
+  it('silences the bell immediately when the orders dashboard broadcasts offline', async () => {
+    mockConfirmedOrderOnce();
+    await renderLayoutAndSettle();
+    expect(audioInstances[0].play).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      emitDeliveryStatus(false);
+    });
+
+    expect(audioInstances[0].pause).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('new-order-popup')).toBeInTheDocument();
+
+    await act(async () => {
+      emitDeliveryStatus(true);
+    });
+
+    expect(audioInstances).toHaveLength(2);
+    expect(audioInstances[1].play).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops the ring when the last confirmed order is accepted from the bell', async () => {
+    mockConfirmedOrderOnce();
+    await renderLayoutAndSettle();
+    expect(audioInstances[0].play).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('Accept Order'));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(screen.queryByTestId('new-order-popup')).toBeNull());
+    expect(acceptOrder).toHaveBeenCalledWith(mockOrderData.id);
+    expect(audioInstances[0].pause).toHaveBeenCalled();
+  });
+
+  it('does not poll while the tab is hidden and refreshes on visibility restore', async () => {
+    vi.useFakeTimers();
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      await act(async () => {
+        render(
+          <AdminLayout>
+            <div data-testid="admin-child">Dashboard Content</div>
+          </AdminLayout>,
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // The mount-time load is not a poll; timer ticks must stay quiet.
+      expect(getConfirmedOrders).toHaveBeenCalled();
+      vi.mocked(getConfirmedOrders).mockClear();
+      vi.mocked(getTodayCancelledOrders).mockClear();
+
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+
+      expect(getConfirmedOrders).not.toHaveBeenCalled();
+      expect(getTodayCancelledOrders).not.toHaveBeenCalled();
+
+      hiddenSpy.mockReturnValue(false);
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      expect(getConfirmedOrders).toHaveBeenCalled();
+    } finally {
+      hiddenSpy.mockRestore();
+    }
+  });
+
+  it('does not ring or poll while the owner is offline', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getAppSettings).mockResolvedValueOnce({
+      success: true,
+      data: { delivery_enabled: false },
+    } as unknown as Awaited<ReturnType<typeof getAppSettings>>);
+    mockConfirmedOrderOnce();
+
+    try {
+      await act(async () => {
+        render(
+          <AdminLayout>
+            <div data-testid="admin-child">Dashboard Content</div>
+          </AdminLayout>,
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Pending orders remain visible as a badge, but never ring.
+      expect(screen.getByTestId('new-order-popup')).toBeInTheDocument();
+      expect(audioInstances).toHaveLength(0);
+
+      vi.mocked(getConfirmedOrders).mockClear();
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(getConfirmedOrders).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hides the Electron bell while offline but keeps the tray badge', async () => {
+    const win = window as unknown as { electronAPI: typeof mockElectronAPI };
+    win.electronAPI = mockElectronAPI;
+    vi.mocked(getAppSettings).mockResolvedValueOnce({
+      success: true,
+      data: { delivery_enabled: false },
+    } as unknown as Awaited<ReturnType<typeof getAppSettings>>);
+    mockConfirmedOrderOnce();
+
+    await act(async () => {
+      render(
+        <AdminLayout>
+          <div data-testid="admin-child">Dashboard Content</div>
+        </AdminLayout>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(mockElectronAPI.updateTrayBadge).toHaveBeenLastCalledWith(1));
+    expect(mockElectronAPI.showBellWindow).not.toHaveBeenCalled();
+    expect(mockElectronAPI.hideBellWindow).toHaveBeenCalled();
   });
 });

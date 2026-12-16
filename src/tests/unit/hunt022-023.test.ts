@@ -48,6 +48,7 @@ describe('HUNT-022 — Operational reads callable without a gate', () => {
       single: mocks.mockSingle,
     };
     chain.gte = vi.fn(() => chain);
+    chain.in = vi.fn(() => chain);
     chain.order = vi.fn(() => chain);
     chain.limit = vi.fn(() => Promise.resolve({ data: [], error: null }));
     mocks.mockFrom.mockReturnValue(chain as unknown as ReturnType<typeof mocks.mockFrom>);

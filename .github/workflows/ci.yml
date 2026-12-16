@@ -45,6 +45,7 @@ jobs:
       - name: Restore embedded-postgres native symlinks
         run: npm rebuild @embedded-postgres/linux-x64
       - run: npm run lint
+      - run: npm run typecheck
       - run: npm run verify:static
       - run: npm run test
       - run: npm run build
@@ -72,6 +73,7 @@ jobs:
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
       SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
       ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
       JWT_SECRET: ${{ secrets.JWT_SECRET }}
       E2E_VERIFICATION_SECRET: ${{ secrets.E2E_VERIFICATION_SECRET }}
@@ -125,8 +127,10 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run test:e2e:install
       - run: npm run test:e2e:smoke
+      # Artifacts are public on a public repo. Playwright traces can contain
+      # auth cookies and request bodies, so upload them only while private.
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: failure() && github.event.repository.private == true
         with:
           name: playwright-smoke-report
           path: |
@@ -203,8 +207,10 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run test:e2e:install
       - run: npm run test:e2e:full
+      # Artifacts are public on a public repo. Playwright traces can contain
+      # auth cookies and request bodies, so upload them only while private.
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: failure() && github.event.repository.private == true
         with:
           name: playwright-full-report
           path: |

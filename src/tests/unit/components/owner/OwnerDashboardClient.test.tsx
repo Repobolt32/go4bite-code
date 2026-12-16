@@ -1,7 +1,8 @@
-import { render, act, screen } from '@testing-library/react';
+import { render, act, screen, fireEvent } from '@testing-library/react';
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { getBatchRecommendations, getLostBatchAlerts, getOrdersForOwner } from '@/app/actions/ownerActions';
+import { getBatchRecommendations, getLostBatchAlerts, getOrdersForOwner, toggleOnlineStatus } from '@/app/actions/ownerActions';
+import { subscribeDeliveryStatus } from '@/lib/deliveryStatus';
 import { toOrderRecord } from '@/types/orders';
 import type { OrderRow } from '@/types/orders';
 
@@ -18,6 +19,10 @@ vi.mock('framer-motion', () => ({
     div: ({ children, ...props }: React.HTMLAttributes<HTMLDivElement>) => <div {...props}>{children}</div>,
   },
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
+
+vi.mock('@/components/owner/RiderPayoutsPanel', () => ({
+  default: () => <div>Rider Payouts (This Week)</div>,
 }));
 
 vi.mock('@/app/actions/ownerActions', () => ({
@@ -63,6 +68,21 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('does not mount the rider payouts panel on the orders dashboard', () => {
+    render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
+
+    expect(screen.queryByText('Rider Payouts (This Week)')).not.toBeInTheDocument();
+  });
+
+  it('links the payouts shortcut to the settlements page', () => {
+    render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
+
+    expect(screen.getByRole('link', { name: 'View Rider Payouts' })).toHaveAttribute(
+      'href',
+      '/admin/settlements',
+    );
   });
 
   it('does not call billable refreshers on ticks while document.hidden', async () => {
@@ -118,5 +138,27 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     });
 
     expect(screen.queryByRole('button', { name: /accept/i })).not.toBeInTheDocument();
+  });
+
+  it('broadcasts the dashboard online toggle so the layout bell silences immediately', async () => {
+    vi.mocked(toggleOnlineStatus).mockResolvedValue({
+      success: true,
+    } as unknown as Awaited<ReturnType<typeof toggleOnlineStatus>>);
+    const seen: boolean[] = [];
+    const unsubscribe = subscribeDeliveryStatus((enabled) => seen.push(enabled));
+
+    try {
+      render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('online-toggle'));
+        await Promise.resolve();
+      });
+
+      expect(toggleOnlineStatus).toHaveBeenCalledWith(false);
+      expect(seen).toEqual([false]);
+    } finally {
+      unsubscribe();
+    }
   });
 });

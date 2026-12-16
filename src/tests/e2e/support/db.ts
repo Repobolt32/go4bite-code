@@ -293,12 +293,11 @@ export async function seedOrder(input: SeedOrderInput): Promise<string> {
 }
 
 export interface PayoutConfig {
-  upTo2Km: number;
-  upTo3_5Km: number;
-  perKmRate: number;
+  flatUpTo2Km: number;
+  perKmAbove2: number;
 }
 
-const DEFAULT_PAYOUT: PayoutConfig = { upTo2Km: 30, upTo3_5Km: 40, perKmRate: 12 };
+const DEFAULT_PAYOUT: PayoutConfig = { flatUpTo2Km: 20, perKmAbove2: 12 };
 
 function isValidWholeRupee(value: number): boolean {
   return Number.isInteger(value) && value >= 1 && value <= 1000;
@@ -308,27 +307,24 @@ function isValidWholeRupee(value: number): boolean {
 export async function readPayoutConfig(): Promise<PayoutConfig> {
   const { data, error } = await supabase
     .from('app_settings')
-    .select('rider_pay_up_to_2_km, rider_pay_up_to_3_5_km, rider_pay_per_km')
+    .select('delivery_flat_upto_2_km, delivery_per_km_above_2')
     .eq('id', 'global')
     .maybeSingle();
   if (error || !data) return DEFAULT_PAYOUT;
   const row = data as Record<string, unknown>;
   const config: PayoutConfig = {
-    upTo2Km: Number(row.rider_pay_up_to_2_km ?? DEFAULT_PAYOUT.upTo2Km),
-    upTo3_5Km: Number(row.rider_pay_up_to_3_5_km ?? DEFAULT_PAYOUT.upTo3_5Km),
-    perKmRate: Number(row.rider_pay_per_km ?? DEFAULT_PAYOUT.perKmRate),
+    flatUpTo2Km: Number(row.delivery_flat_upto_2_km ?? DEFAULT_PAYOUT.flatUpTo2Km),
+    perKmAbove2: Number(row.delivery_per_km_above_2 ?? DEFAULT_PAYOUT.perKmAbove2),
   };
   const valid =
-    isValidWholeRupee(config.upTo2Km) &&
-    isValidWholeRupee(config.upTo3_5Km) &&
-    isValidWholeRupee(config.perKmRate) &&
-    config.perKmRate * 3.5 >= config.upTo3_5Km;
+    isValidWholeRupee(config.flatUpTo2Km) &&
+    isValidWholeRupee(config.perKmAbove2) &&
+    config.perKmAbove2 * 2 >= config.flatUpTo2Km;
   return valid ? config : DEFAULT_PAYOUT;
 }
 
-/** Independent oracle for the documented payout tier rule. */
+/** Independent oracle for the documented unified delivery payout rule. */
 export function expectedRiderPayout(distanceKm: number, config: PayoutConfig): number {
-  if (distanceKm <= 2) return config.upTo2Km;
-  if (distanceKm <= 3.5) return config.upTo3_5Km;
-  return Math.ceil(config.perKmRate * distanceKm - 1e-9);
+  if (distanceKm <= 2) return config.flatUpTo2Km;
+  return Math.round(distanceKm * config.perKmAbove2);
 }

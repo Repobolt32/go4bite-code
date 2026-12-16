@@ -83,9 +83,8 @@ vi.mock('@/lib/auth', () => ({
 
 vi.mock('@/lib/riderPayoutConfig', () => ({
   getRiderPayoutConfig: vi.fn().mockResolvedValue({
-    upTo2Km: 30,
-    upTo3_5Km: 40,
-    perKmRate: 12,
+    flatUpTo2Km: 20,
+    perKmAbove2: 12,
   }),
 }));
 
@@ -622,8 +621,8 @@ describe('riderActions', () => {
 
       expect(result.success).toBe(true);
       expect((result as unknown as AcceptOrderSuccess).distanceKm).toBe(5.2);
-      // slab payout for 5.2 km: ceil(12 × 5.2) = 63
-      expect((result as unknown as AcceptOrderSuccess).earning).toBe(63);
+      // unified payout for 5.2 km: Math.round(12 × 5.2) = 62
+      expect((result as unknown as AcceptOrderSuccess).earning).toBe(62);
     });
 
     it('should use estimateRoadRoute when distance_km is missing (zero Google calls)', async () => {
@@ -833,7 +832,7 @@ describe('riderActions', () => {
       expect(updateMock).not.toHaveBeenCalled();
     });
 
-    it('F22: with lat/lng present, uses estimateRoadRoute (zero Google) and publishes computed earning', async () => {
+    it('F22: with lat/lng present and no stored earning, uses estimateRoadRoute (zero Google) and publishes computed earning', async () => {
       const mockRider = { phone: '9000000000', is_online: true };
       const updateMock = vi.fn(() => ({
         eq: () => ({
@@ -849,7 +848,7 @@ describe('riderActions', () => {
 
       mocks.mockFrom
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null, rapido_booked_at: null }, error: null }) }) }) }) // early rider_id check
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { distance_km: null, duration_seconds: null, lat: 24.8, lng: 85.0, prep_deadline: null, created_at: new Date().toISOString(), rider_earning: 60 }, error: null }) }) }) }) // order details: no stored route, prior earning 60 but lat/lng present
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { distance_km: null, duration_seconds: null, lat: 24.8, lng: 85.0, prep_deadline: null, created_at: new Date().toISOString(), rider_earning: null }, error: null }) }) }) }) // order details: no stored route and no frozen earning; lat/lng present
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) }) // rider phone
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) }) // active orders check
         .mockReturnValueOnce({ update: updateMock }); // FCFS update
@@ -995,9 +994,9 @@ describe('riderActions', () => {
       const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
       expect(result.success).toBe(true);
-      expect((result as unknown as AcceptOrderSuccess).earning).toBe(40); // full solo slab payout of the 2.5 km order, no batch discount
+      expect((result as unknown as AcceptOrderSuccess).earning).toBe(30); // full solo payout of the 2.5 km order, no batch discount
       expect(capturedUpdate as Record<string, unknown>).not.toHaveProperty('batch_id');
-      expect((capturedUpdate as unknown as { rider_earning: number }).rider_earning).toBe(40);
+      expect((capturedUpdate as unknown as { rider_earning: number }).rider_earning).toBe(30);
     });
 
     it('should reject 3rd accept when rider already has 2 active orders', async () => {
@@ -1801,9 +1800,9 @@ describe('riderActions', () => {
       const result = await getRiderStats(VALID_RIDER_ID, 'valid_token');
 
       expect(result.weekDeliveries).toBe(2);
-      expect(result.weekEarnings).toBe(81);
+      expect(result.weekEarnings).toBe(77);
       expect(result.todayDeliveries).toBe(2);
-      expect(result.todayEarnings).toBe(81);
+      expect(result.todayEarnings).toBe(77);
       expect(result.todayDistanceKm).toBe(5);
     });
 
@@ -1968,6 +1967,22 @@ describe('riderActions', () => {
       }),
     });
 
+    const unappliedPenaltiesChain = ({ data, error = null }: { data: unknown; error?: unknown }) => ({
+      select: () => ({
+        eq: () => ({
+          gt: () => ({
+            is: () => Promise.resolve({ data, error }),
+          }),
+        }),
+      }),
+    });
+
+    const appliedPenaltiesChain = ({ data, error = null }: { data: unknown; error?: unknown }) => ({
+      select: () => ({
+        eq: () => Promise.resolve({ data, error }),
+      }),
+    });
+
     afterEach(() => {
       vi.useRealTimers();
     });
@@ -2004,7 +2019,8 @@ describe('riderActions', () => {
           }],
         }))
         .mockReturnValueOnce(settlementChain({ data: null }))
-        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }));
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }));
 
       const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
       expect(result.success).toBe(true);
@@ -2082,7 +2098,8 @@ describe('riderActions', () => {
         .mockReturnValueOnce(returnsChain({ data: [] }))
         .mockReturnValueOnce(cancelledChain({ data: [] }))
         .mockReturnValueOnce(settlementChain({ data: null }))
-        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }));
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }));
 
       const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
       const data = result.data!;
@@ -2124,7 +2141,8 @@ describe('riderActions', () => {
         .mockReturnValueOnce(returnsChain({ data: returnRows }))
         .mockReturnValueOnce(cancelledChain({ data: [] }))
         .mockReturnValueOnce(settlementChain({ data: null }))
-        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }));
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }));
 
       const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
       const data = result.data!;
@@ -2137,6 +2155,35 @@ describe('riderActions', () => {
       expect(data.weekDays[0].deliveredEarnings).toBe(48 + 20 * 10);
     });
 
+    it('surfaces paid cancelled-after-pickup orders and hides unpaid ones', async () => {
+      vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+      mocks.mockFrom
+        .mockReturnValueOnce(historyChain({ data: [] }))
+        .mockReturnValueOnce(returnsChain({ data: [] }))
+        .mockReturnValueOnce(cancelledChain({
+          data: [
+            { id: 'c-new', friendly_id: 'C2', rider_earning: 35, updated_at: '2026-11-09T05:00:00.000Z' },
+            { id: 'c-old', friendly_id: 'C1', rider_earning: 49, updated_at: '2026-11-09T04:00:00.000Z' },
+            { id: 'c-zero', friendly_id: 'C0', rider_earning: 0, updated_at: '2026-11-09T06:00:00.000Z' },
+            { id: 'c-null', friendly_id: 'C9', rider_earning: null, updated_at: '2026-11-09T07:00:00.000Z' },
+          ],
+        }))
+        .mockReturnValueOnce(settlementChain({ data: null }))
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }));
+
+      const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
+      const data = result.data!;
+
+      expect(data.cancelledOrders).toEqual([
+        { orderId: 'c-new', reference: 'C2', at: '2026-11-09T05:00:00.000Z', amount: 35 },
+        { orderId: 'c-old', reference: 'C1', at: '2026-11-09T04:00:00.000Z', amount: 49 },
+      ]);
+      // Paid cancels still roll into the bucket; zero/null rows add nothing.
+      expect(data.weekDays[0].cancelledEarnings).toBe(84);
+      expect(data.weekDays[0].netTotal).toBe(84);
+    });
+
     it('matches computeSettlementBreakdown for the same window rows', async () => {
       vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
       const deliveredRows = [
@@ -2145,7 +2192,7 @@ describe('riderActions', () => {
         { id: 'd-3', friendly_id: 'D3', rider_earning: 50, distance_km: 3, delivered_at: '2026-11-09T04:20:00.000Z' },
       ];
       const cancelledRows = [
-        { id: 'c-1', rider_earning: 49, updated_at: '2026-11-09T04:30:00.000Z' },
+        { id: 'c-1', friendly_id: 'C1', rider_earning: 49, updated_at: '2026-11-09T04:30:00.000Z' },
       ];
       const returnRows = [
         {
@@ -2173,7 +2220,7 @@ describe('riderActions', () => {
         deliveredRows,
         cancelledRows,
         returnRows,
-        { upTo2Km: 30, upTo3_5Km: 40, perKmRate: 12 },
+        { flatUpTo2Km: 20, perKmAbove2: 12 },
       );
 
       mocks.mockFrom
@@ -2181,7 +2228,8 @@ describe('riderActions', () => {
         .mockReturnValueOnce(returnsChain({ data: returnRows }))
         .mockReturnValueOnce(cancelledChain({ data: cancelledRows }))
         .mockReturnValueOnce(settlementChain({ data: null }))
-        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }));
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }));
 
       const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
       const week = result.data!.weekDays.reduce((total, day) => ({
@@ -2201,6 +2249,10 @@ describe('riderActions', () => {
         netTotal: expected.netTotal,
         deliveries: deliveredRows.length,
       });
+      // The activity rows are additive: settlement math is unchanged.
+      expect(result.data!.cancelledOrders).toEqual([
+        { orderId: 'c-1', reference: 'C1', at: '2026-11-09T04:30:00.000Z', amount: 49 },
+      ]);
     });
 
     it('returns the current-week settlement without a last-week query', async () => {
@@ -2211,12 +2263,16 @@ describe('riderActions', () => {
         .mockReturnValueOnce(cancelledChain({ data: [] }))
         .mockReturnValueOnce(settlementChain({
           data: {
+            id: 'settlement-1',
+            total_earnings: 100,
             total_amount: 69,
             settled_at: '2026-11-09T07:30:00.000Z',
             notes: 'paid in cash',
           },
         }))
-        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }));
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }))
+        .mockReturnValueOnce(appliedPenaltiesChain({ data: [{ penalty_amount: 31 }] }));
 
       const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
 
@@ -2224,6 +2280,84 @@ describe('riderActions', () => {
         settledAmount: 69,
         settledAt: '2026-11-09T07:30:00.000Z',
         notes: 'paid in cash',
+        penaltiesApplied: 31,
+        debtAbsorbed: 0,
+      });
+    });
+
+    it('shows a penalty confirmed in an earlier week that this settlement applied', async () => {
+      vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+      let appliedPenaltyFilter: { column: string; value: unknown } | null = null;
+      const appliedPenaltiesQuery = {
+        select: () => ({
+          eq: (column: string, value: unknown) => {
+            appliedPenaltyFilter = { column, value };
+            return Promise.resolve({
+              data: [{ penalty_amount: 40 }, { penalty_amount: 10 }],
+              error: null,
+            });
+          },
+        }),
+      };
+      mocks.mockFrom
+        .mockReturnValueOnce(historyChain({ data: [] }))
+        .mockReturnValueOnce(returnsChain({ data: [] }))
+        .mockReturnValueOnce(cancelledChain({ data: [] }))
+        .mockReturnValueOnce(settlementChain({
+          data: {
+            id: 'settlement-1',
+            total_earnings: 200,
+            total_amount: 150,
+            settled_at: '2026-11-09T07:30:00.000Z',
+            notes: null,
+          },
+        }))
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }))
+        .mockReturnValueOnce(appliedPenaltiesQuery);
+
+      const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
+
+      // The applied markers, not the confirmation week, define what the
+      // settlement deducted: 200 earnings - 50 penalties = 150 cash.
+      expect(appliedPenaltyFilter).toEqual({
+        column: 'penalty_applied_settlement_id',
+        value: 'settlement-1',
+      });
+      expect(result.data!.settlement).toMatchObject({
+        settledAmount: 150,
+        penaltiesApplied: 50,
+        debtAbsorbed: 0,
+      });
+    });
+
+    it('reports carried debt the settlement absorbed before paying cash', async () => {
+      vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+      mocks.mockFrom
+        .mockReturnValueOnce(historyChain({ data: [] }))
+        .mockReturnValueOnce(returnsChain({ data: [] }))
+        .mockReturnValueOnce(cancelledChain({ data: [] }))
+        .mockReturnValueOnce(settlementChain({
+          data: {
+            id: 'settlement-1',
+            total_earnings: 200,
+            total_amount: 170,
+            settled_at: '2026-11-09T07:30:00.000Z',
+            notes: null,
+          },
+        }))
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }))
+        .mockReturnValueOnce(appliedPenaltiesChain({ data: [] }));
+
+      const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
+
+      // ₹30 of earnings never reached cash: it paid down carried debt, so the
+      // rider is not owed a phantom ₹30 balance.
+      expect(result.data!.settlement).toMatchObject({
+        settledAmount: 170,
+        penaltiesApplied: 0,
+        debtAbsorbed: 30,
       });
     });
 
@@ -2234,7 +2368,8 @@ describe('riderActions', () => {
         .mockReturnValueOnce(returnsChain({ data: [] }))
         .mockReturnValueOnce(cancelledChain({ data: [] }))
         .mockReturnValueOnce(settlementChain({ data: null }))
-        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 250 } }));
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 250 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }));
 
       const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
 
@@ -2250,12 +2385,18 @@ describe('riderActions', () => {
         .mockReturnValueOnce(cancelledChain({ data: [] }))
         .mockReturnValueOnce(settlementChain({
           data: {
+            id: 'settlement-1',
+            total_earnings: 160,
             total_amount: 0,
             settled_at: '2026-11-09T07:30:00.000Z',
             notes: null,
           },
         }))
-        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 250 } }));
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 250 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({
+          data: [{ id: 'p-1', penalty_amount: 410 }],
+        }))
+        .mockReturnValueOnce(appliedPenaltiesChain({ data: [{ penalty_amount: 410 }] }));
 
       const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
 
@@ -2263,8 +2404,37 @@ describe('riderActions', () => {
         settledAmount: 0,
         settledAt: '2026-11-09T07:30:00.000Z',
         notes: null,
+        penaltiesApplied: 410,
+        // 160 earnings could not cover the 410 penalty; every rupee was
+        // absorbed and the rest stayed as carried debt.
+        debtAbsorbed: 0,
       });
       expect(result.data!.outstandingPenaltyDebt).toBe(250);
+      expect(result.data!.unappliedPenaltyTotal).toBe(410);
+    });
+
+    it('fails closed when the applied-penalty markers cannot be read', async () => {
+      vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+      mocks.mockFrom
+        .mockReturnValueOnce(historyChain({ data: [] }))
+        .mockReturnValueOnce(returnsChain({ data: [] }))
+        .mockReturnValueOnce(cancelledChain({ data: [] }))
+        .mockReturnValueOnce(settlementChain({
+          data: {
+            id: 'settlement-1',
+            total_earnings: 100,
+            total_amount: 69,
+            settled_at: '2026-11-09T07:30:00.000Z',
+            notes: null,
+          },
+        }))
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }))
+        .mockReturnValueOnce(appliedPenaltiesChain({ data: null, error: { message: 'boom' } }));
+
+      const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
+
+      expect(result).toEqual({ success: false, error: 'Could not load earnings' });
     });
 
     it('fails with a client-safe error on an invalid session', async () => {
@@ -2299,6 +2469,7 @@ describe('riderActions', () => {
       ['cancelled'],
       ['settlement'],
       ['debt'],
+      ['penalties'],
     ])('fails closed when the %s read errors', async (kind) => {
       const err = { message: 'boom' };
       mocks.mockFrom
@@ -2306,7 +2477,8 @@ describe('riderActions', () => {
         .mockReturnValueOnce(returnsChain({ data: null, error: kind === 'returns' ? err : null }))
         .mockReturnValueOnce(cancelledChain({ data: null, error: kind === 'cancelled' ? err : null }))
         .mockReturnValueOnce(settlementChain({ data: null, error: kind === 'settlement' ? err : null }))
-        .mockReturnValueOnce(riderDebtChain({ data: null, error: kind === 'debt' ? err : null }));
+        .mockReturnValueOnce(riderDebtChain({ data: null, error: kind === 'debt' ? err : null }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: null, error: kind === 'penalties' ? err : null }));
 
       const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
 

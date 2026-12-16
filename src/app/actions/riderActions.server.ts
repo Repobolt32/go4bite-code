@@ -58,10 +58,58 @@ function isRiderLockedForOffers(rider: unknown): boolean {
   }).locked;
 }
 
+/**
+ * Part C: a pending return leg plus the order identity the rider needs to
+ * identify the handback at the restaurant. Every order field is nullable so
+ * the card can fall back safely.
+ */
+export interface RiderPendingReturn {
+  returnId: string;
+  orderId: string;
+  createdAt: string | null;
+  friendlyId: string | null;
+  customerName: string | null;
+  customerPhone: string | null;
+  cancelReason: string | null;
+  customerHelpMessage: string | null;
+  totalAmount: number | null;
+}
+
+interface PendingReturnOrderJoin {
+  friendly_id: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  cancel_reason: string | null;
+  customer_help_message: string | null;
+  total_amount: number | string | null;
+}
+
+interface PendingReturnRow {
+  id: string;
+  order_id: string;
+  created_at: string | null;
+  orders: PendingReturnOrderJoin | PendingReturnOrderJoin[] | null;
+}
+
+function pendingReturnIdentity(
+  joined: PendingReturnRow['orders'],
+): Omit<RiderPendingReturn, 'returnId' | 'orderId' | 'createdAt'> {
+  const order = Array.isArray(joined) ? joined[0] : joined;
+  const amount = order?.total_amount == null ? null : Number(order.total_amount);
+  return {
+    friendlyId: order?.friendly_id ?? null,
+    customerName: order?.customer_name ?? null,
+    customerPhone: order?.customer_phone ?? null,
+    cancelReason: order?.cancel_reason ?? null,
+    customerHelpMessage: order?.customer_help_message ?? null,
+    totalAmount: amount != null && Number.isFinite(amount) ? amount : null,
+  };
+}
+
 /** Part C: pending return legs assigned to the rider (for the return UI). */
 export async function getRiderPendingReturns(
   sessionToken: string
-): Promise<{ returnId: string; orderId: string; createdAt: string | null }[]> {
+): Promise<RiderPendingReturn[]> {
   const session = await verifyRiderToken(sessionToken);
   if (!session.success || !session.session?.id) return [];
   try {
@@ -73,12 +121,12 @@ export async function getRiderPendingReturns(
 }
 
 /** Post-auth read of pending returns (extracted so the dashboard verifies once). */
-async function fetchPendingReturns(
-  riderId: string
-): Promise<{ returnId: string; orderId: string; createdAt: string | null }[]> {
+async function fetchPendingReturns(riderId: string): Promise<RiderPendingReturn[]> {
   const { data, error } = await supabaseAdmin
     .from('order_returns')
-    .select('id, order_id, created_at')
+    .select(
+      'id, order_id, created_at, orders(friendly_id, customer_name, customer_phone, cancel_reason, customer_help_message, total_amount)'
+    )
     .eq('rider_id', riderId)
     .eq('status', 'pending');
   if (error) {
@@ -86,7 +134,12 @@ async function fetchPendingReturns(
     throw new Error(`rider pending returns read failed: ${error.message}`);
   }
   if (!data) return [];
-  return data.map((r) => ({ returnId: r.id, orderId: r.order_id, createdAt: r.created_at }));
+  return (data as unknown as PendingReturnRow[]).map((r) => ({
+    returnId: r.id,
+    orderId: r.order_id,
+    createdAt: r.created_at,
+    ...pendingReturnIdentity(r.orders),
+  }));
 }
 
 export async function getRiderByPhone(sessionToken: string, phone: string) {
@@ -301,28 +354,30 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     return { success: false, error: 'Order is stale and can no longer be accepted' };
   }
 
+  // The delivery charge is frozen on the order at creation (issue #68). Pay the
+  // stored earning even when route fields are missing and we fall back to an estimate.
+  if (order.rider_earning != null) {
+    earning = Number(order.rider_earning);
+  }
+
   if (order.distance_km != null && order.duration_seconds != null) {
     distanceKm = order.distance_km;
     durationSeconds = order.duration_seconds;
-    earning = calculateRiderPayout(distanceKm, payoutConfig);
+    if (earning === null) earning = calculateRiderPayout(distanceKm, payoutConfig);
   } else if (order.lat != null && order.lng != null) {
     // BUG-060: estimate, never a blocking Google call.
     const { lat: restoLat, lng: restoLng } = getRestoCoordinates();
     const est = estimateRoadRoute({ lat: restoLat, lng: restoLng }, { lat: order.lat, lng: order.lng });
     distanceKm = est.distanceKm;
     durationSeconds = est.durationSeconds;
-    earning = calculateRiderPayout(distanceKm, payoutConfig);
+    if (earning === null) earning = calculateRiderPayout(distanceKm, payoutConfig);
   }
 
   if (earning === null) {
     // P18: no stored route, no coordinates and no prior payout means the
     // earning cannot be derived. Do not invent a flat ₹41 — refuse the accept
     // so dispatch can fix the order instead of silently mispaying the rider.
-    if (order.rider_earning != null) {
-      earning = order.rider_earning;
-    } else {
-      return { success: false, error: 'Delivery route unavailable — ask the owner to re-dispatch this order' };
-    }
+    return { success: false, error: 'Delivery route unavailable — ask the owner to re-dispatch this order' };
   }
 
   const { data: rider } = await supabaseAdmin
@@ -1097,7 +1152,7 @@ export async function getRiderDashboardData(sessionToken: string, riderId: strin
   success: boolean;
   stats?: Awaited<ReturnType<typeof computeRiderStats>>;
   activeOrders?: Record<string, unknown>[];
-  pendingReturns?: { returnId: string; orderId: string; createdAt: string | null }[];
+  pendingReturns?: RiderPendingReturn[];
   penaltyNotice?: { count: number; total: number } | null;
   authExpired?: boolean;
   error?: string;
@@ -1461,6 +1516,10 @@ export interface RiderEarningsSettlement {
   settledAmount: number;
   settledAt: string | null;
   notes: string | null;
+  /** Penalties this settlement applied, including ones confirmed in earlier weeks. */
+  penaltiesApplied: number;
+  /** Carried debt this settlement absorbed before paying any cash (ADR-0002 D2). */
+  debtAbsorbed: number;
 }
 
 export interface RiderEarningsSummary {
@@ -1468,9 +1527,13 @@ export interface RiderEarningsSummary {
   monthWeeks: EarningsWeek[];
   penalties: PenaltyItem[];
   recentOrders: ActivityOrder[];
+  /** Cancelled-after-pickup orders whose frozen earning paid the rider. */
+  cancelledOrders: ActivityOrder[];
   settlement: RiderEarningsSettlement | null;
   /** riders.outstanding_penalty_debt — positive means the rider owes the owner. */
   outstandingPenaltyDebt: number;
+  /** Every rider-wide penalty the next settlement will deduct (unapplied). */
+  unappliedPenaltyTotal: number;
 }
 
 export type RiderEarningsResponse =
@@ -1487,6 +1550,7 @@ interface RiderDeliveredRow {
 
 interface RiderCancelledRow {
   id: string;
+  friendly_id: string | null;
   rider_earning: number | null;
   updated_at: string;
 }
@@ -1630,7 +1694,7 @@ export async function getRiderEarningHistory(
   const windowStartIso = new Date(`${windowStartDate}T00:00:00+05:30`).toISOString();
   const nowIso = new Date().toISOString();
 
-  const [deliveredRes, returnsRes, cancelledRes, settlementRes, riderDebtRes] = await Promise.all([
+  const [deliveredRes, returnsRes, cancelledRes, settlementRes, riderDebtRes, penaltiesRes] = await Promise.all([
     supabaseAdmin
       .from('orders')
       .select('id, friendly_id, rider_earning, distance_km, delivered_at')
@@ -1642,7 +1706,7 @@ export async function getRiderEarningHistory(
     fetchRiderReturns(riderId, windowStartIso),
     supabaseAdmin
       .from('orders')
-      .select('id, rider_earning, updated_at')
+      .select('id, friendly_id, rider_earning, updated_at')
       .is('deleted_at', null)
       .eq('rider_id', riderId)
       .eq('order_status', 'cancelled')
@@ -1651,7 +1715,7 @@ export async function getRiderEarningHistory(
       .lte('updated_at', nowIso),
     supabaseAdmin
       .from('rider_settlements')
-      .select('total_amount, settled_at, notes')
+      .select('id, total_earnings, total_amount, settled_at, notes')
       .eq('rider_id', riderId)
       .eq('week_start', weekStart)
       .maybeSingle(),
@@ -1660,6 +1724,7 @@ export async function getRiderEarningHistory(
       .select('outstanding_penalty_debt')
       .eq('id', riderId)
       .single(),
+    fetchUnappliedPenalties(riderId),
   ]);
 
   if (deliveredRes.error) {
@@ -1682,16 +1747,44 @@ export async function getRiderEarningHistory(
     logger.error('getRiderEarningHistory: rider debt read failed', riderDebtRes.error);
     return { success: false, error: 'Could not load earnings' };
   }
+  if (penaltiesRes.error) {
+    logger.error('getRiderEarningHistory: unapplied penalties read failed', penaltiesRes.error);
+    return { success: false, error: 'Could not load earnings' };
+  }
 
   const delivered = (deliveredRes.data ?? []) as unknown as RiderDeliveredRow[];
   const cancelled = (cancelledRes.data ?? []) as unknown as RiderCancelledRow[];
   const returns = returnsRes.rows;
   const settlementRow = settlementRes.data as {
+    id: string;
+    total_earnings: number | null;
     total_amount: number | null;
     settled_at: string | null;
     notes: string | null;
   } | null;
   const riderDebtRow = riderDebtRes.data as { outstanding_penalty_debt: number | null } | null;
+
+  // Penalties are applied by the settlement that deducted them, not by the
+  // week they were confirmed in (ADR-0002 D4). Read the applied markers so an
+  // older penalty deducted from this settlement is still visible.
+  let penaltiesApplied = 0;
+  if (settlementRow) {
+    const { data: appliedPenaltyRows, error: appliedPenaltiesError } = await supabaseAdmin
+      .from('order_returns')
+      .select('penalty_amount')
+      .eq('penalty_applied_settlement_id', settlementRow.id);
+
+    if (appliedPenaltiesError) {
+      logger.error('getRiderEarningHistory: applied penalties read failed', appliedPenaltiesError);
+      return { success: false, error: 'Could not load earnings' };
+    }
+
+    penaltiesApplied = (appliedPenaltyRows ?? []).reduce(
+      (sum: number, row: { penalty_amount: number | null }) =>
+        sum + Number(row.penalty_amount ?? 0),
+      0,
+    );
+  }
 
   const payoutConfig = await getRiderPayoutConfig();
 
@@ -1795,13 +1888,47 @@ export async function getRiderEarningHistory(
         (row.distance_km != null ? calculateRiderPayout(row.distance_km, payoutConfig) : 0),
     }));
 
+  // Cash paid never exceeds earnings minus applied penalties, so whatever the
+  // settlement could not pay out was carried debt absorbed from earlier weeks
+  // (ADR-0002 D2: cash = max(0, earnings - penalties - carried debt)).
+  const debtAbsorbed = settlementRow
+    ? Math.max(
+        0,
+        Math.round(
+          (Number(settlementRow.total_earnings ?? 0)
+            - penaltiesApplied
+            - Number(settlementRow.total_amount ?? 0)) * 100,
+        ) / 100,
+      )
+    : 0;
+
+  // Only paid cancelled legs are surfaced; an unpaid cancel must not look like
+  // an earning row. Bucket totals are untouched — a zero/null earning adds 0.
+  const cancelledOrders: ActivityOrder[] = cancelled
+    .filter((row) => Number(row.rider_earning ?? 0) > 0)
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .slice(0, 20)
+    .map((row) => ({
+      orderId: row.id,
+      reference: row.friendly_id,
+      at: row.updated_at,
+      amount: Number(row.rider_earning ?? 0),
+    }));
+
   const settlement: RiderEarningsSettlement | null = settlementRow
     ? {
         settledAmount: Number(settlementRow.total_amount ?? 0),
         settledAt: settlementRow.settled_at,
         notes: settlementRow.notes,
+        penaltiesApplied,
+        debtAbsorbed,
       }
     : null;
+
+  const unappliedPenaltyTotal = penaltiesRes.rows.reduce(
+    (sum, row) => sum + Number(row.penalty_amount ?? 0),
+    0,
+  );
 
   return {
     success: true,
@@ -1810,8 +1937,10 @@ export async function getRiderEarningHistory(
       monthWeeks,
       penalties,
       recentOrders,
+      cancelledOrders,
       settlement,
       outstandingPenaltyDebt: Number(riderDebtRow?.outstanding_penalty_debt ?? 0),
+      unappliedPenaltyTotal,
     },
   };
 }

@@ -31,9 +31,8 @@ vi.mock('@/lib/supabaseAdmin', () => ({
 
 vi.mock('@/lib/riderPayoutConfig', () => ({
   getRiderPayoutConfig: vi.fn().mockResolvedValue({
-    upTo2Km: 30,
-    upTo3_5Km: 40,
-    perKmRate: 12,
+    flatUpTo2Km: 20,
+    perKmAbove2: 12,
   }),
 }));
 
@@ -164,6 +163,7 @@ describe('ownerActions', () => {
       cancelled?: QueryResult;
       returns?: QueryResult;
       unappliedPenalties?: QueryResult;
+      appliedPenalties?: QueryResult;
       settlements?: QueryResult;
       riders?: QueryResult;
     }) {
@@ -176,9 +176,14 @@ describe('ownerActions', () => {
         order: () => Promise.resolve(opts.delivered ?? { data: [], error: null }),
         lte: () => Promise.resolve(opts.cancelled ?? { data: [], error: null }),
       };
-      const returnsChain = {
+      // The returns table is read twice: a week window ending in .gte() and an
+      // applied-penalty lookup that awaits .in() directly. `.in()` therefore
+      // returns a thenable chain whose .gte() still wins for the window query.
+      const returnsChain: Record<string, unknown> = {
         select: () => returnsChain,
         in: () => returnsChain,
+        then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+          Promise.resolve(opts.appliedPenalties ?? { data: [], error: null }).then(resolve, reject),
         gte: () => Promise.resolve(opts.returns ?? { data: [], error: null }),
         gt: () => returnsChain,
         is: () => Promise.resolve(
@@ -347,8 +352,18 @@ describe('ownerActions', () => {
         },
         // The settlement already applied the penalty, so nothing is unapplied.
         unappliedPenalties: { data: [], error: null },
+        appliedPenalties: {
+          data: [{ penalty_applied_settlement_id: 'settlement-1', penalty_amount: 410 }],
+          error: null,
+        },
         settlements: {
-          data: [{ rider_id: 'rider-1', total_amount: 0, total_earnings: 265, settled_at: '2026-06-01T10:00:00.000Z' }],
+          data: [{
+            id: 'settlement-1',
+            rider_id: 'rider-1',
+            total_amount: 0,
+            total_earnings: 265,
+            settled_at: '2026-06-01T10:00:00.000Z',
+          }],
           error: null,
         },
         riders: { data: [{ ...riderRow, outstanding_penalty_debt: 145 }], error: null },
@@ -358,10 +373,156 @@ describe('ownerActions', () => {
       const row = result.data![0];
 
       expect(row.weekTotalDue).toBe(265 - 410);
+      expect(row.penaltiesApplied).toBe(410);
+      expect(row.debtAbsorbed).toBe(-145);
       expect(row.cashPaid).toBe(0);
       expect(row.hasSettlement).toBe(true);
       expect(row.outstandingPenaltyDebt).toBe(145);
       expect(row.isSettled).toBe(true);
+      expect(row.balance).toBe(0);
+    });
+
+    it('returns earnings components and reconciles a settled week with an older-week penalty', async () => {
+      ownerChains({
+        delivered: {
+          data: [{ rider_id: 'rider-1', rider_earning: 92, distance_km: 2, delivered_at: '2026-05-31T10:00:00.000Z' }],
+          error: null,
+        },
+        cancelled: { data: [{ rider_id: 'rider-1', rider_earning: 300 }], error: null },
+        returns: {
+          data: [{ rider_id: 'rider-1', status: 'returned', return_leg_earning: 50, penalty_amount: 0 }],
+          error: null,
+        },
+        unappliedPenalties: { data: [], error: null },
+        // The ₹50 penalty was confirmed in an earlier week but this settlement applied it.
+        appliedPenalties: {
+          data: [{ penalty_applied_settlement_id: 'settlement-2', penalty_amount: 50 }],
+          error: null,
+        },
+        settlements: {
+          data: [{
+            id: 'settlement-2',
+            rider_id: 'rider-1',
+            total_amount: 392,
+            total_earnings: 442,
+            settled_at: '2026-06-01T10:00:00.000Z',
+          }],
+          error: null,
+        },
+        riders: { data: [{ ...riderRow, outstanding_penalty_debt: 0 }], error: null },
+      });
+
+      const result = await getWeeklyRiderPayouts();
+      const row = result.data![0];
+
+      expect(row.deliveredEarnings).toBe(92);
+      expect(row.cancelledLegEarnings).toBe(300);
+      expect(row.returnLegEarnings).toBe(50);
+      expect(row.grossEarnings).toBe(442);
+      expect(row.penaltiesApplied).toBe(50);
+      expect(row.debtAbsorbed).toBe(0);
+      expect(row.cashPaid).toBe(392);
+      expect(row.isSettled).toBe(true);
+      expect(row.balance).toBe(0);
+      // earnings components - penalties applied - debt absorbed = cash paid
+      expect(
+        row.deliveredEarnings + row.cancelledLegEarnings + row.returnLegEarnings
+          - row.penaltiesApplied - row.debtAbsorbed,
+      ).toBe(row.cashPaid);
+    });
+
+    it('returns carried debt absorbed by the settlement', async () => {
+      ownerChains({
+        delivered: {
+          data: [{ rider_id: 'rider-1', rider_earning: 500, distance_km: 2, delivered_at: '2026-05-31T10:00:00.000Z' }],
+          error: null,
+        },
+        unappliedPenalties: { data: [], error: null },
+        appliedPenalties: { data: [], error: null },
+        settlements: {
+          data: [{
+            id: 'settlement-3',
+            rider_id: 'rider-1',
+            total_amount: 440,
+            total_earnings: 500,
+            settled_at: '2026-06-01T10:00:00.000Z',
+          }],
+          error: null,
+        },
+        riders: { data: [{ ...riderRow, outstanding_penalty_debt: 0 }], error: null },
+      });
+
+      const result = await getWeeklyRiderPayouts();
+      const row = result.data![0];
+
+      expect(row.penaltiesApplied).toBe(0);
+      expect(row.debtAbsorbed).toBe(60);
+      expect(row.cashPaid).toBe(440);
+      expect(row.isSettled).toBe(true);
+      expect(row.balance).toBe(0);
+      expect(row.grossEarnings - row.penaltiesApplied - row.debtAbsorbed).toBe(row.cashPaid);
+    });
+
+    it('keeps a penalty-only settled week visible for reconciliation', async () => {
+      ownerChains({
+        unappliedPenalties: { data: [], error: null },
+        appliedPenalties: {
+          data: [{ penalty_applied_settlement_id: 'settlement-4', penalty_amount: 100 }],
+          error: null,
+        },
+        settlements: {
+          data: [{
+            id: 'settlement-4',
+            rider_id: 'rider-1',
+            total_amount: 0,
+            total_earnings: 0,
+            settled_at: '2026-06-01T10:00:00.000Z',
+          }],
+          error: null,
+        },
+        riders: { data: [{ ...riderRow, outstanding_penalty_debt: 100 }], error: null },
+      });
+
+      const result = await getWeeklyRiderPayouts();
+
+      expect(result.data).toHaveLength(1);
+      const row = result.data![0];
+      expect(row.riderId).toBe('rider-1');
+      expect(row.weekDeliveries).toBe(0);
+      expect(row.grossEarnings).toBe(0);
+      expect(row.penaltiesApplied).toBe(100);
+      expect(row.debtAbsorbed).toBe(-100);
+      expect(row.cashPaid).toBe(0);
+      expect(row.hasSettlement).toBe(true);
+      expect(row.isSettled).toBe(true);
+      expect(row.balance).toBe(0);
+    });
+
+    it('fails closed when the applied-penalty lookup errors', async () => {
+      ownerChains({
+        delivered: {
+          data: [{ rider_id: 'rider-1', rider_earning: 100, distance_km: 2, delivered_at: '2026-05-31T10:00:00.000Z' }],
+          error: null,
+        },
+        settlements: {
+          data: [{
+            id: 'settlement-1',
+            rider_id: 'rider-1',
+            total_amount: 100,
+            total_earnings: 100,
+            settled_at: '2026-06-01T10:00:00.000Z',
+          }],
+          error: null,
+        },
+        appliedPenalties: { data: null, error: { message: 'boom' } },
+        riders: { data: [riderRow], error: null },
+      });
+
+      const result = await getWeeklyRiderPayouts();
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Could not load rider payouts');
+      expect(result.data).toBeUndefined();
     });
 
     it('returns no rows for an empty week', async () => {

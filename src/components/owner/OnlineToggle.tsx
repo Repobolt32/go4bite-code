@@ -18,6 +18,7 @@ export default function OnlineToggle({ online, loading, onChange }: OnlineToggle
         </p>
       </div>
       <button
+        data-testid="online-toggle"
         onClick={() => onChange(!online)}
         disabled={loading}
         className={`relative w-12 h-6 rounded-full transition-colors ${online ? 'bg-green-500' : 'bg-red-500'}`}

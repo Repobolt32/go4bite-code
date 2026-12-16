@@ -10,12 +10,12 @@ import { AnimatePresence } from 'framer-motion';
 import type { OrderRecord } from '@/types/orders';
 import { toOrderRecord } from '@/types/orders';
 import { mergeOwnerOrders, resolveOrdersCursor } from '@/lib/ownerOrderColumns';
+import { emitDeliveryStatus, subscribeDeliveryStatus } from '@/lib/deliveryStatus';
 import { ChefHat, Truck, Bell, Undo2 } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { printReceipt, canPrint, PRINT_SKIPPED } from '@/lib/printing/client';
 import OrderCard from './OrderCard';
 import OnlineToggle from './OnlineToggle';
-import RiderPayoutsPanel from './RiderPayoutsPanel';
 import PlanUsageBanner from './PlanUsageBanner';
 
 export default function OwnerDashboardClient({
@@ -44,6 +44,10 @@ export default function OwnerDashboardClient({
   // ReturnControl card. Kept as a Set so OrderCard can look up in O(1).
   const [pendingReturnIds, setPendingReturnIds] = useState<Set<string>>(new Set());
   useEffect(() => { setPrintReady(canPrint()); }, []);
+
+  // The admin layout header owns the other online toggle; mirror its changes
+  // so both controls and the layout bell agree on the same setting.
+  useEffect(() => subscribeDeliveryStatus(setOnline), []);
 
   // Active ?q= search, read through a ref so the 15s poll effect below keeps
   // its [] deps (no interval teardown per keystroke) yet always polls with
@@ -458,9 +462,13 @@ export default function OwnerDashboardClient({
   const handleToggleOnline = useCallback(async (newState: boolean) => {
     setToggleLoading(true);
     setOnline(newState); // Optimistic
+    // Same-tab broadcast: the layout bell must silence the moment we go
+    // offline, not on its next poll.
+    emitDeliveryStatus(newState);
     const result = await toggleOnlineStatus(newState);
     if (!result.success) {
       setOnline(!newState); // Rollback
+      emitDeliveryStatus(!newState);
       push('Failed to update status', 'error');
     }
     setToggleLoading(false);
@@ -493,7 +501,7 @@ export default function OwnerDashboardClient({
           <h1 className="font-heading text-3xl font-bold tracking-tight text-slate-900">Owner Dashboard</h1>
           <p className="text-slate-500 font-medium tracking-wide">Manage orders, prep, and dispatch</p>
           <a
-            href="#rider-payouts"
+            href="/admin/settlements"
             className="text-xs font-semibold uppercase tracking-wide text-primary hover:text-primary/80 underline underline-offset-4"
           >
             View Rider Payouts
@@ -633,11 +641,6 @@ export default function OwnerDashboardClient({
           </div>
         </section>
       )}
-
-      {/* Rider Payouts */}
-      <div id="rider-payouts" className="scroll-mt-24">
-        <RiderPayoutsPanel />
-      </div>
     </div>
   );
 }

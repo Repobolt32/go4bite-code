@@ -38,6 +38,7 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { logger } from '@/lib/logger';
 import { recordsEqual, listsEqualById } from '@/lib/listEquality';
 import { resolveReleaseAtMs } from '@/lib/releaseWindow';
+import { emitDeliveryStatus, subscribeDeliveryStatus } from '@/lib/deliveryStatus';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const getIsElectron = () => typeof window !== 'undefined' && !!(window as any).electronAPI;
@@ -180,10 +181,26 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The orders dashboard owns its own online toggle; mirror its optimistic
+  // changes here so the layout bell silences or rings without waiting a poll.
+  useEffect(() => subscribeDeliveryStatus(setDeliveryEnabled), []);
+
   // Polling only (Realtime on views never fires). Keeps confirmed + cancelled in sync.
+  // Offline (delivery_enabled=false) stops the background poll; returning
+  // online refreshes once immediately instead of waiting for the next tick.
+  const wasOnlineRef = useRef(deliveryEnabled);
   useEffect(() => {
+    const wasOnline = wasOnlineRef.current;
+    wasOnlineRef.current = deliveryEnabled;
+    if (!deliveryEnabled) return;
+
     let cancelled = false;
-    const pollInterval = setInterval(async () => {
+    const poll = async () => {
+      // A hidden browser tab must not poll. Electron keeps polling while the
+      // window is minimised: the desktop app's bell is expected to ring with
+      // the dashboard hidden (backgroundThrottling is disabled in main.js).
+      if (document.hidden && !getIsElectron()) return;
+
       const res = await getConfirmedOrders();
       if (!cancelled && res.success && res.data) {
         const windowSeconds = res.freeWindowSeconds ?? freeWindowSecondsRef.current;
@@ -206,13 +223,24 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           }
         } catch {}
       }
-    }, 15000);
+    };
+
+    // Refresh immediately when coming back online; the mount effect above
+    // already performs the initial load while settings are being fetched.
+    if (!wasOnline) void poll();
+
+    const pollInterval = setInterval(poll, 15000);
+    const onVisible = () => {
+      if (!document.hidden) void poll();
+    };
+    document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       cancelled = true;
       clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, []);
+  }, [deliveryEnabled]);
 
   useEffect(() => {
     for (const o of autoCompleted) {
@@ -221,6 +249,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       setBadgeCount((c) => c + 1);
     }
   }, [autoCompleted]);
+
+  // Ring only once the canonical online state is known and enabled — the
+  // initial deliveryEnabled=true is a placeholder until getAppSettings lands.
+  const bellAudioEnabled = deliveryEnabled && !settingsLoading;
 
   // Centralized bell state management — single source of truth for Electron bell
   const hasInitializedRef = useRef(false);
@@ -231,6 +263,14 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     const activePendingOrders = confirmedOrders.filter(
       o => o.order_status === 'confirmed' && !dismissedOrderIds.has(o.id)
     );
+
+    // Offline silences the desktop bell too: hide the ringing popup but keep
+    // the tray badge so pending orders remain visible as a non-audio badge.
+    if (!bellAudioEnabled) {
+      api.hideBellWindow();
+      api.updateTrayBadge(activePendingOrders.length);
+      return;
+    }
 
     // Skip the very first render — bell starts hidden
     if (!hasInitializedRef.current) {
@@ -269,7 +309,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       api.hideBellWindow();
       api.updateTrayBadge(0);
     }
-  }, [confirmedOrders, dismissedOrderIds]);
+  }, [confirmedOrders, dismissedOrderIds, bellAudioEnabled]);
 
   useEffect(() => {
     const activeIds = new Set(confirmedOrders.map((o) => o.id));
@@ -380,9 +420,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       const { updateAppSettings } = await import('@/app/actions/settingsActions');
       const nextState = !deliveryEnabled;
       setDeliveryEnabled(nextState);
+      emitDeliveryStatus(nextState);
       const result = await updateAppSettings({ delivery_enabled: nextState });
       if (!result.success) {
         setDeliveryEnabled(!nextState);
+        emitDeliveryStatus(!nextState);
         push('Failed to update delivery status', 'error');
       }
     } finally {
@@ -670,7 +712,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           </div>
         </section>
       </main>
-      <BellNotification orders={confirmedOrders} onAccept={handleAcceptFromBell} />
+      <BellNotification orders={confirmedOrders} onAccept={handleAcceptFromBell} audioEnabled={bellAudioEnabled} />
     </div>
   );
 }

@@ -66,8 +66,10 @@ const baseData: RiderEarningsSummary = {
     { orderId: 'order-d4', reference: 'D4', at: '2026-11-07T06:30:00.000Z', amount: 25 },
     { orderId: 'order-d5', reference: 'D5', at: '2026-11-06T06:30:00.000Z', amount: 30 },
   ],
+  cancelledOrders: [],
   settlement: null,
   outstandingPenaltyDebt: 0,
+  unappliedPenaltyTotal: 0,
 };
 
 const defaultProps = {
@@ -161,6 +163,80 @@ describe('EarningsView', () => {
     expect(rows[4]).toHaveTextContent('Penalty');
   });
 
+  it('shows cancelled-after-pickup pay as a line item and activity rows per period', async () => {
+    vi.setSystemTime(new Date('2026-11-11T12:00:00+05:30'));
+    mocks.getRiderEarningHistory.mockResolvedValue({
+      success: true,
+      data: {
+        ...baseData,
+        weekDays: [
+          { date: '2026-11-09', deliveredEarnings: 0, cancelledEarnings: 10, otherEarnings: 0, penaltyTotal: 0, netTotal: 10, deliveries: 0 },
+          { date: '2026-11-10', ...zero },
+          { date: '2026-11-11', deliveredEarnings: 60, cancelledEarnings: 30, otherEarnings: 0, penaltyTotal: 25, netTotal: 65, deliveries: 1 },
+          { date: '2026-11-12', ...zero },
+          { date: '2026-11-13', ...zero },
+          { date: '2026-11-14', ...zero },
+          { date: '2026-11-15', ...zero },
+        ],
+        monthWeeks: [
+          { startDate: '2026-11-01', endDate: '2026-11-01', label: 'W1', ...zero },
+          { startDate: '2026-11-02', endDate: '2026-11-08', label: 'W2', deliveredEarnings: 0, cancelledEarnings: 20, otherEarnings: 0, penaltyTotal: 0, netTotal: 20, deliveries: 0 },
+          { startDate: '2026-11-09', endDate: '2026-11-15', label: 'W3', deliveredEarnings: 60, cancelledEarnings: 40, otherEarnings: 0, penaltyTotal: 25, netTotal: 75, deliveries: 1 },
+          { startDate: '2026-11-16', endDate: '2026-11-22', label: 'W4', ...zero },
+          { startDate: '2026-11-23', endDate: '2026-11-29', label: 'W5', ...zero },
+          { startDate: '2026-11-30', endDate: '2026-11-30', label: 'W6', ...zero },
+        ],
+        penalties: [
+          { id: 'p-today', orderId: 'order-p1', reference: 'P1', at: '2026-11-11T06:00:00.000Z', amount: 25, reason: 'Late handback' },
+        ],
+        recentOrders: [
+          { orderId: 'order-d1', reference: 'D1', at: '2026-11-11T05:30:00.000Z', amount: 60 },
+        ],
+        cancelledOrders: [
+          { orderId: 'order-c1', reference: 'C1', at: '2026-11-11T05:00:00.000Z', amount: 30 },
+          { orderId: 'order-c2', reference: 'C2', at: '2026-11-09T03:00:00.000Z', amount: 10 },
+          { orderId: 'order-c3', reference: 'C3', at: '2026-11-02T05:00:00.000Z', amount: 20 },
+        ],
+        settlement: null,
+        outstandingPenaltyDebt: 0,
+        unappliedPenaltyTotal: 0,
+      },
+    });
+    await renderView();
+
+    // Month (default): W2 ₹20 + W3 ₹40.
+    expect(within(screen.getByTestId('cancelled-earnings')).getByText('₹60')).toBeInTheDocument();
+    const monthRows = within(screen.getByTestId('recent-activity')).getAllByTestId(/^activity-/);
+    expect(monthRows).toHaveLength(5);
+    const monthCancelled = monthRows.find((row) => row.textContent?.includes('#C1'));
+    expect(monthCancelled).toHaveTextContent('Cancelled');
+    expect(monthCancelled).toHaveTextContent('+₹30');
+    expect(monthCancelled).not.toHaveTextContent('−₹30');
+    expect(monthRows.some((row) => row.textContent?.includes('#D1') && row.textContent?.includes('Delivered'))).toBe(true);
+    expect(monthRows.some((row) => row.textContent?.includes('#P1') && row.textContent?.includes('Penalty'))).toBe(true);
+
+    // Week: 11-09 ₹10 + 11-11 ₹30; the prior-week cancel drops out.
+    await act(async () => { fireEvent.click(screen.getByTestId('period-week')); });
+    expect(within(screen.getByTestId('cancelled-earnings')).getByText('₹40')).toBeInTheDocument();
+    const weekRows = within(screen.getByTestId('recent-activity')).getAllByTestId(/^activity-/);
+    expect(weekRows).toHaveLength(4);
+    expect(weekRows.some((row) => row.textContent?.includes('#C3'))).toBe(false);
+
+    // Day: only today's ₹30 cancel.
+    await act(async () => { fireEvent.click(screen.getByTestId('period-day')); });
+    expect(within(screen.getByTestId('cancelled-earnings')).getByText('₹30')).toBeInTheDocument();
+    const dayRows = within(screen.getByTestId('recent-activity')).getAllByTestId(/^activity-/);
+    expect(dayRows).toHaveLength(3);
+    expect(dayRows.some((row) => row.textContent?.includes('#C2'))).toBe(false);
+
+    // Payout math still includes cancelled pay: gross ₹100 − penalties ₹25 = ₹75.
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+    const card = screen.getByTestId('payout-card');
+    expect(within(card).getByTestId('final-payable')).toHaveTextContent('₹75');
+    expect(within(card).getByText('₹100')).toBeInTheDocument();
+    expect(within(card).getByText('−₹25')).toBeInTheDocument();
+  });
+
   it('shows the empty activity state and hides a zero penalty strip', async () => {
     mocks.getRiderEarningHistory.mockResolvedValue({
       success: true,
@@ -174,6 +250,7 @@ describe('EarningsView', () => {
         })),
         penalties: [],
         recentOrders: [],
+        cancelledOrders: [],
         settlement: null,
         outstandingPenaltyDebt: 0,
       },
@@ -202,21 +279,149 @@ describe('EarningsView', () => {
     expect(within(card).getByTestId('payout-status')).toHaveTextContent('Unsettled · next payout Thursday, 12 Nov');
   });
 
-  it('keeps the partial state and renders settlement notes', async () => {
+  it('renders settlement notes and reads as settled when the amounts reconcile', async () => {
     mocks.getRiderEarningHistory.mockResolvedValue({
       success: true,
       data: {
         ...baseData,
-        settlement: { settledAmount: 20, settledAt: '2026-11-09T07:30:00.000Z', notes: 'cash' },
+        settlement: {
+          settledAmount: 64,
+          settledAt: '2026-11-09T07:30:00.000Z',
+          notes: 'cash',
+          penaltiesApplied: 150,
+          debtAbsorbed: 0,
+        },
       },
     });
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
+    // Earned ₹214 - penalties applied ₹150 - debt ₹0 - cash ₹64 = ₹0 remaining.
+    expect(screen.getByTestId('final-payable')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
+    expect(screen.queryByTestId('payout-partial')).not.toBeInTheDocument();
+    expect(screen.getByText(/cash/)).toBeInTheDocument();
+  });
+
+  it('shows an older-week penalty applied at settlement instead of a phantom partial balance', async () => {
+    const weekWithoutPenalties = baseData.weekDays.map((day) => ({
+      ...day,
+      penaltyTotal: 0,
+      netTotal: day.deliveredEarnings + day.cancelledEarnings + day.otherEarnings,
+    }));
+    mocks.getRiderEarningHistory.mockResolvedValue({
+      success: true,
+      data: {
+        ...baseData,
+        weekDays: weekWithoutPenalties,
+        settlement: {
+          settledAmount: 164,
+          settledAt: '2026-11-09T07:30:00.000Z',
+          notes: null,
+          // Confirmed in an earlier week, applied by this settlement.
+          penaltiesApplied: 50,
+          debtAbsorbed: 0,
+        },
+      },
+    });
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+
+    // The old card compared net earnings (₹214) with cash (₹164) and showed
+    // "Partial · remaining ₹50" even though the settlement was complete.
+    expect(screen.getByTestId('payout-penalties-applied')).toHaveTextContent('−₹50');
+    expect(screen.getByTestId('final-payable')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
+    expect(screen.queryByTestId('payout-partial')).not.toBeInTheDocument();
+  });
+
+  it('shows carried debt absorbed by the settlement', async () => {
+    mocks.getRiderEarningHistory.mockResolvedValue({
+      success: true,
+      data: {
+        ...baseData,
+        weekDays: baseData.weekDays.map((day) => ({
+          ...day,
+          penaltyTotal: 0,
+          netTotal: day.deliveredEarnings + day.cancelledEarnings + day.otherEarnings,
+        })),
+        settlement: {
+          settledAmount: 170,
+          settledAt: '2026-11-09T07:30:00.000Z',
+          notes: null,
+          penaltiesApplied: 0,
+          debtAbsorbed: 44,
+        },
+      },
+    });
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+
+    expect(screen.getByTestId('payout-debt-absorbed')).toHaveTextContent('−₹44');
+    expect(screen.getByTestId('final-payable')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
+    expect(screen.queryByTestId('payout-partial')).not.toBeInTheDocument();
+  });
+
+  it('displays arithmetic that reconciles earnings, deductions, and cash paid', async () => {
+    mocks.getRiderEarningHistory.mockResolvedValue({
+      success: true,
+      data: {
+        ...baseData,
+        weekDays: baseData.weekDays.map((day) => ({
+          ...day,
+          penaltyTotal: 0,
+          netTotal: day.deliveredEarnings + day.cancelledEarnings + day.otherEarnings,
+        })),
+        settlement: {
+          settledAmount: 120,
+          settledAt: '2026-11-09T07:30:00.000Z',
+          notes: null,
+          penaltiesApplied: 50,
+          debtAbsorbed: 44,
+        },
+      },
+    });
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+
+    const card = screen.getByTestId('payout-card');
+    expect(within(card).getByTestId('payout-earned')).toHaveTextContent('₹214');
+    expect(within(card).getByTestId('payout-penalties-applied')).toHaveTextContent('−₹50');
+    expect(within(card).getByTestId('payout-debt-absorbed')).toHaveTextContent('−₹44');
+    expect(within(card).getByTestId('payout-cash-paid')).toHaveTextContent('₹120');
+    // 214 - 50 - 44 - 120 = 0 remaining.
+    expect(screen.getByTestId('final-payable')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
+  });
+
+  it('shows earnings that arrive after settlement as remaining', async () => {
+    const weekWithLateEarnings = baseData.weekDays.map((day, index) => (
+      index === 2
+        ? { ...day, deliveredEarnings: 44, netTotal: 44 }
+        : day
+    ));
+    mocks.getRiderEarningHistory.mockResolvedValue({
+      success: true,
+      data: {
+        ...baseData,
+        weekDays: weekWithLateEarnings,
+        settlement: {
+          settledAmount: 64,
+          settledAt: '2026-11-09T07:30:00.000Z',
+          notes: null,
+          penaltiesApplied: 150,
+          debtAbsorbed: 0,
+        },
+      },
+    });
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+
+    // ₹44 was delivered after the settlement; it is still owed to the rider.
     expect(screen.getByTestId('final-payable')).toHaveTextContent('₹44');
     expect(screen.getByTestId('payout-partial')).toHaveTextContent('₹44');
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Partial · remaining ₹44');
-    expect(screen.getByText(/cash/)).toBeInTheDocument();
   });
 
   it('keeps the owes state when settled exceeds net', async () => {
@@ -224,7 +429,13 @@ describe('EarningsView', () => {
       success: true,
       data: {
         ...baseData,
-        settlement: { settledAmount: 100, settledAt: '2026-11-09T07:30:00.000Z', notes: null },
+        settlement: {
+          settledAmount: 100,
+          settledAt: '2026-11-09T07:30:00.000Z',
+          notes: null,
+          penaltiesApplied: 150,
+          debtAbsorbed: 0,
+        },
       },
     });
     await renderView();
@@ -261,7 +472,13 @@ describe('EarningsView', () => {
       success: true,
       data: {
         ...baseData,
-        settlement: { settledAmount: 0, settledAt: '2026-11-09T07:30:00.000Z', notes: null },
+        settlement: {
+          settledAmount: 0,
+          settledAt: '2026-11-09T07:30:00.000Z',
+          notes: null,
+          penaltiesApplied: 150,
+          debtAbsorbed: 64,
+        },
         outstandingPenaltyDebt: 250,
       },
     });
@@ -274,12 +491,46 @@ describe('EarningsView', () => {
     expect(screen.queryByTestId('payout-partial')).not.toBeInTheDocument();
   });
 
+  it('deducts unapplied penalties from the final payable in the payout card', async () => {
+    mocks.getRiderEarningHistory.mockResolvedValue({
+      success: true,
+      data: {
+        ...baseData,
+        weekDays: [
+          { date: '2026-11-09', deliveredEarnings: 168, cancelledEarnings: 0, otherEarnings: 0, penaltyTotal: 0, netTotal: 168, deliveries: 3 },
+          { date: '2026-11-10', ...zero },
+          { date: '2026-11-11', ...zero },
+          { date: '2026-11-12', ...zero },
+          { date: '2026-11-13', ...zero },
+          { date: '2026-11-14', ...zero },
+          { date: '2026-11-15', ...zero },
+        ],
+        settlement: null,
+        outstandingPenaltyDebt: 0,
+        unappliedPenaltyTotal: 1223,
+      },
+    });
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+
+    // The engine pays max(0, gross - carried debt - unapplied penalties): ₹0 here.
+    expect(screen.getByTestId('final-payable')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('payout-owes')).toHaveTextContent('₹1,223');
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Rider owes owner ₹1,223');
+  });
+
   it('shows the settled state with the settlement date', async () => {
     mocks.getRiderEarningHistory.mockResolvedValue({
       success: true,
       data: {
         ...baseData,
-        settlement: { settledAmount: 64, settledAt: '2026-11-09T07:30:00.000Z', notes: null },
+        settlement: {
+          settledAmount: 64,
+          settledAt: '2026-11-09T07:30:00.000Z',
+          notes: null,
+          penaltiesApplied: 150,
+          debtAbsorbed: 0,
+        },
       },
     });
     await renderView();
@@ -289,6 +540,63 @@ describe('EarningsView', () => {
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
     expect(screen.queryByTestId('payout-owes')).not.toBeInTheDocument();
     expect(screen.queryByTestId('payout-partial')).not.toBeInTheDocument();
+  });
+
+  it('picks up a new settlement when the app becomes visible again', async () => {
+    mocks.getRiderEarningHistory.mockResolvedValueOnce({ success: true, data: baseData });
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Unsettled');
+
+    mocks.getRiderEarningHistory.mockResolvedValueOnce({
+      success: true,
+      data: {
+        ...baseData,
+        settlement: {
+          settledAmount: 64,
+          settledAt: '2026-11-09T07:30:00.000Z',
+          notes: null,
+          penaltiesApplied: 150,
+          debtAbsorbed: 0,
+        },
+      },
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+
+    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
+  });
+
+  it('polls for a new settlement while the view stays open', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+    mocks.getRiderEarningHistory.mockResolvedValueOnce({ success: true, data: baseData });
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Unsettled');
+
+    mocks.getRiderEarningHistory.mockResolvedValueOnce({
+      success: true,
+      data: {
+        ...baseData,
+        settlement: {
+          settledAmount: 64,
+          settledAt: '2026-11-09T07:30:00.000Z',
+          notes: null,
+          penaltiesApplied: 150,
+          debtAbsorbed: 0,
+        },
+      },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
   });
 
   it('persists the theme locally and only on the Earnings root', async () => {
