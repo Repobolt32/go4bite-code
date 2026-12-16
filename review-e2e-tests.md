@@ -1,46 +1,41 @@
-# Testing Foundation — Final Decisions & Conclusion
+# Testing Foundation — Core Principles & After `/implement` Checklist
 
-Date: 2026-12-15
+Date: 2026-12-16
 Scope: How we decide, write, and run tests for this repo.
 
-Sources checked:
-- Playwright best practices — https://playwright.dev/docs/best-practices
-- Playwright authentication — https://playwright.dev/docs/auth
-- Next.js Vitest guide — https://nextjs.org/docs/app/guides/testing/vitest
-- Supabase testing overview — https://supabase.com/docs/guides/local-development/testing/overview
-- Supabase RLS testing with pgTAP — https://supabase.com/docs/guides/database/postgres/testing-row-level-security
-- Testing Trophy — https://kentcdodds.com/blog/the-testing-trophy-and-testing-classifications
+## Core principles (plain words)
 
-## Decision summary
+1. **Three test layers: unit, integration, E2E.** Put each test at the lowest layer that can prove the behavior.
+2. **Unit** = pure logic. **Integration** = real actions + real test DB (money, order state, auth, RLS, webhooks). **E2E** = only the few critical user journeys. Few E2E tests.
+3. **Never mock our own Server Actions or DB** in integration/E2E. Mock only outside services we don't control (e.g. Razorpay checkout widget, time).
+4. **Every bug fix gets one regression test** that was red before the fix and green after.
+5. Tests are independent: own unique data, cleanup, pass in any order. Tests must be able to fail.
+6. Retries cover infrastructure wobble only. A test that flakes twice gets a ticket/quarantine — never ignored.
+7. **Rules, helpers, and gates are stored once** (this doc, skills, test helpers, CI). Each issue only adds the test(s) for its own behavior.
 
-1. Test at the **lowest layer that can prove the behavior**. Do not push business rules into browser tests.
-2. **Static checks + integration are the core of confidence** for this app (Next.js App Router, Server Actions, Supabase Postgres/RLS, Razorpay). Unit tests cover pure logic; E2E covers only critical user journeys.
-3. **Few E2E tests, strong ones**: wiring, login/session, redirects, permissions, money path. Never mock our own Server Actions or DB in E2E.
-4. **Every bug fix gets one regression test** that was red before the fix and green after, at the lowest layer that reproduces it.
-5. Tests must be isolated, deterministic, readable, and able to fail. A test that cannot fail proves nothing.
-6. Retries cover infrastructure wobble only. Repeated flakes get a ticket/quarantine, never silent normalization.
+## Three layers — what goes where
 
-## Test layers — what goes where
-
-| Layer | Tool | What we test here | Gate |
+| Layer | Tool | What we test | When it runs |
 |---|---|---|---|
-| 0. Static | TypeScript, ESLint, static verification scripts | Types, lint, template/branding/security gates | Every PR |
-| 1. Unit | Vitest (fast, no DB/network) | Pure rules: pricing/fees, cancellation/refund math, settlement/penalty math, order-status transition tables, validation, hooks/components. Fake timers for time windows. Mock only framework boundaries (`next/navigation`, `next/cache`, `next/headers`) and external providers. Do not mock the DB for money/state rules | Every PR |
-| 2. Integration | Vitest against a **dedicated hosted test Supabase project** | Real Server Actions + real DB: create/accept/cancel/refund order, legal/illegal status transitions, idempotency (double tap, duplicate webhook), settlement parity, RLS allow/deny by role/user, migrations and constraints | Nightly + on demand (and targeted runs while developing) |
-| 3. E2E | Playwright | Only critical journeys: customer online order, cancel/refund, owner accept/dispatch, rider deliver/settlement/return | Smoke on every PR; full suite nightly / on demand |
-| Add-on: Accessibility | axe-core via Playwright + manual checklist | Key screens only. Automated scanners catch only part of WCAG; keyboard, labels, heading order, and contrast still need manual checks | When UI changes |
-| Add-on: Security | Integration/webhook tests | Webhook HMAC on raw body, forged payload rejected, replay rejected, tampered client price re-priced, wrong actor cannot cancel/deliver | When touching money/auth/webhooks |
+| **Unit** | Vitest (fast, no DB/network) | Pure rules: pricing/fees, cancellation/refund math, settlement/penalty math, order-status rules, validation, hooks/components. Fake timers for time windows. Mock only framework boundaries (`next/navigation`, `next/cache`, `next/headers`) and external services | Every PR |
+| **Integration** | Vitest against a dedicated hosted test Supabase project | Real Server Actions + real DB: create/accept/cancel/refund order, legal/illegal status transitions, idempotency (double tap, duplicate webhook), settlement parity, RLS allow/deny by role/user, migrations and constraints | Targeted run before merge when DB/order/money/auth changed; full suite nightly + on demand |
+| **E2E** | Playwright | Only critical journeys: customer online order, cancel/refund, owner accept/dispatch, rider deliver/settlement/return | Smoke E2E when the PR touches a critical flow; full suite nightly / on demand |
+
+Static checks (types, lint, static verification scripts) run on every PR before tests.
+
+Security is checked in integration tests when touching money/auth/webhooks: webhook HMAC on raw body, forged payload rejected, replay rejected, tampered client price re-priced, wrong actor cannot cancel/deliver. Use OWASP ASVS/WSTG as the checklist standard.
 
 ## How to write each kind of test
 
 ### Unit (Vitest)
 - One behavior per test; descriptive name ("refund at stage 2 retains delivery fee").
 - Arrange → Act → Assert. No network, no real DB, no arbitrary sleeps.
+- Expected values come from an independent source (known literal, worked example, spec) — not recomputed the way the code computes them.
 - Use fake timers/injected clock for cancel windows, release windows, and expiry rules.
-- Mock external modules only; assert the returned values and any DB payload arguments that matter.
+- Mock external modules only; assert returned values and any DB payload arguments that matter.
 
 ### Integration (Vitest + hosted test DB)
-- Call the real Server Action or route handler; assert the **persisted DB state**, not just `{ success: true }`.
+- Call the real Server Action or route handler; verify behavior through the public read path first, and assert the **persisted DB state** for money/state/constraints (not just `{ success: true }`).
 - RLS: exercise the same read/write as `anon`, user A, user B; assert both allowed and denied operations (denied read → 0 rows; denied write → error per policy).
 - Webhooks: store a real-shaped signed fixture (raw body + headers). Test:
   - valid signature → state changes;
@@ -58,7 +53,7 @@ Sources checked:
 - Verify the pattern: **action → immediate user feedback → resulting state change**.
 - Keep specs independent; each test creates its own uniquely prefixed data and cleans up in `finally` (or uses a disposable fixture).
 
-### Regression
+### Bug fix / regression
 - Reproduce the bug in a failing test first (red), at the lowest viable layer.
 - Fix the code; the same test goes green and stays in the suite.
 - One bug = one focused regression test. No per-combination explosions.
@@ -82,15 +77,14 @@ Sources checked:
 
 ## Running tests — gates
 
-- **Per PR / pre-merge:** lint, typecheck, static gates, unit, smoke E2E.
-- **Nightly / pre-deploy:** integration suite against hosted test DB, full E2E, real Razorpay test-mode capture path (where configured).
+- **Per PR / pre-merge:** lint, typecheck, static gates, unit, build; targeted integration if DB/order/money/auth changed; smoke E2E if a critical flow changed.
+- **Nightly / pre-deploy:** full integration suite against hosted test DB, full E2E, real Razorpay test-mode capture path.
 - **Local development:** targeted unit/integration tests while coding; single E2E spec with `--workers=1` when debugging.
 
 ## Diagnostics and flake policy
 
 - On failure: trace, screenshot, and error context; read the trace/diff before guessing.
 - Retries only for infrastructure/network variance. A test that flakes twice becomes a ticket with an owner and is fixed or quarantined — never ignored.
-- Periodically verify critical tests can fail (sabotage/mutation check on money/auth/state rules).
 
 ## Project-specific decisions and trade-offs
 
@@ -98,14 +92,34 @@ Sources checked:
 - **Razorpay:** PR gate never drives the live provider UI. Webhooks are tested with signed raw-body fixtures and replay cases; provider-confirmed refunds assert the `processed`-only rule.
 - **Capacitor rider app:** Playwright covers the web rider surface. Native shell behavior (GPS/background/permissions) stays on a short manual/device checklist; browser tests do not prove native behavior.
 - **Next.js async Server Components:** Vitest does not support async Server Components directly; test their data functions at unit/integration level and their rendered behavior via E2E.
-- **E2E environment:** CI smoke/full should run against a production build (`next build && next start`), keeping `next dev` for local only, so dev overlays do not create false failures.
 
-## Workflow per change
+## After `/implement` finishes
 
-1. Write down the risk: what breaks if this is wrong? (money, auth, order state, data loss, display)
-2. Pick the lowest layer that proves it.
-3. Write the test first when practical (fail → implement → pass → refactor).
-4. For new features cover: happy path, main failure path, relevant edge cases, permissions, and money/state persisted correctly.
-5. For bug fixes: add the regression test at the lowest layer.
-6. Add an E2E test only if the change affects a critical actor journey; otherwise rely on lower layers + existing smoke.
-7. Update the smoke list only when the critical money path changes.
+`/implement` writes the tests through its `tdd` step, runs typecheck and touched tests often, runs the full test suite once at the end, runs `/code-review`, and commits. There is no separate test-writing phase after it — verify that those steps happened and the gates are green:
+
+1. Read the code-review result and check the diff — did every feature/bug issue actually get a test? A bug fix with no regression test = not done.
+2. Confirm CI on the PR is green: lint + typecheck + unit + build (+ smoke E2E if it touches a critical flow). If CI isn't wired for this branch, run the local gate:
+   `npm run lint && npm run typecheck && npm run verify:static && npm run test && npm run build`
+3. If the issue touched DB/order state/money/auth: make sure the integration test exists and passed (run it before merge; nightly runs the full suite).
+4. If it touched a critical user journey (checkout, cancel/refund, owner accept, rider deliver): smoke E2E must pass.
+5. Merge only when required checks are green. Red = fix, don't merge.
+
+## Rebuild status
+
+- **E2E — DONE (2026-12-16):** `playwright.config.ts` + 8 specs / 16 `@smoke` tests under `src/tests/e2e/` cover the critical journeys: owner/rider real login (`owner-rider-smoke.spec.ts`), cancellation/refund stages 0, 2 and late COD stage 1 through the tracker (`cancel-refund.spec.ts`), full COD checkout → owner accept/food ready → pickup code → rider delivery code → earnings (`cod-delivery-journey.spec.ts`), owner release window, unassigned manual dispatch closure and rider-held delivery override (`owner-release-dispatch.spec.ts`), online Razorpay checkout creation + forged-callback rejection + captured online owner→rider delivery (`online-payment.spec.ts`; only the provider widget is stubbed), stage-3 cancel → owner return code → rider handback OTP + weekly settlement (`rider-return-settlement.spec.ts`), batch combine → two-stop dispatch → grouped rider delivery + cancel-stop dissolution (`batch-dispatch.spec.ts`), and lost-response checkout retry with rapid double-click idempotency (`checkout-idempotency.spec.ts`). Integration-only depth (webhook HMAC/replay, RLS, concurrency, provider capture/refunds) is intentionally not duplicated in E2E. One config: CI (and local `E2E_WEB_SERVER=prod`) runs a production build (`npm run build && npm run start`); local defaults to `next dev`. Tests use real logins or role-scoped tokens minted with the `src/lib/auth.ts` contract, create unique rows, and tear them down in fixture teardown (orders, batches, settlements, riders). `E2E_MODE`/`E2E_ALLOWED` stay off, so no admin auth bypass is used. Verified on dev (16/16) and prod build (16/16); lint/typecheck/verify:static clean.
+- Rebuild the **integration** suite against the dedicated hosted test Supabase project: DB/order/money/auth/RLS/webhook fixtures; targeted runs before merge, full suite nightly.
+- Revisit **unit** tests: keep pure logic; fix/remove tests that mock DB/money truth or restate the implementation.
+- Add the remaining **shared test helpers** once: webhook signer fixture, fake clock (E2E helpers exist in `src/tests/e2e/support/`).
+- Remove or rewrite tests that conflict with this doc (business logic tested only via browser, per-combination explosions, source-text tests).
+
+## Sources checked
+
+- Playwright best practices — https://playwright.dev/docs/best-practices
+- Playwright authentication — https://playwright.dev/docs/auth
+- Next.js Vitest guide — https://nextjs.org/docs/app/guides/testing/vitest
+- Supabase testing overview — https://supabase.com/docs/guides/local-development/testing/overview
+- Supabase RLS testing with pgTAP — https://supabase.com/docs/guides/database/postgres/testing-row-level-security
+- Testing Trophy — https://kentcdodds.com/blog/the-testing-trophy-and-testing-classifications
+- Matt Pocock TDD skill — https://www.aihero.dev/skills-tdd and https://www.aihero.dev/skill-test-driven-development-claude-code
+- Google Testing Blog (test pyramid / E2E) — https://testing.googleblog.com/2015/04/just-say-no-to-more-end-to-end-tests.html
+- OWASP ASVS — https://owasp.org/www-project-application-security-verification-standard/

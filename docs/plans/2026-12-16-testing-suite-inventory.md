@@ -103,6 +103,22 @@ documented 6-spec/15-test gate.
   secret/service-role key, and `SUPABASE_DB_URL`, and rejects placeholder
   values instead of letting suites silently skip.
 - **Unit audit — TICKET:** #131 (open, `ready-for-human`).
-- **CI cutover — SKIPPED per owner:** `.github/workflows/ci.yml` still points
-  `smoke`, `full-e2e`, and `integration` at the removed suites; do not push/PR
-  until step 5–6 are done or those jobs are disabled.
+- **E2E rebuild — DONE (2026-12-16):** new `playwright.config.ts` and 8 specs /
+  16 `@smoke` tests under `src/tests/e2e/` (`owner-rider-smoke.spec.ts`,
+  `cancel-refund.spec.ts`, `cod-delivery-journey.spec.ts`,
+  `owner-release-dispatch.spec.ts`, `online-payment.spec.ts`,
+  `rider-return-settlement.spec.ts`, `batch-dispatch.spec.ts`,
+  `checkout-idempotency.spec.ts`) plus helpers in `src/tests/e2e/support/`.
+  The 5 added tests import only the missing critical journeys from the old
+  suite (batch combine/delivery + cancel dissolution, owner override, late COD
+  cancellation, checkout retry/idempotency); webhook/RLS/refund/concurrency
+  depth stays in integration. Local runs use `next dev`; CI (and
+  `E2E_WEB_SERVER=prod`) runs `npm run build && npm run start` with
+  `E2E_MODE=false`, `E2E_ALLOWED=false`, `NEXT_PUBLIC_ENABLE_COD=true`, and
+  `LICENSE_ALLOW_UNCONFIGURED=true` for the license-less CI env. Verified
+  locally against both dev and prod builds (16/16 pass each); GitHub Actions
+  not yet re-run.
+- **CI cutover — PARTIAL:** `smoke` and `full-e2e` now resolve through
+  `npm run test:e2e:smoke` / `test:e2e:full` to the new E2E suite.
+  `integration` still points at the removed `src/tests/integration` suite —
+  disable that job or rebuild integration before relying on it.
