@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "skillOverrides": {
+    "agent-reach": "off",
+    "brandkit": "off",
+    "btw": "off",
+    "find-skills": "off",
+    "openmotion": "off",
+    "openmotion-design": "off",
+    "openmotion-director": "off",
+    "openmotion-game": "off",
+    "openmotion-media": "off",
+    "openmotion-production": "off",
+    "openmotion-recreate": "off",
+    "openmotion-template-to-video": "off",
+    "openmotion-video-to-template": "off",
+    "video-edit": "off",
+    "video-shotcraft": "off",
+    "video-talkcraft": "off",
+    "video-understand": "off"
+  },
+  "enabledPlugins": {
+    "lemo-opuscar@lemolab": false,
+    "claude-security@claude-plugins-official": false,
+    "mattpocock-skills@claude-plugins-official": false
+  }
+}

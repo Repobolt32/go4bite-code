@@ -39,6 +39,7 @@ const eslintConfig = defineConfig([
     ".gemini/**",
     ".agent/**",
     ".agents/**",
+    ".claude/**",
     ".agent_backup/**",
     "claude-kit/**",
     ".opencode/**",

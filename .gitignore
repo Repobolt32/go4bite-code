@@ -146,8 +146,15 @@ scripts/bin/
 
 .worktrees/
 
-# generated skill links (recreate with `npm run skills:link`)
-.claude/skills/
+# agent config: commit shared project settings, agents, rules, and skills; never personal state
+.claude/*
+!.claude/settings.json
+!.claude/agents/
+!.claude/agents/**
+!.claude/rules/
+!.claude/rules/**
+!.claude/skills/
+!.claude/skills/**
 # machine-local Claude settings (never commit)
 .claude/settings.local.json
 

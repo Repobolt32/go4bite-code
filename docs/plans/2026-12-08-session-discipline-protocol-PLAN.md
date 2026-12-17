@@ -1,7 +1,7 @@
 # Session-Discipline Protocol — PLAN
 
 **Date:** 2026-12-08
-**Status:** Adopted 2026-12-09. CLAUDE.md, AGENTS.md, package.json, and `.agents/memory/` updated; Stop-hook files still need one commit together.
+**Status:** Superseded 2026-12-17. Session state lives in `docs/agents/current-work.md`; the stop-hook/`stop-gate` script was never committed, and its dead `package.json` entry was removed. See `docs/plans/2026-12-17-agent-config-discipline-PLAN.md`.
 **Supplements:** `docs/plans/2026-12-08-e2e-suite-migration-reconcile-PLAN.md` — that plan is *what* ships; this plan is *how* the work runs so the agent never degrades mid-task again.
 
 ---
