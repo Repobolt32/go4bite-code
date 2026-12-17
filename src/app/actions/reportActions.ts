@@ -38,26 +38,35 @@ export async function getDailyReport(): Promise<{ success: boolean; data?: Daily
     const startOfToday = new Date(`${yyyy}-${mm}-${dd}T00:00:00+05:30`).toISOString();
     const sevenDaysAgo = new Date(new Date(startOfToday).getTime() - 6 * 24 * 60 * 60 * 1000).toISOString();
 
-    // Fetch today's orders
-    const { data: todayOrders, error: todayError } = await supabaseAdmin
+    // Fetch today's orders and last 7 days orders concurrently after auth.
+    const todayQuery = supabaseAdmin
       .from('orders')
       .select('id, order_status, payment_status, total_amount, delivery_fee, created_at')
       .gte('created_at', startOfToday)
       .is('deleted_at', null)
       .order('created_at', { ascending: false });
 
-    if (todayError) {
-      return { success: false, error: todayError.message };
-    }
-
-    // Fetch last 7 days orders
-    const { data: weekOrders, error: weekError } = await supabaseAdmin
+    const weekQuery = supabaseAdmin
       .from('orders')
       .select('id, order_status, payment_status, total_amount, delivery_fee, created_at, rider_id, rider_earning, batch_id, distance_km')
       .gte('created_at', sevenDaysAgo)
       .is('deleted_at', null)
       .order('created_at', { ascending: false });
 
+    const todayPromise = Promise.resolve(todayQuery);
+    const weekPromise = Promise.resolve(weekQuery);
+    // The week query is already in flight; swallow its rejection only if we
+    // return early on a today-query error so it never becomes unhandled.
+    weekPromise.catch(() => undefined);
+
+    const todayResult = await todayPromise;
+    const { data: todayOrders, error: todayError } = todayResult;
+    if (todayError) {
+      return { success: false, error: todayError.message };
+    }
+
+    const weekResult = await weekPromise;
+    const { data: weekOrders, error: weekError } = weekResult;
     if (weekError) {
       return { success: false, error: weekError.message };
     }

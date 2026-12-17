@@ -21,29 +21,38 @@ export default async function AdminOrdersPage({
   // the unfiltered list instead of a match-all ilike.%% clause.
   const cleanQuery = sanitizeOrderSearchQuery(params.q);
 
-  let initialOrders: OwnerOrderRow[] = [];
+  // Same clause the poll applies via getOrdersForOwner(): sanitized so
+  // commas/parens in the input can't corrupt the PostgREST .or() filter.
+  const ordersQuery = cleanQuery
+    ? supabaseAdmin
+        .from('orders')
+        .select(OWNER_ORDER_COLUMNS)
+        .or(buildOrderSearchOrClause(cleanQuery))
+        .order('created_at', { ascending: false })
+        .limit(50)
+    : supabaseAdmin
+        .from('orders')
+        .select(OWNER_ORDER_COLUMNS)
+        .order('created_at', { ascending: false })
+        .limit(50);
 
-  if (cleanQuery) {
-    // Same clause the poll applies via getOrdersForOwner(): sanitized so
-    // commas/parens in the input can't corrupt the PostgREST .or() filter.
-    const { data: searchResults, error } = await supabaseAdmin
-      .from('orders')
-      .select(OWNER_ORDER_COLUMNS)
-      .or(buildOrderSearchOrClause(cleanQuery))
-      .order('created_at', { ascending: false })
-      .limit(50);
+  // Spec D1: canonical delivery toggle lives in app_settings.
+  const appSettingsQuery = supabaseAdmin
+    .from('app_settings')
+    .select('delivery_enabled')
+    .eq('id', 'global')
+    .single();
 
-    initialOrders = (searchResults ?? []) as unknown as OwnerOrderRow[];
-    if (error) console.error('Search error:', error);
-  } else {
-    const { data: recentOrders } = await supabaseAdmin
-      .from('orders')
-      .select(OWNER_ORDER_COLUMNS)
-      .order('created_at', { ascending: false })
-      .limit(50);
+  const ordersPromise = Promise.resolve(ordersQuery);
+  const appSettingsPromise = Promise.resolve(appSettingsQuery);
+  // The settings query is already in flight; swallow its rejection only if the
+  // orders query fails first so it never becomes unhandled.
+  appSettingsPromise.catch(() => undefined);
 
-    initialOrders = (recentOrders ?? []) as unknown as OwnerOrderRow[];
-  }
+  const { data: ordersData, error: ordersError } = await ordersPromise;
+  if (cleanQuery && ordersError) console.error('Search error:', ordersError);
+
+  let initialOrders = (ordersData ?? []) as unknown as OwnerOrderRow[];
 
   // Same release rule as the poll (getOrdersForOwner): a confirmed order stays
   // hidden until the customer's free-cancel window ends (issue #40).
@@ -56,13 +65,7 @@ export default async function AdminOrdersPage({
     (order) => order.order_status !== 'confirmed' || releasedConfirmedIds.has(order.id),
   );
 
-  // Spec D1: canonical delivery toggle lives in app_settings.
-  const { data: appSettings } = await supabaseAdmin
-    .from('app_settings')
-    .select('delivery_enabled')
-    .eq('id', 'global')
-    .single();
-
+  const { data: appSettings } = await appSettingsPromise;
   const onlineStatus = appSettings?.delivery_enabled ?? true;
 
   return (
