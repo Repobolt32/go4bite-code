@@ -33,7 +33,7 @@ npx vitest run src/tests/unit/actions/riderActions.test.ts src/tests/unit/securi
 
 Result: 3 files / 188 tests passed.
 
-The E2E expectation in `src/tests/e2e/rider-gps-refresh.spec.ts` was updated to expect only `/rider location unavailable/i`, but the E2E suite was not executed (needs the dedicated test Supabase).
+The E2E expectation in `src/tests/e2e/rider-gps-refresh.spec.ts` was updated to expect only `/rider location unavailable/i`, but the E2E suite was not executed (needs the hosted Supabase configured in `.env`).
 
 **Rulings made:**
 

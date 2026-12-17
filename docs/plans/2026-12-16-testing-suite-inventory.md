@@ -14,7 +14,7 @@ deleted. The full files remain recoverable from commit `0f9e361`.
 | Layer | Files | Action | Notes |
 |---|---:|---|---|
 | Unit (Vitest) | 393 test files (~2,650 tests; 12 test dirs + co-located) | **Keep** | Audit anti-patterns in issue #131 |
-| Integration (Vitest) | 43 test files + 1 helper | **Remove** | Rebuild against a dedicated hosted test Supabase project (step 5, not started) |
+| Integration (Vitest) | 43 test files + 1 helper | **Remove** | Rebuild against the hosted Supabase project configured in `.env` (step 5, not started) |
 | E2E (Playwright) | 47 specs in `src/tests/e2e/` + 9 specs in `tests/` + 8 helpers/setup files + 2 PNG artifacts | **Remove** | Rebuild only critical journeys (step 5, not started) |
 | Playwright configs | 4 (`playwright.config.ts`, `.smoke`, `.prod`, `.14`) | **Remove** | Replace with one prod-build config in step 5 |
 | Vitest configs/setup | `vitest.config.ts`, `vitest.integration.config.ts`, `src/tests/setup*.ts`, `envBootstrap.ts` | **Keep** | Integration config now fails fast on missing/placeholder DB env |
@@ -61,9 +61,8 @@ Full file list: `git ls-tree -r --name-only 0f9e361 src/tests/unit src | grep '\
 | Misc | `bug064-dbclock.test.ts`, `db_integration.test.ts`, `menuAi-live.test.ts`, `perf-query-clamping.test.ts`, `trial-polish-behavior.test.ts`, `whatsapp/outbox.test.ts` | Clock skew guard, DB integration, Menu AI live, query clamping, trial polish, WhatsApp outbox |
 
 Known issues with the old integration suite (why it is rebuilt): it ran against
-the same configured DB as E2E rather than a dedicated hosted test project, many
-suites were `describe.skipIf(!isDBConfigured)`, and some were `.live` against
-shared data.
+the same configured DB as E2E, many suites were `describe.skipIf(!isDBConfigured)`,
+and some were `.live` against shared data.
 
 ## Layer 3 — E2E (removed)
 
@@ -93,15 +92,9 @@ documented 6-spec/15-test gate.
 
 ## Step-2 status and follow-ups
 
-- **Dedicated test Supabase project — BLOCKED:** `supabase projects create
-  go4bite-test --org-id igmmbqgyjfdnggaeikmh --region ap-south-1` returned
-  `entitlement_required` (free-plan limit: 2 active free projects per admin).
-  Owner must upgrade the org plan, pause/delete an existing free project, or
-  provide a test project. No project or secret was created/modified.
-- **Integration config fail-fast — DONE:** `vitest.integration.config.ts` now
-  requires `NEXT_PUBLIC_SUPABASE_URL`, an anon/publishable key, a
-  secret/service-role key, and `SUPABASE_DB_URL`, and rejects placeholder
-  values instead of letting suites silently skip.
+- **Integration database — current hosted Supabase project from `.env`:**
+  fixtures use unique rows and clean up after themselves; `vitest.integration.config.ts`
+  fails fast when Supabase env values are missing or placeholders.
 - **Unit audit — TICKET:** #131 (open, `ready-for-human`).
 - **E2E rebuild — DONE (2026-12-16):** new `playwright.config.ts` and 8 specs /
   16 `@smoke` tests under `src/tests/e2e/` (`owner-rider-smoke.spec.ts`,

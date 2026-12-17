@@ -123,8 +123,8 @@ real source warnings fixed. Target 0/0.
   preflight, never build a ghost tenant.
 - Required repo variables (all set): `NEXT_PUBLIC_RESTO_ID` (= `go4bite`, → `restaurants` row
   `03726470-8ba5-452a-9857-736466f77c99`), `_NAME`, `_TAGLINE`, `_PHONE`, `_CITY`, `_LAT`, `_LNG`.
-- `CLAUDE.md` and the test-plan docs no longer reference a dedicated test Supabase project: E2E runs
-  against the project the repo secrets point at, so every spec must create and clean up only its own
+- `CLAUDE.md` and the test-plan docs no longer reference a separate test Supabase project: E2E and
+  integration runs use the hosted Supabase project configured in `.env`, so every spec must create and clean up only its own
   rows.
 
 ## 8. Payment / refund spec corrections

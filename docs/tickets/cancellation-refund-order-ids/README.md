@@ -94,7 +94,7 @@ two tickets.
 - One ticket per fresh context. Build it, run the tiered verification in the
   project rules, then start the next in a clean context.
 - Database-touching tickets (05, 07, 09) run integration tests against the
-  hosted test Supabase, not a local container.
+  hosted Supabase project configured in `.env`, not a local container.
 - UI tickets (10, and the preview parts of 07) load the frontend design skills
   before editing.
 - Each ticket owns its own additive migration. Do not bake restaurant-specific

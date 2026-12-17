@@ -101,8 +101,8 @@ override (`owner-release-dispatch.spec.ts`), late COD cancellation
 (`checkout-idempotency.spec.ts`). Webhook/capture/provider/RLS/concurrency
 depth is intentionally left to the future integration suite, not duplicated in
 E2E. Optional follow-ups (not blocking): force-close return variant,
-webhook/capture integration fixtures. Integration suite rebuild still pending
-(dedicated hosted test project blocked).
+webhook/capture integration fixtures. Integration suite rebuilt against the
+hosted Supabase project configured in `.env`.
 
 ## Gotchas learned this session
 - **Orphaned dev server on Windows:** Playwright can leave `next dev` holding

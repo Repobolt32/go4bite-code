@@ -23,8 +23,8 @@ listed three critical journeys without browser coverage:
 This plan adds those specs using the existing helpers (`support/db.ts`,
 `support/auth.ts`, `support/env.ts`, `support/fixtures.ts`) and one tiny
 testability-only change in `ReturnOtpPanel`. No business logic changes. The
-separate integration-suite rebuild stays out of scope (dedicated test project is
-blocked).
+separate integration-suite rebuild runs against the hosted Supabase project
+configured in `.env`.
 
 ## Decisions
 
