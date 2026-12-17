@@ -40,6 +40,7 @@ import { decryptPickupOtp } from '@/lib/pickupOtp';
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { computeSettlementBreakdown, hasSettlementActivity } from '@/lib/riderPayout';
+import { computeMonthlyUsage, type MonthlyUsageData } from '@/lib/monthlyUsage';
 
 
 
@@ -622,7 +623,19 @@ export async function getBatchRecommendations(): Promise<{
   try {
     const auth = await verifyAdminSession();
     if (!auth.success) return { success: false, error: auth.error };
+    return await loadBatchRecommendations();
+  } catch (err) {
+    logger.error('[getBatchRecommendations] failed:', err);
+    return { success: false, error: 'Failed to load batch recommendations' };
+  }
+}
 
+async function loadBatchRecommendations(): Promise<{
+  success: boolean;
+  data?: BatchRecommendationResult[];
+  error?: string;
+}> {
+  try {
     let resto: LatLng;
     try {
       resto = getRestoCoordinates();
@@ -1011,7 +1024,19 @@ export async function getLostBatchAlerts(): Promise<{
   try {
     const auth = await verifyAdminSession();
     if (!auth.success) return { success: false, error: auth.error };
+    return await loadLostBatchAlerts();
+  } catch (err) {
+    logger.error('[getLostBatchAlerts] failed:', err);
+    return { success: false, error: 'Failed to load lost-batch alerts' };
+  }
+}
 
+async function loadLostBatchAlerts(): Promise<{
+  success: boolean;
+  data?: LostBatchAlert[];
+  error?: string;
+}> {
+  try {
     let resto: LatLng;
     try {
       resto = getRestoCoordinates();
@@ -1513,7 +1538,14 @@ export async function getOrdersForOwner(
 ): Promise<{ success: boolean; data?: OwnerOrderRow[]; error?: string }> {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
+  return loadOrdersForOwner(statusFilter, query, updatedSince);
+}
 
+async function loadOrdersForOwner(
+  statusFilter?: string,
+  query?: string,
+  updatedSince?: string,
+): Promise<{ success: boolean; data?: OwnerOrderRow[]; error?: string }> {
   let queryBuilder = supabaseAdmin
     .from('orders')
     .select(OWNER_ORDER_COLUMNS)
@@ -1546,6 +1578,128 @@ export async function getOrdersForOwner(
     (order) => order.order_status !== 'confirmed' || isReleasedForOwner(order),
   );
   return { success: true, data: rows };
+}
+
+export interface OwnerDashboardSnapshotOptions {
+  query?: string;
+  updatedSince?: string;
+  includeOrders?: boolean;
+  includeRecommendations?: boolean;
+  includeLostBatchAlerts?: boolean;
+  includePendingReturns?: boolean;
+  includeUsage?: boolean;
+}
+
+export type OwnerDashboardSnapshotSection =
+  | 'orders'
+  | 'recommendations'
+  | 'lostBatchAlerts'
+  | 'pendingReturnIds'
+  | 'usage';
+
+export interface OwnerDashboardSnapshotData {
+  orders: OwnerOrderRow[];
+  recommendations: BatchRecommendationResult[];
+  lostBatchAlerts: LostBatchAlert[];
+  pendingReturnIds: string[];
+  usage: MonthlyUsageData | null;
+  failed?: Partial<Record<OwnerDashboardSnapshotSection, string>>;
+}
+
+export interface OwnerDashboardSnapshotResult {
+  success: boolean;
+  data?: OwnerDashboardSnapshotData;
+  error?: string;
+}
+
+/**
+ * Consolidated orders-dashboard read: one admin session check, then all
+ * independent reads (orders, recommendations, lost-batch alerts, pending
+ * returns, plan usage) run in parallel. Sections fail independently so a
+ * transient advisory failure never blocks order updates.
+ */
+export async function getOwnerDashboardSnapshot(
+  options: OwnerDashboardSnapshotOptions = {},
+): Promise<OwnerDashboardSnapshotResult> {
+  try {
+    const auth = await verifyAdminSession();
+    if (!auth.success) return { success: false, error: auth.error ?? 'Unauthorized' };
+
+    const query = typeof options?.query === 'string' ? options.query : undefined;
+    const updatedSince = typeof options?.updatedSince === 'string' ? options.updatedSince : undefined;
+    const includeOrders = options?.includeOrders !== false;
+    const includeRecommendations = options?.includeRecommendations !== false;
+    const includeLostBatchAlerts = options?.includeLostBatchAlerts !== false;
+    const includePendingReturns = options?.includePendingReturns !== false;
+    const includeUsage = options?.includeUsage !== false;
+
+    const ordersRead: Promise<{ success: boolean; data?: OwnerOrderRow[]; error?: string }> =
+      (includeOrders
+        ? loadOrdersForOwner(undefined, query, updatedSince)
+        : Promise.resolve({ success: true, data: [] as OwnerOrderRow[] })
+      ).catch((err) => {
+        logger.error('[getOwnerDashboardSnapshot] orders read failed:', err);
+        return { success: false, error: 'Orders unavailable' };
+      });
+    const recommendationsRead: Promise<{
+      success: boolean;
+      data?: BatchRecommendationResult[];
+      error?: string;
+    }> = includeRecommendations
+      ? loadBatchRecommendations()
+      : Promise.resolve({ success: true, data: [] as BatchRecommendationResult[] });
+    const alertsRead: Promise<{ success: boolean; data?: LostBatchAlert[]; error?: string }> =
+      includeLostBatchAlerts
+        ? loadLostBatchAlerts()
+        : Promise.resolve({ success: true, data: [] as LostBatchAlert[] });
+    const pendingRead: Promise<{ success: boolean; data?: string[]; error?: string }> =
+      includePendingReturns
+        ? loadPendingReturnOrderIds()
+        : Promise.resolve({ success: true, data: [] as string[] });
+
+    const [
+      ordersResult,
+      recommendationsResult,
+      alertsResult,
+      pendingResult,
+      usageResult,
+    ] = await Promise.all([
+      ordersRead,
+      recommendationsRead,
+      alertsRead,
+      pendingRead,
+      includeUsage ? computeMonthlyUsage() : Promise.resolve(null),
+    ]);
+
+    const failed: Partial<Record<OwnerDashboardSnapshotSection, string>> = {};
+    if (!ordersResult.success) failed.orders = ordersResult.error ?? 'Orders unavailable';
+    if (!recommendationsResult.success) {
+      failed.recommendations = recommendationsResult.error ?? 'Recommendations unavailable';
+    }
+    if (!alertsResult.success) {
+      failed.lostBatchAlerts = alertsResult.error ?? 'Alerts unavailable';
+    }
+    if (!pendingResult.success) {
+      failed.pendingReturnIds = pendingResult.error ?? 'Returns unavailable';
+    }
+    if (includeUsage && (!usageResult || !usageResult.success)) {
+      failed.usage = usageResult?.error ?? 'Usage unavailable';
+    }
+
+    const data: OwnerDashboardSnapshotData = {
+      orders: ordersResult.success ? ordersResult.data ?? [] : [],
+      recommendations: recommendationsResult.success ? recommendationsResult.data ?? [] : [],
+      lostBatchAlerts: alertsResult.success ? alertsResult.data ?? [] : [],
+      pendingReturnIds: pendingResult.success ? pendingResult.data ?? [] : [],
+      usage: includeUsage && usageResult?.success ? usageResult.data ?? null : null,
+    };
+    if (Object.keys(failed).length > 0) data.failed = failed;
+
+    return { success: true, data };
+  } catch (err) {
+    logger.error('[getOwnerDashboardSnapshot] failed:', err);
+    return { success: false, error: 'Failed to load dashboard snapshot' };
+  }
 }
 
 export async function getConfirmedOrders(): Promise<{
@@ -1928,6 +2082,10 @@ export async function getOrderPickupCode(orderId: string) {
 export async function getPendingReturnOrderIds(): Promise<{ success: boolean; data?: string[]; error?: string }> {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
+  return loadPendingReturnOrderIds();
+}
+
+async function loadPendingReturnOrderIds(): Promise<{ success: boolean; data?: string[]; error?: string }> {
   try {
     const { data, error } = await supabaseAdmin
       .from('order_returns')

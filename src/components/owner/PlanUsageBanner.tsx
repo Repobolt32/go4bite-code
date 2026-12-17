@@ -5,14 +5,22 @@ import Link from 'next/link';
 import { getMonthlyUsage, type MonthlyUsageData } from '@/app/actions/usageActions';
 import { trialDaysLabel } from '@/lib/plans';
 
-export default function PlanUsageBanner() {
-  const [usage, setUsage] = useState<MonthlyUsageData | null>(null);
+export default function PlanUsageBanner(props: {
+  usage?: MonthlyUsageData | null;
+  loading?: boolean;
+}) {
+  // The dashboard snapshot supplies `usage`; the prop's presence (including an
+  // explicit null for an unavailable meter) suppresses the standalone read.
+  const hasProvidedUsage = 'usage' in props;
+  const loading = props.loading === true;
+  const [fetchedUsage, setFetchedUsage] = useState<MonthlyUsageData | null>(null);
 
   useEffect(() => {
+    if (loading || hasProvidedUsage) return;
     let live = true;
     getMonthlyUsage()
       .then((res) => {
-        if (live && res.success && res.data) setUsage(res.data);
+        if (live && res.success && res.data) setFetchedUsage(res.data);
       })
       .catch(() => {
         // Advisory meter — failure means render nothing, never disrupt the dashboard.
@@ -20,8 +28,9 @@ export default function PlanUsageBanner() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [loading, hasProvidedUsage]);
 
+  const usage = loading ? null : hasProvidedUsage ? props.usage ?? null : fetchedUsage;
   if (!usage || usage.daysUntilExpiry === null) return null;
 
   const daysLeft = usage.daysUntilExpiry;

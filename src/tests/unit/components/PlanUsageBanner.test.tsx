@@ -104,6 +104,27 @@ describe('PlanUsageBanner', () => {
     expect(screen.getByTestId('banner-renewal-wa').getAttribute('href')).toContain('919999999999');
   });
 
+  it('renders snapshot-provided usage without fetching its own read', async () => {
+    render(<PlanUsageBanner usage={{ ...baseData, daysUntilExpiry: 24 }} />);
+
+    expect(await screen.findByText('24 days left in your trial')).toBeInTheDocument();
+    expect(mocks.getMonthlyUsage).not.toHaveBeenCalled();
+  });
+
+  it('renders nothing when snapshot-provided usage is null', () => {
+    const { container } = render(<PlanUsageBanner usage={null} />);
+
+    expect(container.innerHTML).toBe('');
+    expect(mocks.getMonthlyUsage).not.toHaveBeenCalled();
+  });
+
+  it('waits for the snapshot instead of fetching while loading', () => {
+    const { container } = render(<PlanUsageBanner loading />);
+
+    expect(container.innerHTML).toBe('');
+    expect(mocks.getMonthlyUsage).not.toHaveBeenCalled();
+  });
+
   it('omits renewal links when env destinations are unset', async () => {
     vi.stubEnv('NEXT_PUBLIC_RENEWAL_UPI', '');
     vi.stubEnv('NEXT_PUBLIC_PLATFORM_WHATSAPP', '');
