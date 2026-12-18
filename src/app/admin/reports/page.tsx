@@ -3,8 +3,16 @@ import ReportsClient from '@/components/admin/ReportsClient';
 
 export const dynamic = 'force-dynamic';
 
-export default async function AdminReportsPage() {
-  const result = await getDailyReport();
+interface AdminReportsPageProps {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}
+
+export default async function AdminReportsPage({ searchParams }: AdminReportsPageProps = {}) {
+  const params = searchParams ? await searchParams : undefined;
+  const start = typeof params?.start === 'string' ? params.start : undefined;
+  const end = typeof params?.end === 'string' ? params.end : undefined;
+
+  const result = await getDailyReport(start || end ? { start, end } : undefined);
 
   return (
     <div className="space-y-8">
