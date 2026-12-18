@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ verifyRiderToken: vi.fn() }));
 
@@ -60,7 +60,7 @@ describe('getRiderDashboardData', () => {
     expect(res.stats?.weekEarnings).toBe(0);
     expect(res.stats?.weekDeliveries).toBe(0);
     expect(res.penaltyNotice).toBeNull();
-    expect(fromMock).toHaveBeenCalledTimes(5); // riders totals + orders week (1 read) + active orders + pending returns + unapplied penalties
+    expect(fromMock).toHaveBeenCalledTimes(7); // riders totals + orders (active + week delivered + week cancelled) + returns (pending + unapplied penalties + week returned)
   });
 
   it('auth failure → definitive authExpired, no data queries', async () => {
@@ -280,7 +280,7 @@ describe('getRiderDashboardData', () => {
       }
       if (table === 'order_returns') {
         returnsCall += 1;
-        if (returnsCall === 1) return chainable({ data: [], error: null }); // pending returns
+        if (returnsCall !== 2) return chainable({ data: [], error: null }); // pending returns & week returns
         const chain: Record<string, unknown> = {};
         chain.select = () => chain;
         chain.eq = () => chain;
@@ -306,15 +306,15 @@ describe('getRiderDashboardData', () => {
     expect(res.penaltyNotice).toEqual({ count: 1, total: 410 });
   });
 
-  it('RD-4 & RD-5: exactly 1 auth verification and 5 data DB queries (riders 1 + orders 2 + returns 2)', async () => {
+  it('RD-4 & RD-5: exactly 1 auth verification and 7 data DB queries (riders 1 + orders 3 + returns 3)', async () => {
     const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');
     await getRiderDashboardData('tok', RIDER);
     expect(mocks.verifyRiderToken).toHaveBeenCalledTimes(1);
     const tableCalls = fromMock.mock.calls.map((c) => c[0]);
     expect(tableCalls.filter((t) => t === 'riders')).toHaveLength(1);
-    expect(tableCalls.filter((t) => t === 'orders')).toHaveLength(2);
-    expect(tableCalls.filter((t) => t === 'order_returns')).toHaveLength(2);
-    expect(fromMock).toHaveBeenCalledTimes(5);
+    expect(tableCalls.filter((t) => t === 'orders')).toHaveLength(3);
+    expect(tableCalls.filter((t) => t === 'order_returns')).toHaveLength(3);
+    expect(fromMock).toHaveBeenCalledTimes(7);
   });
 
   it('a hung data read times out and returns partial data without claiming auth expiry', async () => {
@@ -363,5 +363,375 @@ describe('getRiderDashboardData', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('getRiderDashboardData earnings breakdown (issue #155)', () => {
+  interface QueryProbe {
+    table: string;
+    eqs: Record<string, unknown>;
+    nots: Array<[string, string, unknown]>;
+    ins: Record<string, unknown[]>;
+    isNulls: Record<string, unknown>;
+    gtes: Record<string, string>;
+    lts: Record<string, string>;
+  }
+
+  function applyTimeWindow(rows: Array<Record<string, unknown>>, probe: QueryProbe) {
+    return rows.filter((row) => {
+      for (const [col, bound] of Object.entries(probe.gtes)) {
+        const val = row[col];
+        if (typeof val !== 'string' || Date.parse(val) < Date.parse(bound)) return false;
+      }
+      for (const [col, bound] of Object.entries(probe.lts)) {
+        const val = row[col];
+        if (typeof val !== 'string' || Date.parse(val) >= Date.parse(bound)) return false;
+      }
+      return true;
+    });
+  }
+
+  function installScenarioDb(params: {
+    rider?: Record<string, unknown>;
+    delivered?: Array<Record<string, unknown>>;
+    cancelled?: Array<Record<string, unknown>>;
+    returns?: Array<Record<string, unknown>>;
+  }) {
+    const probes: QueryProbe[] = [];
+    fromMock.mockImplementation((table: string) => {
+      const probe: QueryProbe = { table, eqs: {}, nots: [], ins: {}, isNulls: {}, gtes: {}, lts: {} };
+      probes.push(probe);
+
+      const resolveData = () => {
+        if (table === 'riders') {
+          return {
+            data: params.rider ?? { total_deliveries: 10, total_earnings: 5000, outstanding_penalty_debt: 0 },
+            error: null,
+          };
+        }
+        if (table === 'orders') {
+          if (probe.eqs.order_status === 'delivered') {
+            return { data: applyTimeWindow(params.delivered ?? [], probe), error: null };
+          }
+          if (probe.eqs.order_status === 'cancelled') {
+            return { data: applyTimeWindow(params.cancelled ?? [], probe), error: null };
+          }
+          return { data: [], error: null };
+        }
+        if (table === 'order_returns') {
+          if (probe.eqs.status === 'returned' || probe.ins.status?.includes('returned')) {
+            return { data: applyTimeWindow(params.returns ?? [], probe), error: null };
+          }
+          return { data: [], error: null };
+        }
+        return { data: [], error: null };
+      };
+
+      const chain: Record<string, unknown> = {};
+      const proxy: unknown = new Proxy(chain, {
+        get: (_t, prop) => {
+          if (prop === 'then' || prop === 'catch') {
+            const p = Promise.resolve(resolveData());
+            return p[prop].bind(p);
+          }
+          if (prop === 'eq') {
+            return (col: string, val: unknown) => {
+              probe.eqs[col] = val;
+              return proxy;
+            };
+          }
+          if (prop === 'not') {
+            return (col: string, op: string, val: unknown) => {
+              probe.nots.push([col, op, val]);
+              return proxy;
+            };
+          }
+          if (prop === 'in') {
+            return (col: string, vals: unknown[]) => {
+              probe.ins[col] = vals;
+              return proxy;
+            };
+          }
+          if (prop === 'is') {
+            return (col: string, val: unknown) => {
+              probe.isNulls[col] = val;
+              return proxy;
+            };
+          }
+          if (prop === 'gte') {
+            return (col: string, val: string) => {
+              probe.gtes[col] = val;
+              return proxy;
+            };
+          }
+          if (prop === 'lt') {
+            return (col: string, val: string) => {
+              probe.lts[col] = val;
+              return proxy;
+            };
+          }
+          return () => proxy;
+        },
+      });
+      return proxy;
+    });
+    return probes;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    // Wednesday 2026-12-16 14:00 IST (same week starts Monday 2026-12-14 00:00 IST)
+    vi.setSystemTime(new Date('2026-12-16T14:00:00+05:30'));
+    mocks.verifyRiderToken.mockResolvedValue({ success: true, session: { id: RIDER, name: 'A', phone: '9' } });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('includes paid cancelled-after-pickup and confirmed return-leg pay in today and week earnings without inflating deliveries or distance', async () => {
+    installScenarioDb({
+      rider: { total_deliveries: 50, total_earnings: 30000, outstanding_penalty_debt: 100 },
+      delivered: [
+        { rider_earning: 60, distance_km: 4.5, delivered_at: '2026-12-16T10:00:00+05:30' },
+        { rider_earning: 40, distance_km: 2.0, delivered_at: '2026-12-15T18:00:00+05:30' },
+      ],
+      cancelled: [
+        { rider_earning: 48, updated_at: '2026-12-16T11:00:00+05:30' },
+        { rider_earning: 35, updated_at: '2026-12-15T19:00:00+05:30' },
+      ],
+      returns: [
+        { status: 'returned', return_leg_earning: 48, penalty_amount: 50, confirmed_at: '2026-12-16T12:00:00+05:30' },
+        { status: 'returned', return_leg_earning: 25, penalty_amount: 0, confirmed_at: '2026-12-14T20:00:00+05:30' },
+      ],
+    });
+
+    const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');
+    const res = await getRiderDashboardData('tok', RIDER);
+
+    expect(res.success).toBe(true);
+    expect(res.stats).toEqual({
+      totalDeliveries: 50,
+      totalEarnings: 30000,
+      todayDeliveries: 1,
+      todayEarnings: 60 + 48 + 48,
+      todayDistanceKm: 4.5,
+      weekDeliveries: 2,
+      weekEarnings: 60 + 40 + 48 + 35 + 48 + 25,
+      outstandingPenaltyDebt: 100,
+    });
+  });
+
+  it('excludes unpaid cancellations, force_closed/pending returns, null return pay, and out-of-window rows at IST boundaries', async () => {
+    const probes = installScenarioDb({
+      delivered: [
+        // Exact IST today start: 2026-12-16 00:00:00 IST = 2026-12-15T18:30:00.000Z
+        { rider_earning: 30, distance_km: 2, delivered_at: '2026-12-15T18:30:00.000Z' },
+        // Yesterday 23:59:59.999 IST: week-only, not today
+        { rider_earning: 40, distance_km: 3, delivered_at: '2026-12-15T18:29:59.999Z' },
+        // Exact Monday 00:00:00 IST: 2026-12-14 00:00:00 IST = 2026-12-13T18:30:00.000Z
+        { rider_earning: 20, distance_km: 1, delivered_at: '2026-12-13T18:30:00.000Z' },
+        // Prior Sunday 23:59:59.999 IST: out of week
+        { rider_earning: 99, distance_km: 5, delivered_at: '2026-12-13T18:29:59.999Z' },
+      ],
+      cancelled: [
+        { rider_earning: 0, updated_at: '2026-12-16T10:00:00+05:30' },
+        { rider_earning: null, updated_at: '2026-12-16T11:00:00+05:30' },
+        { rider_earning: 45, updated_at: '2026-12-15T18:30:00.000Z' },
+        { rider_earning: 55, updated_at: '2026-12-13T18:29:59.999Z' },
+      ],
+      returns: [
+        { status: 'returned', return_leg_earning: null, confirmed_at: '2026-12-16T10:00:00+05:30' },
+        { status: 'force_closed', return_leg_earning: 75, confirmed_at: '2026-12-16T11:00:00+05:30' },
+        { status: 'pending', return_leg_earning: 80, confirmed_at: '2026-12-16T12:00:00+05:30' },
+        { status: 'returned', return_leg_earning: 35, confirmed_at: '2026-12-15T18:29:59.999Z' },
+        { status: 'returned', return_leg_earning: 65, confirmed_at: '2026-12-13T18:29:59.999Z' },
+      ],
+    });
+
+    const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');
+    const res = await getRiderDashboardData('tok', RIDER);
+
+    expect(res.success).toBe(true);
+    expect(res.stats).toEqual({
+      totalDeliveries: 10,
+      totalEarnings: 5000,
+      todayDeliveries: 1,
+      todayEarnings: 30 + 45,
+      todayDistanceKm: 2,
+      weekDeliveries: 3,
+      weekEarnings: 30 + 40 + 20 + 45 + 35,
+      outstandingPenaltyDebt: 0,
+    });
+
+    const cancelledProbe = probes.find((p) => p.table === 'orders' && p.eqs.order_status === 'cancelled');
+    expect(cancelledProbe?.isNulls.deleted_at).toBeNull();
+    expect(cancelledProbe?.nots).toContainEqual(['cancellation_stage', 'is', null]);
+  });
+
+  it('omits stats when cancelled orders read or week returns read fails', async () => {
+    for (const failTarget of ['cancelled', 'returns'] as const) {
+      fromMock.mockImplementation((table: string) => {
+        if (table === 'riders') return chainable(statsRow);
+        if (table === 'orders') {
+          let orderStatus: unknown;
+          const chain: Record<string, unknown> = {};
+          const proxy: unknown = new Proxy(chain, {
+            get: (_t, prop) => {
+              if (prop === 'then' || prop === 'catch') {
+                const payload =
+                  failTarget === 'cancelled' && orderStatus === 'cancelled'
+                    ? { data: null, error: { message: 'cancelled read failed' } }
+                    : { data: [], error: null };
+                const p = Promise.resolve(payload);
+                return p[prop].bind(p);
+              }
+              if (prop === 'eq') {
+                return (col: string, val: unknown) => {
+                  if (col === 'order_status') orderStatus = val;
+                  return proxy;
+                };
+              }
+              return () => proxy;
+            },
+          });
+          return proxy;
+        }
+        if (table === 'order_returns') {
+          let statusVal: unknown;
+          const chain: Record<string, unknown> = {};
+          const proxy: unknown = new Proxy(chain, {
+            get: (_t, prop) => {
+              if (prop === 'then' || prop === 'catch') {
+                const payload =
+                  failTarget === 'returns' && statusVal === 'returned'
+                    ? { data: null, error: { message: 'returns read failed' } }
+                    : { data: [], error: null };
+                const p = Promise.resolve(payload);
+                return p[prop].bind(p);
+              }
+              if (prop === 'eq') {
+                return (col: string, val: unknown) => {
+                  if (col === 'status') statusVal = val;
+                  return proxy;
+                };
+              }
+              return () => proxy;
+            },
+          });
+          return proxy;
+        }
+        return chainable({ data: [], error: null });
+      });
+
+      const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');
+      const res = await getRiderDashboardData('tok', RIDER);
+
+      expect(res.success).toBe(true);
+      expect(res.stats).toBeUndefined();
+      expect(res.activeOrders).toEqual([]);
+    }
+  });
+
+  it('matches getRiderEarningHistory gross today and week totals for the same rider window rows', async () => {
+    const deliveredRows = [
+      { id: 'd1', friendly_id: 'ORD-1', rider_earning: 60, distance_km: 4.5, delivered_at: '2026-12-16T10:00:00+05:30' },
+      { id: 'd2', friendly_id: 'ORD-2', rider_earning: 40, distance_km: 2.0, delivered_at: '2026-12-15T18:00:00+05:30' },
+    ];
+    const cancelledRows = [
+      { id: 'c1', friendly_id: 'ORD-51', rider_earning: 48, updated_at: '2026-12-16T11:00:00+05:30' },
+      { id: 'c2', friendly_id: 'ORD-52', rider_earning: 0, updated_at: '2026-12-16T12:00:00+05:30' },
+    ];
+    const returnRows = [
+      {
+        id: 'r1',
+        order_id: 'c1',
+        status: 'returned',
+        return_leg_earning: 48,
+        penalty_amount: 30,
+        penalty_reason: 'Late handback',
+        confirmed_at: '2026-12-16T12:30:00+05:30',
+        orders: { friendly_id: 'ORD-51' },
+      },
+      {
+        id: 'r2',
+        order_id: 'c2',
+        status: 'force_closed',
+        return_leg_earning: 50,
+        penalty_amount: 100,
+        penalty_reason: 'Unconfirmed',
+        confirmed_at: '2026-12-15T15:00:00+05:30',
+        orders: { friendly_id: 'ORD-52' },
+      },
+    ];
+
+    fromMock.mockImplementation((table: string) => {
+      const state = { orderStatus: undefined as unknown, status: undefined as unknown, statusIn: undefined as unknown[] | undefined };
+      const resolve = () => {
+        if (table === 'riders') return { data: { total_deliveries: 2, total_earnings: 200, outstanding_penalty_debt: 0 }, error: null };
+        if (table === 'rider_settlements') return { data: null, error: null };
+        if (table === 'orders') {
+          if (state.orderStatus === 'delivered') return { data: deliveredRows, error: null };
+          if (state.orderStatus === 'cancelled') return { data: cancelledRows, error: null };
+          return { data: [], error: null };
+        }
+        if (table === 'order_returns') {
+          if (state.status === 'returned' || state.statusIn?.includes('returned')) {
+            return { data: returnRows, error: null };
+          }
+          return { data: [], error: null };
+        }
+        return { data: [], error: null };
+      };
+      const proxy: unknown = new Proxy({}, {
+        get: (_t, prop) => {
+          if (prop === 'then' || prop === 'catch') {
+            const p = Promise.resolve(resolve());
+            return p[prop].bind(p);
+          }
+          if (prop === 'eq') {
+            return (col: string, val: unknown) => {
+              if (col === 'order_status') state.orderStatus = val;
+              if (col === 'status') state.status = val;
+              return proxy;
+            };
+          }
+          if (prop === 'in') {
+            return (col: string, vals: unknown[]) => {
+              if (col === 'status') state.statusIn = vals;
+              return proxy;
+            };
+          }
+          return () => proxy;
+        },
+      });
+      return proxy;
+    });
+
+    const { getRiderDashboardData, getRiderEarningHistory } = await import('@/app/actions/riderActions.server');
+    const [dashboard, earnings] = await Promise.all([
+      getRiderDashboardData('tok', RIDER),
+      getRiderEarningHistory(RIDER, 'tok'),
+    ]);
+
+    expect(dashboard.success).toBe(true);
+    expect(earnings.success).toBe(true);
+    if (!earnings.success) return;
+
+    const todayBucket = earnings.data.weekDays.find((d) => d.date === '2026-12-16');
+    const earningsTodayGross =
+      (todayBucket?.deliveredEarnings ?? 0) +
+      (todayBucket?.cancelledEarnings ?? 0) +
+      (todayBucket?.otherEarnings ?? 0);
+    const earningsWeekGross = earnings.data.weekDays.reduce(
+      (sum, d) => sum + d.deliveredEarnings + d.cancelledEarnings + d.otherEarnings,
+      0,
+    );
+
+    expect(dashboard.stats?.todayEarnings).toBe(earningsTodayGross);
+    expect(dashboard.stats?.weekEarnings).toBe(earningsWeekGross);
+    expect(dashboard.stats?.todayEarnings).toBe(60 + 48 + 48);
+    expect(dashboard.stats?.weekEarnings).toBe(60 + 40 + 48 + 48);
   });
 });

@@ -1006,69 +1006,126 @@ async function computeRiderStats(riderId: string) {
     throw new Error(`rider stats: riders read failed: ${riderError.message}`);
   }
 
-  // IST midnight boundary
+  // IST midnight and Monday 00:00 IST boundaries (matching getRiderEarningHistory).
   const now = new Date();
-  const indiaTime = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
-  const yyyy = indiaTime.getUTCFullYear();
-  const mm = String(indiaTime.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(indiaTime.getUTCDate()).padStart(2, '0');
-  const todayIso = new Date(`${yyyy}-${mm}-${dd}T00:00:00+05:30`).toISOString();
-  const todayStartMs = new Date(todayIso).getTime();
+  const todayKey = istDateKey(now.toISOString());
+  const todayStartMs = new Date(`${todayKey}T00:00:00+05:30`).getTime();
 
-  const { weekStart } = getCurrentWeekRange();
+  const { weekStart } = getCurrentWeekRange(now);
   const weekStartIso = new Date(`${weekStart}T00:00:00+05:30`).toISOString();
+  const weekStartMs = new Date(weekStartIso).getTime();
+  const nextWeekStartMs = weekStartMs + 7 * 24 * 60 * 60 * 1000;
+  const nextWeekStartIso = new Date(nextWeekStartMs).toISOString();
 
-  // One read for the current week; today is a subset of the same rows.
-  // Replaces the previous count + aggregate pair (2 reads → 1).
-  const { data: weekOrders, error: weekError } = await supabaseAdmin
-    .from('orders')
-    .select('rider_earning, distance_km, delivered_at')
-    .is('deleted_at', null)
-    .eq('rider_id', riderId)
-    .eq('order_status', 'delivered')
-    .gte('delivered_at', weekStartIso);
+  const [deliveredRes, cancelledRes, returnsRes] = await Promise.all([
+    supabaseAdmin
+      .from('orders')
+      .select('rider_earning, distance_km, delivered_at')
+      .is('deleted_at', null)
+      .eq('rider_id', riderId)
+      .eq('order_status', 'delivered')
+      .lt('delivered_at', nextWeekStartIso)
+      .gte('delivered_at', weekStartIso),
+    supabaseAdmin
+      .from('orders')
+      .select('rider_earning, updated_at')
+      .is('deleted_at', null)
+      .eq('rider_id', riderId)
+      .eq('order_status', 'cancelled')
+      .not('cancellation_stage', 'is', null)
+      .lt('updated_at', nextWeekStartIso)
+      .gte('updated_at', weekStartIso),
+    supabaseAdmin
+      .from('order_returns')
+      .select('status, return_leg_earning, confirmed_at')
+      .eq('rider_id', riderId)
+      .eq('status', 'returned')
+      .lt('confirmed_at', nextWeekStartIso)
+      .gte('confirmed_at', weekStartIso),
+  ]);
 
-  if (weekError) {
-    throw new Error(`rider stats: week orders read failed: ${weekError.message}`);
+  if (deliveredRes.error) {
+    throw new Error(`rider stats: week delivered orders read failed: ${deliveredRes.error.message}`);
+  }
+  if (cancelledRes.error) {
+    throw new Error(`rider stats: week cancelled orders read failed: ${cancelledRes.error.message}`);
+  }
+  if (returnsRes.error) {
+    throw new Error(`rider stats: week returns read failed: ${returnsRes.error.message}`);
   }
 
-  const weekRows = weekOrders || [];
-  const needsPayoutFallback = weekRows.some(
+  const inWeek = (iso: string | null | undefined): boolean => {
+    if (!iso) return false;
+    const ms = Date.parse(iso);
+    return !Number.isNaN(ms) && ms >= weekStartMs && ms < nextWeekStartMs;
+  };
+  const isToday = (iso: string | null | undefined): boolean => {
+    if (!iso) return false;
+    const ms = Date.parse(iso);
+    return !Number.isNaN(ms) && ms >= todayStartMs && ms < nextWeekStartMs && istDateKey(iso) === todayKey;
+  };
+
+  type StatsDeliveredRow = {
+    rider_earning: number | null;
+    distance_km: number | null;
+    delivered_at: string | null;
+  };
+  type StatsCancelledRow = {
+    rider_earning: number | null;
+    updated_at: string | null;
+  };
+  type StatsReturnRow = {
+    status: string | null;
+    return_leg_earning: number | null;
+    confirmed_at: string | null;
+  };
+
+  const weekDelivered = (deliveredRes.data ?? []) as StatsDeliveredRow[];
+  const weekCancelled = ((cancelledRes.data ?? []) as StatsCancelledRow[]).filter(
+    (o) => Number(o.rider_earning ?? 0) > 0 && inWeek(o.updated_at),
+  );
+  const weekReturns = ((returnsRes.data ?? []) as StatsReturnRow[]).filter(
+    (r) => r.status === 'returned' && inWeek(r.confirmed_at),
+  );
+
+  const todayDelivered = weekDelivered.filter((o) => isToday(o.delivered_at));
+  const todayCancelled = weekCancelled.filter((o) => isToday(o.updated_at));
+  const todayReturns = weekReturns.filter((r) => isToday(r.confirmed_at));
+
+  const needsPayoutFallback = weekDelivered.some(
     (o) => o.rider_earning == null && o.distance_km != null,
   );
-  const payoutConfig = needsPayoutFallback ? await getRiderPayoutConfig() : null;
+  const payoutConfig = needsPayoutFallback ? await getRiderPayoutConfig() : undefined;
 
-  let todayDeliveries = 0;
-  let todayEarnings = 0;
-  let todayDistance = 0;
-  let weekDeliveries = 0;
-  let weekEarnings = 0;
+  const weekBreakdown = computeSettlementBreakdown(
+    weekDelivered,
+    weekCancelled,
+    weekReturns,
+    payoutConfig,
+  );
+  const todayBreakdown = computeSettlementBreakdown(
+    todayDelivered,
+    todayCancelled,
+    todayReturns,
+    payoutConfig,
+  );
 
-  for (const o of weekRows) {
-    const earning =
-      o.rider_earning ??
-      (o.distance_km != null && payoutConfig
-        ? calculateRiderPayout(o.distance_km, payoutConfig)
-        : 0);
-
-    weekDeliveries += 1;
-    weekEarnings += earning;
-
-    if (o.delivered_at && new Date(o.delivered_at).getTime() >= todayStartMs) {
-      todayDeliveries += 1;
-      todayEarnings += earning;
-      todayDistance += o.distance_km || 0;
-    }
-  }
+  const todayDistance = todayDelivered.reduce((sum, o) => sum + (o.distance_km || 0), 0);
 
   return {
     totalDeliveries: rider?.total_deliveries || 0,
     totalEarnings: rider?.total_earnings || 0,
-    todayDeliveries,
-    todayEarnings,
+    todayDeliveries: todayDelivered.length,
+    todayEarnings:
+      todayBreakdown.deliveredEarnings +
+      todayBreakdown.cancelledLegEarnings +
+      todayBreakdown.returnLegEarnings,
     todayDistanceKm: Math.round(todayDistance * 10) / 10,
-    weekDeliveries,
-    weekEarnings,
+    weekDeliveries: weekDelivered.length,
+    weekEarnings:
+      weekBreakdown.deliveredEarnings +
+      weekBreakdown.cancelledLegEarnings +
+      weekBreakdown.returnLegEarnings,
     outstandingPenaltyDebt: Number(rider?.outstanding_penalty_debt ?? 0),
   };
 }

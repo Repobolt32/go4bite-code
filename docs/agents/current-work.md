@@ -5,8 +5,8 @@ Read this first; update it at the end of each batch instead of re-deriving state
 
 ## Live state
 
-- Branch `main` at `83099a6`; `origin/main` pushed to `16c09e9`. Three local commits are unpushed (`67cbf6d` agent config, `a1a29f9` CI integration env, `83099a6` docs) — push failed with connection reset (not needed for local/VM run).
-- Working tree: clean except this file and untracked root `gsizes.html` / `gtest.html`.
+- Branch `fix/154-terminal-earnings` (branched from `main` at `26ba8a5`) with local fix for Spec `#154` / Ticket `#155` committed; `origin/main` pushed to `16c09e9` (`main` has local unpushed docs/CI commits).
+- Working tree: clean on `fix/154-terminal-earnings` except `next dev` edits (`AGENTS.md`, `GEMINI.md`) and untracked root `gsizes.html` / `gtest.html`.
 - Stale worktrees: `git worktree prune` still pending; `.worktrees/review-gaps` has uncommitted changes and must not be removed.
 - Open PRs:
 
@@ -24,6 +24,7 @@ Read this first; update it at the end of each batch instead of re-deriving state
 
 ## Ticket frontier
 
+- **Rider Terminal earnings (spec #154):** `#155` implemented and verified locally on `fix/154-terminal-earnings` (unit + hosted-DB integration + static gates + eslint); `#156` (`ready-for-human` live deploy & verification) remains.
 - **Page load:** spec #132 (`bug`, `spec`, `ready-for-agent`); tickets #133–#139 are `ready-for-agent`:
   #133 measurement harness → #134 admin layout reads → #135 owner dashboard reads → #136 parallel admin queries → #137 lazy settings forms → #138 web-vitals sink (PR #140) → #139 verification report.
 - **Rider APK nav latency (spec #146):** `ready-for-agent` frontier #147 History abortable read; #150 dashboard 10 s poll blocked by #147; #149 Earnings initial read blocked by #147; #151 Earnings poll blocked by #149; #148 device isolation is `ready-for-human` manual (no blockers). All five are sub-issues of #146 with native blocking edges.
