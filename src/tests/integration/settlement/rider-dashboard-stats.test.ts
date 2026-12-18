@@ -49,21 +49,18 @@ async function newOrder(riderId: string, overrides: Partial<SeedOrderInput>) {
 
 describe('getRiderDashboardData stats cross-table earnings against hosted DB', () => {
   afterEach(async () => {
-    for (const id of createdOrderIds.splice(0)) {
-      await deleteOrder(id);
-    }
-    for (const phone of phones.splice(0)) {
-      await deleteCustomerByPhones([phone]);
-    }
-    for (const riderId of createdRiderIds.splice(0)) {
-      await deleteRider(riderId);
-    }
-  });
+    await Promise.all(createdOrderIds.splice(0).map((id) => deleteOrder(id)));
+    const ph = phones.splice(0);
+    if (ph.length > 0) await deleteCustomerByPhones(ph);
+    await Promise.all(createdRiderIds.splice(0).map((riderId) => deleteRider(riderId)));
+  }, 30_000);
 
   afterAll(async () => {
-    for (const id of createdOrderIds) await deleteOrder(id);
-    for (const riderId of createdRiderIds) await deleteRider(riderId);
-  });
+    await Promise.all(createdOrderIds.splice(0).map((id) => deleteOrder(id)));
+    const ph = phones.splice(0);
+    if (ph.length > 0) await deleteCustomerByPhones(ph);
+    await Promise.all(createdRiderIds.splice(0).map((riderId) => deleteRider(riderId)));
+  }, 30_000);
 
   it('includes paid cancelled-after-pickup and confirmed return-leg earnings and matches Earnings gross totals', async () => {
     const rider = await createRider({
@@ -245,5 +242,5 @@ describe('getRiderDashboardData stats cross-table earnings against hosted DB', (
 
     expect(dashboard.stats?.todayEarnings).toBe(earningsTodayGross);
     expect(dashboard.stats?.weekEarnings).toBe(earningsWeekGross);
-  });
+  }, 30_000);
 });
