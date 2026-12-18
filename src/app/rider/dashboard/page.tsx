@@ -7,7 +7,6 @@ import {
   markOrderAsDeliveredRider,
   updateLocation,
   setRiderOnline,
-  getRider24HHistory,
   logoutRider,
   refreshRiderSessionToken,
   getRiderSession,
@@ -25,7 +24,7 @@ import { useRiderOnlineSync } from '@/components/rider/useRiderOnlineSync';
 import { useToast } from '@/components/ui/ToastProvider';
 import { readDashCache, writeDashCache, clearDashCache } from '@/lib/riderDashCache';
 import { hideRiderSplash } from '@/lib/capacitorSplash';
-import { withTimeout } from '@/lib/withTimeout';
+import { TimeoutError, withAbortTimeout } from '@/lib/withTimeout';
 import { resolveRiderProfileLock } from '@/lib/cancellation';
 
 interface RiderSession {
@@ -118,6 +117,7 @@ export default function RiderDashboardPage() {
   const [activeTab, setActiveTab] = useState<'terminal' | 'earnings' | 'history'>('terminal');
   const [historyOrders, setHistoryOrders] = useState<HistoryOrder[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [penaltyNotice, setPenaltyNotice] = useState<{ count: number; total: number } | null>(null);
@@ -143,6 +143,8 @@ export default function RiderDashboardPage() {
   const isMountedRef = useRef(true);
   const activeControllerRef = useRef<AbortController | null>(null);
   const pollInFlightRef = useRef(false);
+  const historyControllerRef = useRef<AbortController | null>(null);
+  const historyInFlightRef = useRef(false);
   const consecutiveFailuresRef = useRef(0);
   const nextPollAtRef = useRef(0);
 
@@ -153,6 +155,9 @@ export default function RiderDashboardPage() {
       activeControllerRef.current?.abort();
       activeControllerRef.current = null;
       pollInFlightRef.current = false;
+      historyControllerRef.current?.abort();
+      historyControllerRef.current = null;
+      historyInFlightRef.current = false;
     };
   }, []);
 
@@ -391,20 +396,85 @@ export default function RiderDashboardPage() {
 
   const fetchHistory = useCallback(async (force = false) => {
     const current = riderRef.current;
-    if (!current?.token) return;
+    if (!current?.token || isLoggingOutRef.current) return;
+    if (!force && historyInFlightRef.current) return;
     if (!force && Date.now() - historyFetchedAtRef.current < HISTORY_TTL_MS) return;
-    historyFetchedAtRef.current = Date.now();
+
+    const previousController = historyControllerRef.current;
+    const controller = new AbortController();
+    historyControllerRef.current = controller;
+    historyInFlightRef.current = true;
+    if (previousController) {
+      previousController.abort();
+    }
+
+    const isStale = () =>
+      !isMountedRef.current ||
+      isLoggingOutRef.current ||
+      !riderRef.current ||
+      historyControllerRef.current !== controller;
+
+    setHistoryError(null);
     // Cold loads show the skeleton; refetches keep the previous list on screen.
     setHistoryLoading(historyOrdersRef.current.length === 0);
+
     try {
-      const res = await withTimeout(
-        getRider24HHistory(current.token, current.id),
+      const response = await withAbortTimeout(
+        (signal) =>
+          fetch(`/api/rider/history?riderId=${encodeURIComponent(current.id)}`, {
+            headers: { Authorization: `Bearer ${current.token}` },
+            cache: 'no-store',
+            signal,
+          }),
         HISTORY_REQUEST_TIMEOUT_MS,
         'rider 24h history',
+        controller.signal,
       );
-      if (res?.success) setHistoryOrders(res.data || []);
-    } catch { /* transient/timeout — keep last list */ }
-    finally { setHistoryLoading(false); }
+      if (isStale()) return;
+
+      if (response.status === 401) {
+        setHistoryError('Session expired. Please refresh or log in again.');
+        return;
+      }
+
+      if (!response.ok) {
+        setHistoryError('Could not load trip history. Please try again.');
+        return;
+      }
+
+      const res = (await response.json()) as {
+        success: boolean;
+        data?: HistoryOrder[];
+        error?: string;
+      };
+      if (isStale()) return;
+
+      if (!res?.success) {
+        setHistoryError(res?.error || 'Could not load trip history. Please try again.');
+        return;
+      }
+
+      historyFetchedAtRef.current = Date.now();
+      setHistoryOrders(res.data || []);
+      setHistoryError(null);
+    } catch (err) {
+      if (isStale()) return;
+      if (controller.signal.aborted) return;
+      if (err instanceof Error && err.name === 'AbortError') return;
+      if (err instanceof TimeoutError) {
+        setHistoryError('History request timed out. Please try again.');
+      } else {
+        setHistoryError('Could not load trip history. Please try again.');
+      }
+    } finally {
+      if (historyControllerRef.current === controller) {
+        historyControllerRef.current = null;
+        historyInFlightRef.current = false;
+        if (isMountedRef.current) {
+          setHistoryLoading(false);
+        }
+      }
+    }
   }, []);
 
   // Run refresh when rider loads (deduped so token refresh does not re-trigger it)
@@ -492,6 +562,9 @@ export default function RiderDashboardPage() {
     activeControllerRef.current?.abort();
     activeControllerRef.current = null;
     pollInFlightRef.current = false;
+    historyControllerRef.current?.abort();
+    historyControllerRef.current = null;
+    historyInFlightRef.current = false;
     try {
       localStorage.removeItem('rider_isOnline');
       clearDashCache();
@@ -753,6 +826,8 @@ export default function RiderDashboardPage() {
         <HistoryView
           orders={historyOrders}
           loading={historyLoading}
+          error={historyError}
+          onRetry={() => void fetchHistory(true)}
         />
       )}
 

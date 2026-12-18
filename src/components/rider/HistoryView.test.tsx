@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import HistoryView from './HistoryView';
 
@@ -137,5 +137,63 @@ describe('HistoryView', () => {
     const expectedTime = `${String(hours).padStart(2, '0')}:${minutes} ${amamp}`;
     
     expect(screen.getByText(expectedTime)).toBeInTheDocument();
+  });
+
+  it('renders history-error and history-retry without empty state when error is set and orders is empty', () => {
+    const onRetry = vi.fn();
+    render(
+      <HistoryView
+        orders={[]}
+        loading={false}
+        error="History request timed out. Please try again."
+        onRetry={onRetry}
+      />,
+    );
+
+    const errBox = screen.getByTestId('history-error');
+    expect(errBox).toBeInTheDocument();
+    expect(errBox).toHaveTextContent('History request timed out. Please try again.');
+    expect(screen.queryByText('No trips in the last 24 hours')).not.toBeInTheDocument();
+
+    const retryBtn = screen.getByTestId('history-retry');
+    expect(retryBtn).toBeInTheDocument();
+    fireEvent.click(retryBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders history-error banner above existing orders when error is set and orders are present', () => {
+    const onRetry = vi.fn();
+    render(
+      <HistoryView
+        orders={mockOrders}
+        loading={false}
+        error="Could not refresh history."
+        onRetry={onRetry}
+      />,
+    );
+
+    const errBox = screen.getByTestId('history-error');
+    expect(errBox).toBeInTheDocument();
+    expect(errBox).toHaveTextContent('Could not refresh history.');
+    expect(screen.getByText('#1001')).toBeInTheDocument();
+    expect(screen.getByText('John Doe')).toBeInTheDocument();
+
+    const retryBtn = screen.getByTestId('history-retry');
+    fireEvent.click(retryBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders loading skeleton when loading is true even if error is set', () => {
+    render(
+      <HistoryView
+        orders={[]}
+        loading={true}
+        error="Previous error"
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('history-error')).not.toBeInTheDocument();
+    expect(screen.queryByText('Last 24 Hours')).not.toBeInTheDocument();
   });
 });
