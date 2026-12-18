@@ -1,8 +1,20 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ReportsClient from '@/components/admin/ReportsClient';
 import AdminReportsPage from '@/app/admin/reports/page';
 import * as reportActions from '@/app/actions/reportActions';
+
+const navMocks = vi.hoisted(() => ({
+  push: vi.fn(),
+  pathname: '/admin/reports',
+  searchParams: new URLSearchParams(),
+}));
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: navMocks.push }),
+  usePathname: () => navMocks.pathname,
+  useSearchParams: () => navMocks.searchParams,
+}));
 
 vi.mock('@/app/actions/reportActions', () => ({
   getDailyReport: vi.fn(),
@@ -74,6 +86,13 @@ const singleDayReport: reportActions.DailyReport = {
 describe('ReportsClient', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    navMocks.push.mockReset();
+    navMocks.pathname = '/admin/reports';
+    navMocks.searchParams = new URLSearchParams();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('renders range-framed cards, status summary, and daily table immediately without calling getDailyReport when initialData is provided', () => {
@@ -209,5 +228,243 @@ describe('ReportsClient', () => {
       end: '2026-12-12',
     });
     expect(screen.getByText(/Daily Breakdown — 10 Dec 2026 – 12 Dec 2026/)).toBeInTheDocument();
+  });
+
+  it('displays formatted current range on trigger and opens DayPicker popover with nav, dropdowns, and future dates disabled', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-18T10:00:00+05:30'), toFake: ['Date'] });
+
+    render(<ReportsClient initialData={multiDayReport} />);
+
+    const trigger = screen.getByTestId('report-range-trigger');
+    expect(trigger).toHaveTextContent('10 Dec 2026 – 12 Dec 2026');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(trigger);
+
+    const dialog = screen.getByRole('dialog', { name: /Select report date range/i });
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Previous Month/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Next Month/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('combobox', { name: /Month/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('combobox', { name: /Year/i })).toBeInTheDocument();
+
+    // Today (Dec 18) is enabled; future day (Dec 19) is disabled
+    const dec18 = within(dialog).getByRole('button', { name: /December 18th, 2026/i });
+    const dec19 = within(dialog).getByRole('button', { name: /December 19th, 2026/i });
+    expect(dec18).not.toBeDisabled();
+    expect(dec19).toBeDisabled();
+  });
+
+  it('selecting start then end day updates URL, calls getDailyReport, closes popover, and re-renders totals, status summary, headings, and table rows', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-18T10:00:00+05:30'), toFake: ['Date'] });
+
+    const nextReport: reportActions.DailyReport = {
+      range: { start: '2026-12-03', end: '2026-12-05' },
+      totals: {
+        totalOrders: 8,
+        totalRevenue: 1950,
+        ordersByStatus: { delivered: 6, preparing: 2 },
+      },
+      days: [
+        { date: '2026-12-03', orderCount: 3, revenue: 700, riderPayout: 90, netMargin: 640 },
+        { date: '2026-12-04', orderCount: 2, revenue: 450, riderPayout: 60, netMargin: 410 },
+        { date: '2026-12-05', orderCount: 3, revenue: 800, riderPayout: 100, netMargin: 730 },
+      ],
+    };
+
+    vi.mocked(reportActions.getDailyReport).mockResolvedValueOnce({
+      success: true,
+      data: nextReport,
+    });
+
+    render(<ReportsClient initialData={multiDayReport} />);
+
+    fireEvent.click(screen.getByTestId('report-range-trigger'));
+    const dialog = screen.getByRole('dialog', { name: /Select report date range/i });
+
+    // Click start day (Dec 3) — popover stays open and does not navigate yet
+    fireEvent.click(within(dialog).getByRole('button', { name: /December 3rd, 2026/i }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(navMocks.push).not.toHaveBeenCalled();
+    expect(reportActions.getDailyReport).not.toHaveBeenCalled();
+
+    // Click end day (Dec 5) — closes popover, updates URL, fetches & renders new range
+    fireEvent.click(within(dialog).getByRole('button', { name: /December 5th, 2026/i }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(navMocks.push).toHaveBeenCalledWith(
+      '/admin/reports?start=2026-12-03&end=2026-12-05',
+      { scroll: false },
+    );
+    expect(reportActions.getDailyReport).toHaveBeenCalledWith({
+      start: '2026-12-03',
+      end: '2026-12-05',
+    });
+
+    expect(await screen.findByText(/Daily Breakdown — 3 Dec 2026 – 5 Dec 2026/)).toBeInTheDocument();
+    expect(screen.getByTestId('report-range-trigger')).toHaveTextContent('3 Dec 2026 – 5 Dec 2026');
+    expect(screen.getByText(/Orders by Status — 3 Dec 2026 – 5 Dec 2026/)).toBeInTheDocument();
+    expect(screen.getByText('₹1,950')).toBeInTheDocument();
+    expect(screen.getByText('preparing: 2')).toBeInTheDocument();
+
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByRole('row')).toHaveLength(4);
+    expect(within(table).getByText('Thu, 3 Dec')).toBeInTheDocument();
+    expect(within(table).getByText('Fri, 4 Dec')).toBeInTheDocument();
+    expect(within(table).getByText('Sat, 5 Dec')).toBeInTheDocument();
+  });
+
+  it('clicking the same day twice selects a single-day report with 1 table row', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-18T10:00:00+05:30'), toFake: ['Date'] });
+
+    const singleDecReport: reportActions.DailyReport = {
+      range: { start: '2026-12-08', end: '2026-12-08' },
+      totals: {
+        totalOrders: 4,
+        totalRevenue: 1100,
+        ordersByStatus: { delivered: 4 },
+      },
+      days: [
+        { date: '2026-12-08', orderCount: 4, revenue: 1100, riderPayout: 120, netMargin: 980 },
+      ],
+    };
+
+    vi.mocked(reportActions.getDailyReport).mockResolvedValueOnce({
+      success: true,
+      data: singleDecReport,
+    });
+
+    render(<ReportsClient initialData={multiDayReport} />);
+
+    fireEvent.click(screen.getByTestId('report-range-trigger'));
+    const dialog = screen.getByRole('dialog');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /December 8th, 2026/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /December 8th, 2026/i }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(navMocks.push).toHaveBeenCalledWith(
+      '/admin/reports?start=2026-12-08&end=2026-12-08',
+      { scroll: false },
+    );
+
+    expect(await screen.findByText(/Daily Breakdown — 8 Dec 2026/)).toBeInTheDocument();
+    expect(screen.getByTestId('report-range-trigger')).toHaveTextContent('8 Dec 2026');
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
+    expect(within(table).getByText('Tue, 8 Dec')).toBeInTheDocument();
+  });
+
+  it('supports previous month navigation and month/year dropdown jump to select earlier dates', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-18T10:00:00+05:30'), toFake: ['Date'] });
+
+    vi.mocked(reportActions.getDailyReport).mockResolvedValueOnce({
+      success: true,
+      data: singleDayReport,
+    });
+
+    render(<ReportsClient initialData={multiDayReport} />);
+    fireEvent.click(screen.getByTestId('report-range-trigger'));
+
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /Previous Month/i }));
+
+    // Now showing November 2026
+    const nov6 = within(dialog).getByRole('button', { name: /November 6th, 2026/i });
+    fireEvent.click(nov6);
+    fireEvent.click(within(dialog).getByRole('button', { name: /November 6th, 2026/i }));
+
+    expect(navMocks.push).toHaveBeenCalledWith(
+      '/admin/reports?start=2026-11-06&end=2026-11-06',
+      { scroll: false },
+    );
+    expect(await screen.findByText('Fri, 6 Nov')).toBeInTheDocument();
+  });
+
+  it('dismisses popover on Escape without committing an incomplete selection', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-18T10:00:00+05:30'), toFake: ['Date'] });
+
+    render(<ReportsClient initialData={multiDayReport} />);
+
+    fireEvent.click(screen.getByTestId('report-range-trigger'));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /December 2nd, 2026/i }));
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(navMocks.push).not.toHaveBeenCalled();
+    expect(screen.getByTestId('report-range-trigger')).toHaveTextContent('10 Dec 2026 – 12 Dec 2026');
+  });
+
+  it('syncs displayed report when initialData updates (browser back/forward or server navigation) and guards stale fetches', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-18T10:00:00+05:30'), toFake: ['Date'] });
+
+    let resolveSlow!: (value: { success: boolean; data: reportActions.DailyReport }) => void;
+    const slowPromise = new Promise<{ success: boolean; data: reportActions.DailyReport }>((res) => {
+      resolveSlow = res;
+    });
+    vi.mocked(reportActions.getDailyReport).mockReturnValueOnce(slowPromise);
+
+    const { rerender } = render(<ReportsClient initialData={multiDayReport} />);
+
+    // Start slow client selection
+    fireEvent.click(screen.getByTestId('report-range-trigger'));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /December 1st, 2026/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /December 2nd, 2026/i }));
+
+    // Before slow fetch resolves, server updates initialData (e.g. back/forward navigation)
+    rerender(<ReportsClient initialData={singleDayReport} />);
+    expect(screen.getByTestId('report-range-trigger')).toHaveTextContent('6 Nov 2026');
+    expect(screen.getByText('Fri, 6 Nov')).toBeInTheDocument();
+
+    // Now the stale client promise resolves — must be ignored!
+    resolveSlow({
+      success: true,
+      data: {
+        ...multiDayReport,
+        range: { start: '2026-12-01', end: '2026-12-02' },
+      },
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('report-range-trigger')).toHaveTextContent('6 Nov 2026');
+    });
+  });
+
+  it('AdminReportsPage falls back without error state when invalid URL params are passed', async () => {
+    const defaultSevenDayReport: reportActions.DailyReport = {
+      range: { start: '2026-12-12', end: '2026-12-18' },
+      totals: {
+        totalOrders: 3,
+        totalRevenue: 600,
+        ordersByStatus: { delivered: 3 },
+      },
+      days: [
+        { date: '2026-12-12', orderCount: 0, revenue: 0, riderPayout: 0, netMargin: 0 },
+        { date: '2026-12-13', orderCount: 0, revenue: 0, riderPayout: 0, netMargin: 0 },
+        { date: '2026-12-14', orderCount: 0, revenue: 0, riderPayout: 0, netMargin: 0 },
+        { date: '2026-12-15', orderCount: 0, revenue: 0, riderPayout: 0, netMargin: 0 },
+        { date: '2026-12-16', orderCount: 0, revenue: 0, riderPayout: 0, netMargin: 0 },
+        { date: '2026-12-17', orderCount: 0, revenue: 0, riderPayout: 0, netMargin: 0 },
+        { date: '2026-12-18', orderCount: 3, revenue: 600, riderPayout: 60, netMargin: 540 },
+      ],
+    };
+
+    vi.mocked(reportActions.getDailyReport).mockResolvedValueOnce({
+      success: true,
+      data: defaultSevenDayReport,
+    });
+
+    const ui = await AdminReportsPage({
+      searchParams: Promise.resolve({ start: '2026-02-30', end: '2026-12-25' }),
+    });
+    render(ui);
+
+    expect(reportActions.getDailyReport).toHaveBeenCalledWith({
+      start: '2026-02-30',
+      end: '2026-12-25',
+    });
+    expect(screen.queryByText('Could not load reports')).not.toBeInTheDocument();
+    expect(screen.getByTestId('report-range-trigger')).toHaveTextContent('12 Dec 2026 – 18 Dec 2026');
   });
 });

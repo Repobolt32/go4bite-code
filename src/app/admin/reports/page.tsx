@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import { getDailyReport } from '@/app/actions/reportActions';
 import ReportsClient from '@/components/admin/ReportsClient';
 
@@ -16,10 +17,12 @@ export default async function AdminReportsPage({ searchParams }: AdminReportsPag
 
   return (
     <div className="space-y-8">
-      <ReportsClient
-        initialData={result.success ? result.data : undefined}
-        error={!result.success ? result.error : undefined}
-      />
+      <Suspense fallback={null}>
+        <ReportsClient
+          initialData={result.success ? result.data : undefined}
+          error={!result.success ? result.error : undefined}
+        />
+      </Suspense>
     </div>
   );
 }
