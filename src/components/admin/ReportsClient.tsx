@@ -108,15 +108,21 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
     const reqId = ++requestIdRef.current;
     setLoading(true);
     const input = urlStart || urlEnd ? { start: urlStart, end: urlEnd } : undefined;
-    getDailyReport(input).then((result) => {
-      if (requestIdRef.current !== reqId) return;
-      if (result.success) {
-        setData(result.data);
-      } else {
-        setErrorMsg(result.error);
-      }
-      setLoading(false);
-    });
+    getDailyReport(input)
+      .then((result) => {
+        if (requestIdRef.current !== reqId) return;
+        if (result.success) {
+          setData(result.data);
+        } else {
+          setErrorMsg(result.error);
+        }
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (requestIdRef.current !== reqId) return;
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load reports');
+        setLoading(false);
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

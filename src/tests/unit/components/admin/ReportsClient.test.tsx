@@ -369,7 +369,13 @@ describe('ReportsClient', () => {
     const dialog = screen.getByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: /Previous Month/i }));
 
-    // Now showing November 2026
+    // Jump via month dropdown to October 2026 and back via Previous Month / month dropdown
+    const monthSelect = within(dialog).getByRole('combobox', { name: /Month/i });
+    fireEvent.change(monthSelect, { target: { value: '9' } }); // October (0-indexed)
+    expect(within(dialog).getByRole('button', { name: /October 15th, 2026/i })).toBeInTheDocument();
+
+    // Jump to November 2026 via dropdown (or Next Month) and pick Nov 6
+    fireEvent.change(monthSelect, { target: { value: '10' } });
     const nov6 = within(dialog).getByRole('button', { name: /November 6th, 2026/i });
     fireEvent.click(nov6);
     fireEvent.click(within(dialog).getByRole('button', { name: /November 6th, 2026/i }));
@@ -381,7 +387,7 @@ describe('ReportsClient', () => {
     expect(await screen.findByText('Fri, 6 Nov')).toBeInTheDocument();
   });
 
-  it('dismisses popover on Escape without committing an incomplete selection', () => {
+  it('dismisses popover on Escape or outside click without committing an incomplete selection', () => {
     vi.useFakeTimers({ now: new Date('2026-12-18T10:00:00+05:30'), toFake: ['Date'] });
 
     render(<ReportsClient initialData={multiDayReport} />);
@@ -394,6 +400,12 @@ describe('ReportsClient', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(navMocks.push).not.toHaveBeenCalled();
     expect(screen.getByTestId('report-range-trigger')).toHaveTextContent('10 Dec 2026 – 12 Dec 2026');
+
+    fireEvent.click(screen.getByTestId('report-range-trigger'));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(navMocks.push).not.toHaveBeenCalled();
   });
 
   it('syncs displayed report when initialData updates (browser back/forward or server navigation) and guards stale fetches', async () => {

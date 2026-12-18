@@ -153,7 +153,7 @@ export default function ReportRangePicker({
         <div
           role="dialog"
           aria-label="Select report date range"
-          className="absolute right-0 mt-2 z-40 bg-white border border-slate-200 rounded-2xl shadow-xl p-4 w-max max-w-[calc(100vw-2rem)]"
+          className="absolute left-0 sm:left-auto sm:right-0 mt-2 z-40 bg-white border border-slate-200 rounded-2xl shadow-xl p-4 w-max max-w-[calc(100vw-2rem)]"
         >
           <DayPicker
             mode="range"

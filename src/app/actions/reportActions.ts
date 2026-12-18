@@ -39,8 +39,6 @@ interface OrderReportRow {
   created_at: string | null;
   rider_id: string | null;
   rider_earning: number | null;
-  batch_id: string | null;
-  distance_km: number | null;
 }
 
 const PAGE_SIZE = 1000;
@@ -66,7 +64,7 @@ export async function getDailyReport(
     while (true) {
       const { data: pageOrders, error } = await supabaseAdmin
         .from('orders')
-        .select('id, order_status, payment_status, total_amount, delivery_fee, created_at, rider_id, rider_earning, batch_id, distance_km')
+        .select('id, order_status, payment_status, total_amount, delivery_fee, created_at, rider_id, rider_earning')
         .gte('created_at', startIso)
         .lt('created_at', endExclusiveIso)
         .is('deleted_at', null)
