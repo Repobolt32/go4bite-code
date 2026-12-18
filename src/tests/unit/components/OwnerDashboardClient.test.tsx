@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   mockSubscribe: vi.fn(),
   mockRemoveChannel: vi.fn(),
   mockGetOrdersForOwner: vi.fn(),
+  mockGetOwnerDashboardSnapshot: vi.fn(),
   printReceipt: vi.fn().mockResolvedValue({ ok: true }),
   acceptOrder: vi.fn().mockResolvedValue({ success: true }),
   ownerConfirmDelivery: vi.fn(),
@@ -14,6 +15,17 @@ const mocks = vi.hoisted(() => ({
   getRiderInfoById: vi.fn(),
   canPrint: vi.fn(() => false),
 }));
+
+const emptySnapshot = () => ({
+  success: true,
+  data: {
+    orders: [],
+    recommendations: [],
+    lostBatchAlerts: [],
+    pendingReturnIds: [],
+    usage: null,
+  },
+});
 
 vi.mock('@/lib/supabase', () => ({
   supabase: {
@@ -43,6 +55,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   }),
   getWeeklyRiderPayouts: vi.fn().mockResolvedValue([]),
   getOrdersForOwner: mocks.mockGetOrdersForOwner,
+  getOwnerDashboardSnapshot: mocks.mockGetOwnerDashboardSnapshot,
   getPendingReturnOrderIds: mocks.getPendingReturnOrderIds,
   getRiderInfoById: mocks.getRiderInfoById,
 }));
@@ -109,6 +122,7 @@ describe('OwnerDashboardClient', () => {
     });
     mocks.ownerConfirmDelivery.mockResolvedValue({ success: true });
     mocks.getPendingReturnOrderIds.mockResolvedValue({ success: true, data: [] });
+    mocks.mockGetOwnerDashboardSnapshot.mockResolvedValue(emptySnapshot());
     mocks.getRiderInfoById.mockResolvedValue(null);
     vi.stubGlobal('prompt', vi.fn());
   });
@@ -177,7 +191,16 @@ describe('OwnerDashboardClient', () => {
       } as unknown as OrderRow);
 
     const renderDashboard = (order = dispatchedOrder(), pendingReturnIds: string[] = []) => {
-      mocks.getPendingReturnOrderIds.mockResolvedValue({ success: true, data: pendingReturnIds });
+      mocks.mockGetOwnerDashboardSnapshot.mockResolvedValue({
+        success: true,
+        data: {
+          orders: [],
+          recommendations: [],
+          lostBatchAlerts: [],
+          pendingReturnIds,
+          usage: null,
+        },
+      });
       return render(
         <ToastProvider>
           <OwnerDashboardClient initialOrders={[order]} initialOnlineStatus={true} />

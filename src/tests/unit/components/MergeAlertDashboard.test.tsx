@@ -6,9 +6,7 @@ const mocks = vi.hoisted(() => ({
   mockOn: vi.fn(),
   mockSubscribe: vi.fn(),
   mockRemoveChannel: vi.fn(),
-  mockGetOrdersForOwner: vi.fn(),
-  mockGetBatchRecommendations: vi.fn(),
-  mockGetLostBatchAlerts: vi.fn(),
+  mockGetOwnerDashboardSnapshot: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase', () => ({
@@ -36,10 +34,8 @@ vi.mock('@/app/actions/ownerActions', () => ({
     data: { online_status: true, prep_time_minutes: 20, auto_reject_minutes: 5 },
   }),
   getWeeklyRiderPayouts: vi.fn().mockResolvedValue([]),
-  getOrdersForOwner: mocks.mockGetOrdersForOwner,
-  getBatchRecommendations: mocks.mockGetBatchRecommendations,
+  getOwnerDashboardSnapshot: mocks.mockGetOwnerDashboardSnapshot,
   combineAndDispatch: vi.fn(),
-  getLostBatchAlerts: mocks.mockGetLostBatchAlerts,
   combineHeldPair: vi.fn(),
   getRiderInfoById: vi.fn().mockResolvedValue({ name: 'Rider X', phone: '9999999999' }),
 }));
@@ -116,11 +112,19 @@ describe('OwnerDashboardClient lost-batch alerts', () => {
       on: mocks.mockOn.mockReturnThis(),
       subscribe: mocks.mockSubscribe,
     });
-    mocks.mockGetBatchRecommendations.mockResolvedValue({ success: true, data: [] });
-    mocks.mockGetLostBatchAlerts.mockResolvedValue({ success: true, data: [mergeAlert] });
+    mocks.mockGetOwnerDashboardSnapshot.mockResolvedValue({
+      success: true,
+      data: {
+        orders: [],
+        recommendations: [],
+        lostBatchAlerts: [mergeAlert],
+        pendingReturnIds: [],
+        usage: null,
+      },
+    });
   });
 
-  it('polls lost-batch alerts separately from combine recommendations', async () => {
+  it('renders lost-batch alerts delivered by the consolidated snapshot', async () => {
     const orders = [
       toOrderRecord(heldSoloRow({})),
       toOrderRecord(heldSoloRow({ id: ORDER_B_ID, friendly_id: '#GR-1002', order_status: 'ready' })),
@@ -128,12 +132,20 @@ describe('OwnerDashboardClient lost-batch alerts', () => {
     render(<OwnerDashboardClient initialOrders={orders} initialOnlineStatus={true} />);
 
     expect(await screen.findByText(/Solo ₹34\+₹39 → Trip ₹65/)).toBeDefined();
-    expect(mocks.mockGetLostBatchAlerts).toHaveBeenCalled();
-    expect(mocks.mockGetBatchRecommendations).toHaveBeenCalled();
+    expect(mocks.mockGetOwnerDashboardSnapshot).toHaveBeenCalledTimes(1);
   });
 
   it('shows no merge banner when there are no alerts', async () => {
-    mocks.mockGetLostBatchAlerts.mockResolvedValue({ success: true, data: [] });
+    mocks.mockGetOwnerDashboardSnapshot.mockResolvedValue({
+      success: true,
+      data: {
+        orders: [],
+        recommendations: [],
+        lostBatchAlerts: [],
+        pendingReturnIds: [],
+        usage: null,
+      },
+    });
     const orders = [toOrderRecord(heldSoloRow({}))];
     render(<OwnerDashboardClient initialOrders={orders} initialOnlineStatus={true} />);
 

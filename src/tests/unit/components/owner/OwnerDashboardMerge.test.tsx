@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { toOrderRecord, type OrderRow } from '@/types/orders';
 
 const mocks = vi.hoisted(() => ({
-  getOrdersForOwner: vi.fn(),
+  getOwnerDashboardSnapshot: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({
@@ -39,10 +39,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   markDeliveredByOwner: vi.fn(),
   ownerConfirmDelivery: vi.fn(),
   toggleOnlineStatus: vi.fn(),
-  getOrdersForOwner: mocks.getOrdersForOwner,
-  getBatchRecommendations: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  getLostBatchAlerts: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  getPendingReturnOrderIds: vi.fn(() => Promise.resolve({ success: true, data: [] })),
+  getOwnerDashboardSnapshot: mocks.getOwnerDashboardSnapshot,
   combineAndDispatch: vi.fn(),
   combineHeldPair: vi.fn(),
   bookForRapido: vi.fn(),
@@ -70,6 +67,19 @@ function makeOrder(overrides: Partial<OrderRow> = {}) {
     updated_at: '2026-12-07T09:55:00.000Z',
     ...overrides,
   } as unknown as OrderRow);
+}
+
+function snapshotWithOrders(orders: OrderRow[]) {
+  return {
+    success: true,
+    data: {
+      orders,
+      recommendations: [],
+      lostBatchAlerts: [],
+      pendingReturnIds: [],
+      usage: null,
+    },
+  };
 }
 
 describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
@@ -115,12 +125,24 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
       updated_at: '2026-12-07T10:00:10.000Z',
     });
 
-    mocks.getOrdersForOwner
-      .mockResolvedValueOnce({ success: true, data: [order1Ready] })
-      .mockResolvedValueOnce({ success: true, data: [order3New] });
+    const pollResults = [
+      snapshotWithOrders([order1Ready as unknown as OrderRow]),
+      snapshotWithOrders([order3New as unknown as OrderRow]),
+    ];
+    mocks.getOwnerDashboardSnapshot.mockImplementation(
+      (options: { includeUsage?: boolean }) => {
+        if (options.includeUsage) {
+          return Promise.resolve(snapshotWithOrders([]));
+        }
+        return Promise.resolve(pollResults.shift() ?? snapshotWithOrders([]));
+      },
+    );
 
     render(<OwnerDashboardClient initialOrders={[order1, order2]} initialOnlineStatus={true} />);
 
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(screen.getByText('Alice Initial')).toBeInTheDocument();
     expect(screen.getByText('Bob Steady')).toBeInTheDocument();
 
@@ -129,8 +151,11 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
 
-    expect(mocks.getOrdersForOwner).toHaveBeenCalledTimes(1);
-    expect(typeof mocks.getOrdersForOwner.mock.calls[0][2]).toBe('string');
+    const pollCallsAfterFirst = mocks.getOwnerDashboardSnapshot.mock.calls.filter(
+      (call: [{ updatedSince?: string }]) => call[0].updatedSince !== undefined,
+    );
+    expect(pollCallsAfterFirst).toHaveLength(1);
+    expect(typeof pollCallsAfterFirst[0][0].updatedSince).toBe('string');
     expect(screen.getAllByText('Alice Initial')).toHaveLength(1);
     expect(screen.getByText('Bob Steady')).toBeInTheDocument();
     expect(screen.getByText('ready')).toBeInTheDocument();
@@ -140,9 +165,12 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
 
-    expect(mocks.getOrdersForOwner).toHaveBeenCalledTimes(2);
-    const firstCursor = Date.parse(mocks.getOrdersForOwner.mock.calls[0][2] as string);
-    const secondCursor = Date.parse(mocks.getOrdersForOwner.mock.calls[1][2] as string);
+    const pollCalls = mocks.getOwnerDashboardSnapshot.mock.calls.filter(
+      (call: [{ updatedSince?: string }]) => call[0].updatedSince !== undefined,
+    );
+    expect(pollCalls).toHaveLength(2);
+    const firstCursor = Date.parse(pollCalls[0][0].updatedSince as string);
+    const secondCursor = Date.parse(pollCalls[1][0].updatedSince as string);
     expect(secondCursor).toBeGreaterThan(firstCursor);
 
     expect(screen.getAllByText('Alice Initial')).toHaveLength(1);

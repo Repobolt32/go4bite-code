@@ -1,7 +1,7 @@
 import { render, act, screen, fireEvent } from '@testing-library/react';
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { getBatchRecommendations, getLostBatchAlerts, getOrdersForOwner, toggleOnlineStatus } from '@/app/actions/ownerActions';
+import { getOwnerDashboardSnapshot, toggleOnlineStatus } from '@/app/actions/ownerActions';
 import { subscribeDeliveryStatus } from '@/lib/deliveryStatus';
 import { toOrderRecord } from '@/types/orders';
 import type { OrderRow } from '@/types/orders';
@@ -31,9 +31,16 @@ vi.mock('@/app/actions/ownerActions', () => ({
   dispatchOrder: vi.fn(),
   markDeliveredByOwner: vi.fn(),
   toggleOnlineStatus: vi.fn(),
-  getOrdersForOwner: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  getBatchRecommendations: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  getLostBatchAlerts: vi.fn(() => Promise.resolve({ success: true, data: [] })),
+  getOwnerDashboardSnapshot: vi.fn(() => Promise.resolve({
+    success: true,
+    data: {
+      orders: [],
+      recommendations: [],
+      lostBatchAlerts: [],
+      pendingReturnIds: [],
+      usage: null,
+    },
+  })),
   combineAndDispatch: vi.fn(),
   combineHeldPair: vi.fn(),
   bookForRapido: vi.fn(),
@@ -61,9 +68,17 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
-    vi.mocked(getOrdersForOwner).mockResolvedValue({ success: true, data: [] });
-    vi.mocked(getBatchRecommendations).mockResolvedValue({ success: true, data: [] });
-    vi.mocked(getLostBatchAlerts).mockResolvedValue({ success: true, data: [] });
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    vi.mocked(getOwnerDashboardSnapshot).mockResolvedValue({
+      success: true,
+      data: {
+        orders: [],
+        recommendations: [],
+        lostBatchAlerts: [],
+        pendingReturnIds: [],
+        usage: null,
+      },
+    });
   });
 
   afterEach(() => {
@@ -85,20 +100,22 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     );
   });
 
-  it('does not call billable refreshers on ticks while document.hidden', async () => {
+  it('does not call the snapshot on ticks while document.hidden', async () => {
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
 
     render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
 
-    // Mount-time calls already happened (ungated by design); ticks must add none.
-    const recBefore = vi.mocked(getBatchRecommendations).mock.calls.length;
-    const alertsBefore = vi.mocked(getLostBatchAlerts).mock.calls.length;
+    // The mount-time bootstrap call happens once; hidden ticks must add none.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const callsAfterMount = vi.mocked(getOwnerDashboardSnapshot).mock.calls.length;
+    expect(callsAfterMount).toBe(1);
 
-    await act(async () => { vi.advanceTimersByTime(15000); });
-    await act(async () => { vi.advanceTimersByTime(15000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
 
-    expect(vi.mocked(getBatchRecommendations).mock.calls.length).toBe(recBefore);
-    expect(vi.mocked(getLostBatchAlerts).mock.calls.length).toBe(alertsBefore);
+    expect(vi.mocked(getOwnerDashboardSnapshot).mock.calls.length).toBe(callsAfterMount);
   });
 
   it('refreshes immediately when the tab becomes visible again', async () => {
@@ -106,22 +123,30 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
 
     render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
 
-    // Mount-time calls are expected; only the resume path is under test here.
+    await act(async () => {
+      await Promise.resolve();
+    });
     vi.clearAllMocks();
 
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
     });
 
-    expect(getBatchRecommendations).toHaveBeenCalled();
-    expect(getLostBatchAlerts).toHaveBeenCalled();
+    expect(getOwnerDashboardSnapshot).toHaveBeenCalledTimes(1);
   });
 
   it('drops a pending row accepted elsewhere when the tab becomes visible', async () => {
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
-    vi.mocked(getOrdersForOwner).mockResolvedValue({
+    vi.mocked(getOwnerDashboardSnapshot).mockResolvedValue({
       success: true,
-      data: [{ ...staleOrderRow, order_status: 'preparing' }],
+      data: {
+        orders: [{ ...staleOrderRow, order_status: 'preparing' }],
+        recommendations: [],
+        lostBatchAlerts: [],
+        pendingReturnIds: [],
+        usage: null,
+      },
     });
 
     render(
