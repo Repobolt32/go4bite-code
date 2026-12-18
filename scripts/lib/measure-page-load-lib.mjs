@@ -35,9 +35,11 @@ export function parseMeasureArgs(argv) {
     } else if (arg.startsWith('--base-url=')) {
       baseUrl = arg.slice('--base-url='.length);
     } else if (arg === '--runs' && argv[i + 1]) {
-      runs = Math.max(1, Number.parseInt(argv[++i], 10) || 3);
+      const parsedRuns = Number.parseInt(argv[++i], 10);
+      runs = Number.isFinite(parsedRuns) ? Math.max(1, parsedRuns) : 3;
     } else if (arg.startsWith('--runs=')) {
-      runs = Math.max(1, Number.parseInt(arg.slice('--runs='.length), 10) || 3);
+      const parsedRuns = Number.parseInt(arg.slice('--runs='.length), 10);
+      runs = Number.isFinite(parsedRuns) ? Math.max(1, parsedRuns) : 3;
     } else if (arg === '--json') {
       jsonOnly = true;
     } else if (arg === '--no-browser') {
@@ -59,10 +61,10 @@ export function parseMeasureArgs(argv) {
 }
 
 export function deriveAdminSecret(env = process.env) {
-  const override = env.JWT_ADMIN_SECRET?.trim();
+  const override = env.JWT_ADMIN_SECRET;
   if (override) return new TextEncoder().encode(override);
 
-  const jwtSecret = env.JWT_SECRET?.trim();
+  const jwtSecret = env.JWT_SECRET;
   if (!jwtSecret) {
     throw new Error('JWT_SECRET (or JWT_ADMIN_SECRET) is required to mint an admin session.');
   }

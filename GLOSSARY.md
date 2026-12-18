@@ -11,3 +11,8 @@ the business level; how each rule is implemented lives in the code and ADRs.
 | **Outstanding penalty debt** | The part of an applied penalty that the settlement's earnings could not absorb. It is a positive amount the rider owes the owner, recovered from later earnings. |
 | **Applied penalty** | A penalty that a settlement has counted. Each penalty is applied at most once, so it is never deducted twice. |
 | **Carry-forward** | The rule that unabsorbed penalty debt moves into later settlements, where future earnings absorb it before any cash is paid. |
+| **Report range** | An inclusive pair of IST calendar dates selected for an owner report. Start and end dates are both included (equal dates form a single-day range), ranges are capped at 90 days and cannot extend into the future, and missing or invalid selections fall back to the last 7 days (today minus 6 through today, IST). |
+| **Report day** | A single IST calendar date inside a report range, to which non-soft-deleted orders are attributed by creation timestamp converted to IST. Days with no orders appear as zero rows. |
+| **Report revenue** | Sales takings from captured (paid), non-cancelled orders in the period, calculated as order total minus delivery charge (so tax included in order totals is retained while delivery charges are excluded). |
+| **Rider payout** | The sum of rider earnings across delivered orders that have an assigned rider in the report period. |
+| **Net margin** | Gross order total (including delivery charge) of paid, non-cancelled orders minus rider payout for the report period, ensuring delivery charges are never subtracted twice. |

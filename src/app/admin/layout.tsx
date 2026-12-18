@@ -165,6 +165,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     }
   };
 
+  const applyLayoutSnapshotRef = useRef(applyLayoutSnapshot);
+  useEffect(() => {
+    applyLayoutSnapshotRef.current = applyLayoutSnapshot;
+  });
+
   useEffect(() => {
     let cancelled = false;
     const pendingTimers = pendingTimersRef.current;
@@ -174,7 +179,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         const res = await getAdminLayoutSnapshot();
         if (cancelled) return;
         if (res.success && res.data) {
-          applyLayoutSnapshot(res.data, { applySettings: true });
+          applyLayoutSnapshotRef.current(res.data, { applySettings: true });
         } else {
           setSettingsLoading(false);
         }
@@ -192,7 +197,6 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       pendingTimers.forEach((timer) => clearTimeout(timer));
       pendingTimers.clear();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // The orders dashboard owns its own online toggle; mirror its optimistic
@@ -218,7 +222,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       try {
         const res = await getAdminLayoutSnapshot({ includeSettings: false });
         if (!cancelled && res.success && res.data) {
-          applyLayoutSnapshot(res.data, { applySettings: false });
+          applyLayoutSnapshotRef.current(res.data, { applySettings: false });
         }
       } catch (err) {
         if (!cancelled) {

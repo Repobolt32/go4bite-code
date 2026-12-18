@@ -30,7 +30,7 @@ function delayResult<T>(value: T): Promise<T> {
 
 function delayedQuery(result: QueryResult) {
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'gte', 'is', 'or', 'order', 'limit', 'single']) {
+  for (const method of ['select', 'eq', 'gte', 'lt', 'is', 'or', 'order', 'limit', 'range', 'single']) {
     builder[method] = () => builder;
   }
   builder.then = (

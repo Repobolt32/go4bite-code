@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 import { useReportWebVitals } from 'next/web-vitals';
 import { measureNavTransition } from '@/lib/perf';
@@ -41,9 +41,11 @@ export function handleWebVital(metric: WebVitalMetric, route?: string): void {
 
 export function WebVitals() {
   const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
   const initialRef = useRef(true);
 
   useEffect(() => {
+    pathnameRef.current = pathname;
     if (initialRef.current) {
       initialRef.current = false;
       return;
@@ -51,9 +53,11 @@ export function WebVitals() {
     measureNavTransition(pathname);
   }, [pathname]);
 
-  useReportWebVitals((metric) => {
-    handleWebVital(metric as WebVitalMetric, pathname);
-  });
+  const reportVital = useCallback((metric: unknown) => {
+    handleWebVital(metric as WebVitalMetric, pathnameRef.current);
+  }, []);
+
+  useReportWebVitals(reportVital);
 
   return null;
 }

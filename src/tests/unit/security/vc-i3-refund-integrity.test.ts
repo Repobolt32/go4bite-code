@@ -114,13 +114,15 @@ describe('VC-I3: Manual refund status integrity', () => {
     expect(mocks.mockUpdate).not.toHaveBeenCalled();
   });
 
-  it('allows COD orders to update refund status without calling initiateRefund', async () => {
+  it('refuses COD orders server-side: no provider call, no refunded write (#109)', async () => {
     const { updateRefundStatus } = await import('@/app/actions/orderActions');
 
     const orderRow = {
       id: 'order-uuid-3',
       order_status: 'cancelled',
-      // Cash was collected at the door; the owner hands it back manually.
+      // Cash was collected at the door. #109 owner decision: this restaurant
+      // does not do cash/COD refunds, so marking refunded must be refused
+      // server-side rather than handing cash back through a status flip.
       payment_status: 'paid',
       payment_method: 'cod',
     };
@@ -145,6 +147,8 @@ describe('VC-I3: Manual refund status integrity', () => {
     const res = await updateRefundStatus('order-uuid-3', 'refunded');
 
     expect(ownerMocks.initiateRefund).not.toHaveBeenCalled();
-    expect(res.success).toBe(true);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/COD/);
+    expect(mocks.mockUpdate).not.toHaveBeenCalled();
   });
 });

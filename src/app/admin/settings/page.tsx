@@ -20,8 +20,8 @@ export default async function AdminSettingsPage({
     redirect('/admin/settings?tab=delivery');
   }
 
-  const coords = await getRestoCoordinatesFromDb().catch(() => null);
   const activeTab = (['info', 'orders', 'payments', 'password', 'printer', 'delivery', 'security'].includes(raw as string) ? raw : 'info') as SettingsTab;
+  const coords = activeTab === 'info' ? await getRestoCoordinatesFromDb().catch(() => null) : null;
 
   return (
     <div className="space-y-8">

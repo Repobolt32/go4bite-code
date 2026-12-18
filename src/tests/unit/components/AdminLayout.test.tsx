@@ -4,7 +4,6 @@ import AdminLayout from '@/app/admin/layout';
 import { acceptOrder, getAdminLayoutSnapshot } from '@/app/actions/ownerActions';
 import { updateAppSettings } from '@/app/actions/settingsActions';
 import { emitDeliveryStatus } from '@/lib/deliveryStatus';
-import type { Database } from '@/types/database.types';
 
 // Mock useRouter, usePathname
 vi.mock('next/navigation', () => ({

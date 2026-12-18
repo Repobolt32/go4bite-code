@@ -7,6 +7,7 @@ import { markNavClick } from '@/lib/perf';
 const navMock = vi.hoisted(() => ({
   pathname: '/admin/orders',
   report: null as ((metric: unknown) => void) | null,
+  callbacks: [] as Array<(metric: unknown) => void>,
 }));
 
 vi.mock('next/navigation', () => ({
@@ -16,6 +17,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('next/web-vitals', () => ({
   useReportWebVitals: (callback: (metric: unknown) => void) => {
     navMock.report = callback;
+    navMock.callbacks.push(callback);
   },
 }));
 
@@ -164,6 +166,33 @@ describe('WebVitals Telemetry (Step 0)', () => {
         viewport: 'desktop',
       });
       expect(typeof payload.value).toBe('number');
+    });
+
+    it('keeps a stable useReportWebVitals callback reference across pathname changes', () => {
+      vi.stubEnv('NEXT_PUBLIC_WEB_VITALS_SAMPLE_RATE', '1');
+      const beacon = vi.fn(() => true);
+      vi.stubGlobal('navigator', { sendBeacon: beacon });
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      navMock.callbacks = [];
+      navMock.pathname = '/admin/orders';
+
+      const { rerender } = render(createElement(WebVitals));
+      const initialCb = navMock.callbacks[0];
+
+      navMock.pathname = '/admin/menu';
+      rerender(createElement(WebVitals));
+
+      expect(navMock.callbacks.every((cb) => cb === initialCb)).toBe(true);
+      beacon.mockClear();
+      initialCb({
+        id: 'stable-1',
+        name: 'CLS',
+        value: 0.01,
+        rating: 'good',
+        delta: 0.01,
+      });
+      expect(beacon).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(beacon.mock.calls[0][1] as string).route).toBe('/admin/menu');
     });
   });
 });

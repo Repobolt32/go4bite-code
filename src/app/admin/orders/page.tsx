@@ -44,10 +44,9 @@ export default async function AdminOrdersPage({
     .single();
 
   const ordersPromise = Promise.resolve(ordersQuery);
-  const appSettingsPromise = Promise.resolve(appSettingsQuery);
-  // The settings query is already in flight; swallow its rejection only if the
-  // orders query fails first so it never becomes unhandled.
-  appSettingsPromise.catch(() => undefined);
+  // The settings query is already in flight; fall back to null if it rejects
+  // so a transient settings failure never blocks the orders list or leaks unhandled.
+  const appSettingsPromise = Promise.resolve(appSettingsQuery).catch(() => ({ data: null }));
 
   const { data: ordersData, error: ordersError } = await ordersPromise;
   if (cleanQuery && ordersError) console.error('Search error:', ordersError);

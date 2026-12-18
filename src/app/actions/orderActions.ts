@@ -1538,6 +1538,14 @@ export async function updateRefundStatus(orderId: string, status: 'pending' | 'r
         return { success: false, error: 'No refund is due for this order — payment was never captured.' };
       }
 
+      // #109: this restaurant does not do cash/COD refunds. A paid COD order
+      // must never be marked refunded server-side (the UI hides it, but the
+      // server must not rely on the UI).
+      if (order.payment_method === 'cod') {
+        logger.warn(`[updateRefundStatus] FAILURE: COD refund refused for order ${orderId}`);
+        return { success: false, error: 'Cannot mark a COD order refunded — cash refunds are not supported.' };
+      }
+
       if (hasOnlinePayment && allowedPaidStates.includes(order.payment_status ?? '')) {
         // Must delegate to initiateRefund to ensure Razorpay provider refund is executed and verified
         const refundRes = await initiateRefund(orderId);
@@ -1545,6 +1553,53 @@ export async function updateRefundStatus(orderId: string, status: 'pending' | 'r
           logger.error(`[updateRefundStatus] FAILURE: Provider refund failed for order ${orderId}:`, refundRes.error);
           return { success: false, error: refundRes.error || 'Failed to process refund with payment provider' };
         }
+
+        // #109: executeRefund returns success for a merely *submitted*
+        // refund (provider status 'pending') — that only means Razorpay
+        // accepted the request, not that money moved. Re-read the order so
+        // the close-out below uses the post-call provider state, never the
+        // stale pre-call snapshot. A pending refund stays visibly pending
+        // (refund_processing) until the webhook/sweep confirms it.
+        const { data: freshRaw, error: freshErr } = await supabaseAdmin
+          .from('orders')
+          .select('payment_status, refund_status, refunded_amount')
+          .eq('id', orderId)
+          .single();
+        // refunded_amount exists in the DB (20261026000000) but is missing
+        // from the generated types, same gap refundExecution.ts bridges with
+        // OrdersRowPatch. Keep the cast narrow to this re-read.
+        const freshOrder = freshRaw as unknown as {
+          payment_status?: string | null;
+          refund_status?: string | null;
+          refunded_amount?: number | null;
+        } | null;
+        if (freshErr || !freshOrder) {
+          logger.error(`[updateRefundStatus] FAILURE: could not re-read order ${orderId} after provider call`, freshErr);
+          return { success: false, error: 'Refund submitted — status unclear, refresh to check.' };
+        }
+        if (freshOrder.payment_status !== 'refunded') {
+          logger.log(`[updateRefundStatus] Refund for order ${orderId} still ${freshOrder.payment_status} after provider call — leaving pending (not marked refunded).`);
+          revalidatePath('/admin/cancelled-orders');
+          return {
+            success: true,
+            data: {
+              id: orderId,
+              refund_status: 'pending',
+              payment_status: freshOrder.payment_status ?? 'refund_processing',
+            },
+          };
+        }
+        // Provider confirmed. Close with the provider-recorded amount only.
+        const freshAmount = Number(freshOrder.refunded_amount ?? 0);
+        return {
+          success: true,
+          data: {
+            id: orderId,
+            refund_status: 'refunded',
+            payment_status: 'refunded',
+            ...(Number.isFinite(freshAmount) && freshAmount > 0 ? { refunded_amount: freshAmount } : {}),
+          },
+        };
       } else if (order.payment_method !== 'cod' && allowedPaidStates.includes(order.payment_status ?? '') && !order.razorpay_payment_id) {
         return { success: false, error: 'Cannot mark refunded: missing payment provider transaction id' };
       }

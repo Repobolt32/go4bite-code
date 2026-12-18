@@ -206,4 +206,59 @@ describe('OwnerDashboardClient consolidated snapshot', () => {
 
     expect(screen.getByText('Kept Customer')).toBeInTheDocument();
   });
+
+  it('retries includeUsage=1 on the next poll if the initial mount usage read failed', async () => {
+    let callIdx = 0;
+    mocks.fetchMock.mockImplementation(() => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return Promise.resolve(
+          makeSnapshotResponse({
+            failed: { usage: 'Usage unavailable' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        makeSnapshotResponse({
+          usage: {
+            ordersUsed: 10,
+            planId: 'starter',
+            planName: 'Starter',
+            priceINR: 999,
+            includedOrders: 250,
+            unlimited: false,
+            overageOrders: 0,
+            overageChargeINR: 0,
+            priceLocked: false,
+            planExpiry: '2027-03-31',
+            licenseState: 'active',
+            daysUntilExpiry: 14,
+            istDay: 18,
+            istDaysInMonth: 31,
+          },
+        }),
+      );
+    });
+
+    render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('plan-usage-banner')).not.toBeInTheDocument();
+
+    // Tick 1 retries includeUsage=1 because mount usage failed.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    const tick1Url = new URL(snapshotCalls()[1][0] as string, 'http://localhost');
+    expect(tick1Url.searchParams.get('includeUsage')).toBe('1');
+    expect(screen.getByText('14 days left in your trial')).toBeInTheDocument();
+
+    // Tick 2 omits includeUsage=1 once usage loaded successfully.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    const tick2Url = new URL(snapshotCalls()[2][0] as string, 'http://localhost');
+    expect(tick2Url.searchParams.get('includeUsage')).toBeNull();
+  });
 });

@@ -149,6 +149,7 @@ export default function OwnerDashboardClient({
   }, [orders]);
 
   const returnsAbortRef = useRef<AbortController | null>(null);
+  const usageLoadedRef = useRef(false);
 
   const applyAdvisorySections = useCallback(
     (
@@ -181,6 +182,7 @@ export default function OwnerDashboardClient({
         });
       }
       if (sections.usage && !failed?.usage) {
+        usageLoadedRef.current = true;
         setUsage(snapshot.usage ?? null);
       }
     },
@@ -253,7 +255,7 @@ export default function OwnerDashboardClient({
   const refreshDashboardSnapshot = useCallback(
     async (options: { includeOrders?: boolean; includeUsage?: boolean; ignoreBackoff?: boolean } = {}) => {
       const includeOrders = options.includeOrders !== false;
-      const includeUsage = options.includeUsage === true;
+      const includeUsage = options.includeUsage === true || !usageLoadedRef.current;
       if (refreshInFlightRef.current) return;
       if (!options.ignoreBackoff && Date.now() < refreshBackoffUntilRef.current) return;
 
