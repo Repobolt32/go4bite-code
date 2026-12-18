@@ -1,11 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
 import AdminLayout from '@/app/admin/layout';
-import { acceptOrder, getConfirmedOrders } from '@/app/actions/ownerActions';
-import { getAppSettings, updateAppSettings } from '@/app/actions/settingsActions';
-import { getTodayCancelledOrders } from '@/app/actions/adminActions';
+import { acceptOrder, getAdminLayoutSnapshot } from '@/app/actions/ownerActions';
+import { updateAppSettings } from '@/app/actions/settingsActions';
 import { emitDeliveryStatus } from '@/lib/deliveryStatus';
-import type { Database } from '@/types/database.types';
 
 // Mock useRouter, usePathname
 vi.mock('next/navigation', () => ({
@@ -18,16 +16,20 @@ vi.mock('@/app/actions/authActions', () => ({
   logout: vi.fn(),
 }));
 vi.mock('@/app/actions/settingsActions', () => ({
-  getAppSettings: vi.fn().mockResolvedValue({ success: true, data: { delivery_enabled: true } }),
   updateAppSettings: vi.fn().mockResolvedValue({ success: true }),
 }));
 vi.mock('@/app/actions/ownerActions', () => ({
   acceptOrder: vi.fn().mockResolvedValue({ success: true }),
-  getConfirmedOrders: vi.fn().mockResolvedValue({ success: true, data: [] }),
-}));
-vi.mock('@/app/actions/adminActions', () => ({
-  getAdminOrderById: vi.fn().mockResolvedValue(null),
-  getTodayCancelledOrders: vi.fn().mockResolvedValue([]),
+  getAdminLayoutSnapshot: vi.fn().mockResolvedValue({
+    success: true,
+    data: {
+      deliveryEnabled: true,
+      confirmedOrders: [],
+      freeWindowSeconds: 30,
+      cancelledOrders: [],
+      autoCompleted: [],
+    },
+  }),
 }));
 
 vi.mock('@/lib/printing/client', () => ({
@@ -172,10 +174,16 @@ describe('AdminLayout Electron Bell Triggers', () => {
     mockElectronAPI.showBellWindow.mockClear();
     mockElectronAPI.updateTrayBadge.mockClear();
 
-    // Mock initial confirmed orders fetch to return 1 order
-    vi.mocked(getConfirmedOrders).mockResolvedValueOnce({
+    // Mock initial snapshot fetch to return 1 order
+    vi.mocked(getAdminLayoutSnapshot).mockResolvedValueOnce({
       success: true,
-      data: [mockOrderData as unknown as Database['public']['Tables']['orders']['Row']],
+      data: {
+        deliveryEnabled: true,
+        confirmedOrders: [mockOrderData as unknown as never],
+        freeWindowSeconds: 30,
+        cancelledOrders: [],
+        autoCompleted: [],
+      },
     });
 
     await act(async () => {
@@ -227,18 +235,23 @@ describe('AdminLayout Electron Bell Triggers', () => {
       win.electronAPI = mockElectronAPI;
       mockElectronAPI.showBellWindow.mockClear();
 
-      vi.mocked(getConfirmedOrders).mockResolvedValueOnce({
+      vi.mocked(getAdminLayoutSnapshot).mockResolvedValueOnce({
         success: true,
-        data: [
-          {
-            ...mockOrderData,
-            // Created 10 minutes ago, paid 20 seconds ago: only the payment
-            // anchor can keep this order inside the window.
-            created_at: '2026-12-06T09:50:00.000Z',
-            paid_at: '2026-12-06T09:59:40.000Z',
-          } as unknown as Database['public']['Tables']['orders']['Row'],
-        ],
-        freeWindowSeconds: 30,
+        data: {
+          deliveryEnabled: true,
+          confirmedOrders: [
+            {
+              ...mockOrderData,
+              // Created 10 minutes ago, paid 20 seconds ago: only the payment
+              // anchor can keep this order inside the window.
+              created_at: '2026-12-06T09:50:00.000Z',
+              paid_at: '2026-12-06T09:59:40.000Z',
+            } as unknown as never,
+          ],
+          freeWindowSeconds: 30,
+          cancelledOrders: [],
+          autoCompleted: [],
+        },
       });
 
       await act(async () => {
@@ -280,16 +293,21 @@ describe('AdminLayout Electron Bell Triggers', () => {
       win.electronAPI = mockElectronAPI;
       mockElectronAPI.showBellWindow.mockClear();
 
-      vi.mocked(getConfirmedOrders).mockResolvedValueOnce({
+      vi.mocked(getAdminLayoutSnapshot).mockResolvedValueOnce({
         success: true,
-        data: [
-          {
-            ...mockOrderData,
-            created_at: '2026-12-06T09:40:00.000Z',
-            paid_at: '2026-12-06T09:59:15.000Z', // 45 s ago
-          } as unknown as Database['public']['Tables']['orders']['Row'],
-        ],
-        freeWindowSeconds: 60,
+        data: {
+          deliveryEnabled: true,
+          confirmedOrders: [
+            {
+              ...mockOrderData,
+              created_at: '2026-12-06T09:40:00.000Z',
+              paid_at: '2026-12-06T09:59:15.000Z', // 45 s ago
+            } as unknown as never,
+          ],
+          freeWindowSeconds: 60,
+          cancelledOrders: [],
+          autoCompleted: [],
+        },
       });
 
       await act(async () => {
@@ -329,11 +347,16 @@ class MockAudio {
 
 let audioInstances: MockAudio[] = [];
 
-function mockConfirmedOrderOnce() {
-  vi.mocked(getConfirmedOrders).mockResolvedValueOnce({
+function mockConfirmedOrderOnce(deliveryEnabled = true) {
+  vi.mocked(getAdminLayoutSnapshot).mockResolvedValueOnce({
     success: true,
-    data: [mockOrderData as unknown as Database['public']['Tables']['orders']['Row']],
-    freeWindowSeconds: 30,
+    data: {
+      deliveryEnabled,
+      confirmedOrders: [mockOrderData as unknown as never],
+      freeWindowSeconds: 30,
+      cancelledOrders: [],
+      autoCompleted: [],
+    },
   });
 }
 
@@ -354,11 +377,16 @@ describe('AdminLayout owner bell online state', () => {
     audioInstances = [];
     vi.stubGlobal('Audio', MockAudio);
     delete (window as unknown as Record<string, unknown>).electronAPI;
-    vi.mocked(getConfirmedOrders).mockResolvedValue({ success: true, data: [] });
-    vi.mocked(getAppSettings).mockResolvedValue({
+    vi.mocked(getAdminLayoutSnapshot).mockResolvedValue({
       success: true,
-      data: { delivery_enabled: true },
-    } as unknown as Awaited<ReturnType<typeof getAppSettings>>);
+      data: {
+        deliveryEnabled: true,
+        confirmedOrders: [],
+        freeWindowSeconds: 30,
+        cancelledOrders: [],
+        autoCompleted: [],
+      },
+    });
     vi.mocked(updateAppSettings).mockResolvedValue({ success: true });
     vi.mocked(acceptOrder).mockResolvedValue({
       success: true,
@@ -449,24 +477,57 @@ describe('AdminLayout owner bell online state', () => {
         await Promise.resolve();
       });
 
-      // The mount-time load is not a poll; timer ticks must stay quiet.
-      expect(getConfirmedOrders).toHaveBeenCalled();
-      vi.mocked(getConfirmedOrders).mockClear();
-      vi.mocked(getTodayCancelledOrders).mockClear();
+      // The mount-time load calls the consolidated snapshot once; timer ticks stay quiet.
+      expect(getAdminLayoutSnapshot).toHaveBeenCalledTimes(1);
+      vi.mocked(getAdminLayoutSnapshot).mockClear();
 
       await act(async () => {
         vi.advanceTimersByTime(30_000);
       });
 
-      expect(getConfirmedOrders).not.toHaveBeenCalled();
-      expect(getTodayCancelledOrders).not.toHaveBeenCalled();
+      expect(getAdminLayoutSnapshot).not.toHaveBeenCalled();
 
       hiddenSpy.mockReturnValue(false);
       await act(async () => {
         document.dispatchEvent(new Event('visibilitychange'));
       });
 
-      expect(getConfirmedOrders).toHaveBeenCalled();
+      expect(getAdminLayoutSnapshot).toHaveBeenCalledTimes(1);
+      expect(getAdminLayoutSnapshot).toHaveBeenCalledWith({ includeSettings: false });
+    } finally {
+      hiddenSpy.mockRestore();
+    }
+  });
+
+  it('makes one snapshot call on mount and one per 15s poll tick when visible and online', async () => {
+    vi.useFakeTimers();
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    try {
+      await act(async () => {
+        render(
+          <AdminLayout>
+            <div data-testid="admin-child">Dashboard Content</div>
+          </AdminLayout>,
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(getAdminLayoutSnapshot).toHaveBeenCalledTimes(1);
+      expect(getAdminLayoutSnapshot).toHaveBeenNthCalledWith(1);
+      vi.mocked(getAdminLayoutSnapshot).mockClear();
+
+      await act(async () => {
+        vi.advanceTimersByTime(15_000);
+      });
+      expect(getAdminLayoutSnapshot).toHaveBeenCalledTimes(1);
+      expect(getAdminLayoutSnapshot).toHaveBeenLastCalledWith({ includeSettings: false });
+
+      await act(async () => {
+        vi.advanceTimersByTime(15_000);
+      });
+      expect(getAdminLayoutSnapshot).toHaveBeenCalledTimes(2);
     } finally {
       hiddenSpy.mockRestore();
     }
@@ -474,11 +535,7 @@ describe('AdminLayout owner bell online state', () => {
 
   it('does not ring or poll while the owner is offline', async () => {
     vi.useFakeTimers();
-    vi.mocked(getAppSettings).mockResolvedValueOnce({
-      success: true,
-      data: { delivery_enabled: false },
-    } as unknown as Awaited<ReturnType<typeof getAppSettings>>);
-    mockConfirmedOrderOnce();
+    mockConfirmedOrderOnce(false);
 
     try {
       await act(async () => {
@@ -496,11 +553,11 @@ describe('AdminLayout owner bell online state', () => {
       expect(screen.getByTestId('new-order-popup')).toBeInTheDocument();
       expect(audioInstances).toHaveLength(0);
 
-      vi.mocked(getConfirmedOrders).mockClear();
+      vi.mocked(getAdminLayoutSnapshot).mockClear();
       await act(async () => {
         vi.advanceTimersByTime(30_000);
       });
-      expect(getConfirmedOrders).not.toHaveBeenCalled();
+      expect(getAdminLayoutSnapshot).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -509,11 +566,7 @@ describe('AdminLayout owner bell online state', () => {
   it('hides the Electron bell while offline but keeps the tray badge', async () => {
     const win = window as unknown as { electronAPI: typeof mockElectronAPI };
     win.electronAPI = mockElectronAPI;
-    vi.mocked(getAppSettings).mockResolvedValueOnce({
-      success: true,
-      data: { delivery_enabled: false },
-    } as unknown as Awaited<ReturnType<typeof getAppSettings>>);
-    mockConfirmedOrderOnce();
+    mockConfirmedOrderOnce(false);
 
     await act(async () => {
       render(

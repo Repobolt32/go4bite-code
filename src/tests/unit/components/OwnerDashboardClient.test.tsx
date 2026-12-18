@@ -184,10 +184,19 @@ describe('OwnerDashboardClient', () => {
 
     const configureFetch = (pendingReturnIds: string[] = []) => {
       mocks.fetchMock.mockImplementation((url: string) => {
-        if (url === '/api/admin/pending-returns') {
+        if (String(url).startsWith('/api/admin/dashboard-snapshot')) {
           return Promise.resolve({
             ok: true,
-            json: async () => ({ success: true, data: pendingReturnIds }),
+            json: async () => ({
+              success: true,
+              data: {
+                orders: [],
+                recommendations: [],
+                lostBatchAlerts: [],
+                pendingReturnIds,
+                usage: null,
+              },
+            }),
           });
         }
         if (url.startsWith('/api/admin/riders/')) {

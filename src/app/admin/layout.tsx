@@ -27,8 +27,7 @@ import {
 import Link from 'next/link';
 import AdminSearchBar from '@/components/admin/AdminSearchBar';
 import HealthBanner from '@/components/admin/HealthBanner';
-import { getTodayCancelledOrders } from '@/app/actions/adminActions';
-import { getConfirmedOrders, getAutoCompletedOrders, type AutoCompletedOrder } from '@/app/actions/ownerActions';
+import { getAdminLayoutSnapshot, type AutoCompletedOrder } from '@/app/actions/ownerActions';
 import { Database } from '@/types/database.types';
 import { toOrderRecord, type OrderRecord } from '@/types/orders';
 import BellNotification from '@/components/owner/BellNotification';
@@ -136,49 +135,68 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     }
   };
 
-  const fetchSettings = async () => {
-    const { getAppSettings } = await import('@/app/actions/settingsActions');
-    const result = await getAppSettings();
-    if (result.success && result.data) {
-      setDeliveryEnabled(result.data.delivery_enabled ?? true);
+  const applyLayoutSnapshot = (
+    data: NonNullable<Awaited<ReturnType<typeof getAdminLayoutSnapshot>>['data']>,
+    options: { applySettings: boolean },
+  ) => {
+    const failed = data.failed;
+    if (options.applySettings) {
+      if (!failed?.settings) {
+        setDeliveryEnabled(data.deliveryEnabled);
+      }
+      setSettingsLoading(false);
     }
-    setSettingsLoading(false);
+    if (!failed?.confirmedOrders) {
+      const windowSeconds = data.freeWindowSeconds ?? freeWindowSecondsRef.current;
+      freeWindowSecondsRef.current = windowSeconds;
+      data.confirmedOrders.map(toOrderRecord).forEach((order) => processConfirmedOrder(order, windowSeconds));
+    }
+    if (!failed?.cancelledOrders) {
+      setCancelledOrders((prev) =>
+        listsEqualById(prev, data.cancelledOrders as unknown as { id: string }[])
+          ? prev
+          : (data.cancelledOrders as unknown as OrderRow[]),
+      );
+    }
+    if (!failed?.autoCompleted) {
+      setAutoCompleted((prev) =>
+        listsEqualById(prev, data.autoCompleted) ? prev : data.autoCompleted,
+      );
+    }
   };
 
-  const fetchTodayCancelledOrders = async () => {
-    try {
-      const data = await getTodayCancelledOrders();
-      if (data) {
-        setCancelledOrders(data);
-      }
-    } catch (err) {
-      logger.error('[AdminLayout] Failed to fetch today cancelled orders:', err);
-    }
-  };
-
-  const fetchConfirmedOrders = async () => {
-    try {
-      const res = await getConfirmedOrders();
-      if (res.success && res.data) {
-        const windowSeconds = res.freeWindowSeconds ?? freeWindowSecondsRef.current;
-        freeWindowSecondsRef.current = windowSeconds;
-        res.data.map(toOrderRecord).forEach((order) => processConfirmedOrder(order, windowSeconds));
-      }
-    } catch (err) {
-      logger.error('[AdminLayout] Failed to fetch confirmed orders:', err);
-    }
-  };
+  const applyLayoutSnapshotRef = useRef(applyLayoutSnapshot);
+  useEffect(() => {
+    applyLayoutSnapshotRef.current = applyLayoutSnapshot;
+  });
 
   useEffect(() => {
+    let cancelled = false;
     const pendingTimers = pendingTimersRef.current;
-    fetchSettings();
-    fetchTodayCancelledOrders();
-    fetchConfirmedOrders();
+
+    const loadInitialSnapshot = async () => {
+      try {
+        const res = await getAdminLayoutSnapshot();
+        if (cancelled) return;
+        if (res.success && res.data) {
+          applyLayoutSnapshotRef.current(res.data, { applySettings: true });
+        } else {
+          setSettingsLoading(false);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          logger.error('[AdminLayout] Failed to load layout snapshot:', err);
+          setSettingsLoading(false);
+        }
+      }
+    };
+
+    void loadInitialSnapshot();
     return () => {
+      cancelled = true;
       pendingTimers.forEach((timer) => clearTimeout(timer));
       pendingTimers.clear();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // The orders dashboard owns its own online toggle; mirror its optimistic
@@ -201,27 +219,15 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       // the dashboard hidden (backgroundThrottling is disabled in main.js).
       if (document.hidden && !getIsElectron()) return;
 
-      const res = await getConfirmedOrders();
-      if (!cancelled && res.success && res.data) {
-        const windowSeconds = res.freeWindowSeconds ?? freeWindowSecondsRef.current;
-        freeWindowSecondsRef.current = windowSeconds;
-        res.data.map(toOrderRecord).forEach((order) => processConfirmedOrder(order, windowSeconds));
-      }
-      if (!cancelled) {
-        try {
-          const cancelledData = await getTodayCancelledOrders();
-          if (!cancelled && cancelledData) {
-            setCancelledOrders((prev) => listsEqualById(prev, cancelledData as unknown as { id: string }[]) ? prev : (cancelledData as unknown as OrderRow[]));
-          }
-        } catch {}
-      }
-      if (!cancelled) {
-        try {
-          const autoRows = await getAutoCompletedOrders();
-          if (!cancelled) {
-            setAutoCompleted((prev) => listsEqualById(prev, autoRows) ? prev : autoRows);
-          }
-        } catch {}
+      try {
+        const res = await getAdminLayoutSnapshot({ includeSettings: false });
+        if (!cancelled && res.success && res.data) {
+          applyLayoutSnapshotRef.current(res.data, { applySettings: false });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          logger.error('[AdminLayout] Failed to poll layout snapshot:', err);
+        }
       }
     };
 

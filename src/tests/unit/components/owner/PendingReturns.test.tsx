@@ -99,10 +99,19 @@ const fetchMock = vi.fn();
 
 function stubPendingReturns(ids: string[]) {
   fetchMock.mockImplementation((url: string) => {
-    if (url === '/api/admin/pending-returns') {
+    if (String(url).startsWith('/api/admin/dashboard-snapshot')) {
       return Promise.resolve({
         ok: true,
-        json: async () => ({ success: true, data: ids }),
+        json: async () => ({
+          success: true,
+          data: {
+            orders: [],
+            recommendations: [],
+            lostBatchAlerts: [],
+            pendingReturnIds: ids,
+            usage: null,
+          },
+        }),
       });
     }
     return Promise.resolve({
@@ -133,7 +142,7 @@ describe('PendingReturns — Food Returns section + kitchen wiring', () => {
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/admin/pending-returns',
+        '/api/admin/dashboard-snapshot?includeOrders=0&includeUsage=1',
         expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
       ),
     );
@@ -154,7 +163,7 @@ describe('PendingReturns — Food Returns section + kitchen wiring', () => {
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/admin/pending-returns',
+        '/api/admin/dashboard-snapshot?includeOrders=0&includeUsage=1',
         expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
       ),
     );
@@ -187,7 +196,7 @@ describe('PendingReturns — Food Returns section + kitchen wiring', () => {
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/admin/pending-returns',
+        '/api/admin/dashboard-snapshot?includeOrders=0&includeUsage=1',
         expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
       ),
     );

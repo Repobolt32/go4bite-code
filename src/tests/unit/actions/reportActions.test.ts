@@ -61,6 +61,7 @@ describe('reportActions', () => {
     const result = await getDailyReport();
     expect(result.success).toBe(false);
     expect(result.error).toBe('Unauthorized');
+    expect(mocks.mockFrom).not.toHaveBeenCalled();
   });
 
   it('defaults to last 7 days (today - 6 through today IST) with zero-filled ascending days when called with no arguments', async () => {

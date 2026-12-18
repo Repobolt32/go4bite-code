@@ -116,4 +116,10 @@ describe('PlanUsageBanner', () => {
     expect(screen.queryByTestId('banner-renewal-upi')).not.toBeInTheDocument();
     expect(screen.queryByTestId('banner-renewal-wa')).not.toBeInTheDocument();
   });
+
+  it('uses snapshot-provided usage without invoking getMonthlyUsage when snapshotManaged is true', () => {
+    render(<PlanUsageBanner usage={{ ...baseData, daysUntilExpiry: 12 }} snapshotManaged={true} />);
+    expect(screen.getByText('12 days left in your trial')).toBeInTheDocument();
+    expect(mocks.getMonthlyUsage).not.toHaveBeenCalled();
+  });
 });

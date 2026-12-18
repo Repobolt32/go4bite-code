@@ -112,8 +112,20 @@ const mergeAlert = {
 
 function stubAlertEndpoints(alerts: unknown[]) {
   mocks.fetchMock.mockImplementation((url: string) => {
-    if (url === '/api/admin/lost-batch-alerts') {
-      return Promise.resolve({ ok: true, json: async () => ({ success: true, data: alerts }) });
+    if (String(url).startsWith('/api/admin/dashboard-snapshot')) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            orders: [],
+            recommendations: [],
+            lostBatchAlerts: alerts,
+            pendingReturnIds: [],
+            usage: null,
+          },
+        }),
+      });
     }
     if (url.startsWith('/api/admin/riders/')) {
       return Promise.resolve({
@@ -156,11 +168,7 @@ describe('OwnerDashboardClient lost-batch alerts', () => {
 
     expect(await screen.findByText(/Solo ₹34\+₹39 → Trip ₹65/)).toBeDefined();
     expect(mocks.fetchMock).toHaveBeenCalledWith(
-      '/api/admin/lost-batch-alerts',
-      expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
-    );
-    expect(mocks.fetchMock).toHaveBeenCalledWith(
-      '/api/admin/batch-recommendations',
+      '/api/admin/dashboard-snapshot?includeOrders=0&includeUsage=1',
       expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
     );
     expect(mocks.mockGetLostBatchAlerts).not.toHaveBeenCalled();

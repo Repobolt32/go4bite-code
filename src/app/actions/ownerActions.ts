@@ -33,12 +33,11 @@ import {
 } from '@/lib/ownerOrderDetailsRead';
 import { logger } from '@/lib/logger';
 import {
-  CANCEL_FREE_WINDOW_SECONDS,
   ORDER_NOT_RELEASED_ERROR,
   RETURN_FORCE_CLOSE_MINUTES,
   isReleasedForOwner,
 } from '@/lib/cancellation';
-import { OWNER_ORDER_COLUMNS, type OwnerOrderRow } from '@/lib/ownerOrderColumns';
+import type { OwnerOrderRow } from '@/lib/ownerOrderColumns';
 import { envInt } from '@/lib/envNumber';
 import { executeRefund } from '@/lib/refundExecution';
 import { runRefundRecovery } from '@/lib/refundRecovery';
@@ -48,6 +47,20 @@ import { fetchTripRouteCached, tripRouteKey } from '@/lib/tripRouteCache';
 import { mintPickupCode } from '@/lib/pickupCode';
 import { dissolveBatchForOrder } from '@/lib/batchDissolution';
 import { calculateRiderPayout } from '@/lib/riderPayout';
+import {
+  readOwnerDashboardSnapshot,
+  type OwnerDashboardSnapshotData,
+  type OwnerDashboardSnapshotOptions,
+  type OwnerDashboardSnapshotResult,
+} from '@/lib/ownerDashboardRead';
+import {
+  readAdminLayoutSnapshot,
+  readAutoCompletedOrders,
+  readConfirmedOrders,
+  type AdminLayoutSnapshotData,
+  type AdminLayoutSnapshotOptions,
+  type AutoCompletedOrderRow,
+} from '@/lib/adminLayoutRead';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { computeSettlementBreakdown, hasSettlementActivity } from '@/lib/riderPayout';
 
@@ -823,26 +836,14 @@ export async function getLostBatchAlerts(): Promise<{
   return readLostBatchAlerts((...args) => resolveBatchGate(...args));
 }
 
-export interface AutoCompletedOrder {
-  id: string;
-  auto_completed_at: string;
-}
+export type AutoCompletedOrder = AutoCompletedOrderRow;
 
 export async function getAutoCompletedOrders(): Promise<AutoCompletedOrder[]> {
   try {
     const auth = await verifyAdminSession();
     if (!auth.success) return [];
-    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const { data, error } = await supabaseAdmin
-      .from('orders')
-      .select('id, auto_completed_at')
-      .not('auto_completed_at', 'is', null)
-      .gte('auto_completed_at', since)
-      .order('auto_completed_at', { ascending: false })
-      .limit(10);
-
-    if (error) return [];
-    return (data as AutoCompletedOrder[]) ?? [];
+    const res = await readAutoCompletedOrders();
+    return res.success ? (res.data ?? []) : [];
   } catch {
     return [];
   }
@@ -1205,6 +1206,30 @@ export async function updatePrepTime(minutes: number) {
   return { success: true };
 }
 
+export type {
+  OwnerDashboardSnapshotData,
+  OwnerDashboardSnapshotOptions,
+  OwnerDashboardSnapshotResult,
+};
+
+/**
+ * Consolidated orders-dashboard read: one admin session check, then all
+ * independent reads (orders, recommendations, lost-batch alerts, pending
+ * returns, plan usage) run in parallel.
+ */
+export async function getOwnerDashboardSnapshot(
+  options: OwnerDashboardSnapshotOptions = {},
+): Promise<OwnerDashboardSnapshotResult> {
+  try {
+    const auth = await verifyAdminSession();
+    if (!auth.success) return { success: false, error: auth.error ?? 'Unauthorized' };
+    return await readOwnerDashboardSnapshot(options);
+  } catch (err) {
+    logger.error('[getOwnerDashboardSnapshot] failed:', err);
+    return { success: false, error: 'Failed to load dashboard snapshot' };
+  }
+}
+
 export async function getOrdersForOwner(
   statusFilter?: string,
   query?: string,
@@ -1225,20 +1250,27 @@ export async function getConfirmedOrders(): Promise<{
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
-  const { data } = await supabaseAdmin
-    .from('orders')
-    .select(OWNER_ORDER_COLUMNS)
-    .is('deleted_at', null)
-    .eq('order_status', 'confirmed')
-    .order('created_at', { ascending: true });
+  return readConfirmedOrders();
+}
 
-  // Same release rule as the owner list — the bell/ring and the Accept
-  // button become available at the same moment (issue #40).
-  const nowMs = Date.now();
-  const typedData = (data ?? []) as unknown as OwnerOrderRow[];
-  const rows = typedData.filter((order) => isReleasedForOwner(order, nowMs));
+export type { AdminLayoutSnapshotData, AdminLayoutSnapshotOptions };
 
-  return { success: true, data: rows, freeWindowSeconds: CANCEL_FREE_WINDOW_SECONDS };
+/**
+ * Consolidated admin-layout read: one admin session check, then delivery
+ * setting, confirmed orders, today's cancelled orders, and auto-completed
+ * orders run in parallel.
+ */
+export async function getAdminLayoutSnapshot(
+  options: AdminLayoutSnapshotOptions = {},
+): Promise<{ success: boolean; data?: AdminLayoutSnapshotData; error?: string }> {
+  try {
+    const auth = await verifyAdminSession();
+    if (!auth.success) return { success: false, error: auth.error ?? 'Unauthorized' };
+    return await readAdminLayoutSnapshot(options);
+  } catch (err) {
+    logger.error('[getAdminLayoutSnapshot] failed:', err);
+    return { success: false, error: 'Failed to load admin layout snapshot' };
+  }
 }
 
 export async function getWeeklyRiderPayouts() {

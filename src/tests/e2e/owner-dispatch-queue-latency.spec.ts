@@ -10,7 +10,7 @@ import { expect, newAdminContext, test, type GeoPoint } from './support/fixtures
 
 /**
  * Regression for #157 / #158:
- * Background owner order refresh (`GET /api/admin/orders`) must not contend on
+ * Background owner dashboard refresh (`GET /api/admin/dashboard-snapshot`) must not contend on
  * the Next.js Server Action queue with owner mutations such as Manual dispatch.
  * Holding the background refresh in-flight for 9s must still allow Manual
  * dispatch to complete and surface its success toast within 2.5s.
@@ -58,8 +58,10 @@ test.describe('Owner dispatch queue latency @smoke', () => {
     let heldCount = 0;
 
     try {
-      await ownerPage.route('**/api/admin/orders*', async (route) => {
-        if (route.request().method() === 'GET' && heldCount === 0) {
+      await ownerPage.route('**/api/admin/dashboard-snapshot*', async (route) => {
+        const reqUrl = route.request().url();
+        const isOrdersRefresh = !reqUrl.includes('includeOrders=0');
+        if (route.request().method() === 'GET' && isOrdersRefresh && heldCount === 0) {
           heldCount += 1;
           markRefreshInFlight();
           await Promise.race([
@@ -83,7 +85,7 @@ test.describe('Owner dispatch queue latency @smoke', () => {
       await refreshInFlight;
       expect(heldCount).toBe(1);
 
-      // With GET /api/admin/orders held open, Manual dispatch must not queue behind it.
+      // With GET /api/admin/dashboard-snapshot held open, Manual dispatch must not queue behind it.
       await card.getByRole('button', { name: /Manual dispatch/i }).click();
       await expect(
         ownerPage.getByText('Manual dispatch recorded - no rider assigned')

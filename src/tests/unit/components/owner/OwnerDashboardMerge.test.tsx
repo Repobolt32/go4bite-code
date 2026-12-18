@@ -79,7 +79,10 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
     vi.clearAllMocks();
     mocks.fetchMock.mockResolvedValue({
       ok: true,
-      json: async () => ({ success: true, data: [] }),
+      json: async () => ({
+        success: true,
+        data: { orders: [], recommendations: [], lostBatchAlerts: [], pendingReturnIds: [], usage: null },
+      }),
     });
     vi.stubGlobal('fetch', mocks.fetchMock);
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
@@ -124,24 +127,44 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
 
     const orderResponses = [order1Ready, order3New];
     mocks.fetchMock.mockImplementation((url: string) => {
-      if (url === '/api/admin/orders' || url.startsWith('/api/admin/orders?')) {
+      const isOrderTick =
+        String(url).startsWith('/api/admin/dashboard-snapshot') &&
+        !String(url).includes('includeOrders=0');
+      if (isOrderTick) {
         const nextRow = orderResponses.shift();
         return Promise.resolve({
           ok: true,
-          json: async () => ({ success: true, data: nextRow ? [nextRow] : [] }),
+          json: async () => ({
+            success: true,
+            data: {
+              orders: nextRow ? [nextRow] : [],
+              recommendations: [],
+              lostBatchAlerts: [],
+              pendingReturnIds: [],
+              usage: null,
+            },
+          }),
         });
       }
       return Promise.resolve({
         ok: true,
-        json: async () => ({ success: true, data: [] }),
+        json: async () => ({
+          success: true,
+          data: { orders: [], recommendations: [], lostBatchAlerts: [], pendingReturnIds: [], usage: null },
+        }),
       });
     });
     const orderCalls = () =>
       mocks.fetchMock.mock.calls.filter(
-        ([url]) => String(url) === '/api/admin/orders' || String(url).startsWith('/api/admin/orders?'),
+        ([url]) =>
+          String(url).startsWith('/api/admin/dashboard-snapshot') &&
+          !String(url).includes('includeOrders=0'),
       );
 
     render(<OwnerDashboardClient initialOrders={[order1, order2]} initialOnlineStatus={true} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     expect(screen.getByText('Alice Initial')).toBeInTheDocument();
     expect(screen.getByText('Bob Steady')).toBeInTheDocument();
@@ -154,7 +177,7 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
     expect(orderCalls()).toHaveLength(1);
     expect(mocks.getOrdersForOwner).not.toHaveBeenCalled();
     const firstUrl = new URL(orderCalls()[0][0] as string, 'http://localhost');
-    expect(firstUrl.pathname).toBe('/api/admin/orders');
+    expect(firstUrl.pathname).toBe('/api/admin/dashboard-snapshot');
     expect(firstUrl.searchParams.get('since')).toBeTruthy();
     expect(orderCalls()[0][1]).toEqual(
       expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),

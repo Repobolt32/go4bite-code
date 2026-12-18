@@ -71,21 +71,35 @@ const staleOrderRow = {
   updated_at: new Date().toISOString(),
 } as unknown as OrderRow;
 
-function isOrdersListUrl(url: string) {
-  return url === '/api/admin/orders' || url.startsWith('/api/admin/orders?');
+function isSnapshotUrl(url: string) {
+  return url === '/api/admin/dashboard-snapshot' || url.startsWith('/api/admin/dashboard-snapshot?');
+}
+
+function isOrdersTickSnapshot(url: string) {
+  return isSnapshotUrl(url) && !url.includes('includeOrders=0');
 }
 
 function callsFor(prefix: string) {
-  if (prefix === '/api/admin/orders') {
-    return mocks.fetchMock.mock.calls.filter(([url]) => isOrdersListUrl(String(url)));
+  if (prefix === '/api/admin/dashboard-snapshot:orders') {
+    return mocks.fetchMock.mock.calls.filter(([url]) => isOrdersTickSnapshot(String(url)));
   }
   return mocks.fetchMock.mock.calls.filter(([url]) => String(url).startsWith(prefix));
 }
 
-function emptyOk() {
+function emptyOk(overrides: Record<string, unknown> = {}) {
   return Promise.resolve({
     ok: true,
-    json: async () => ({ success: true, data: [] }),
+    json: async () => ({
+      success: true,
+      data: {
+        orders: [],
+        recommendations: [],
+        lostBatchAlerts: [],
+        pendingReturnIds: [],
+        usage: null,
+        ...overrides,
+      },
+    }),
   });
 }
 
@@ -159,10 +173,7 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
       await Promise.resolve();
     });
 
-    expect(callsFor('/api/admin/orders').length).toBe(1);
-    expect(callsFor('/api/admin/batch-recommendations').length).toBe(1);
-    expect(callsFor('/api/admin/lost-batch-alerts').length).toBe(1);
-    expect(callsFor('/api/admin/pending-returns').length).toBe(1);
+    expect(callsFor('/api/admin/dashboard-snapshot').length).toBe(1);
     expect(getBatchRecommendations).not.toHaveBeenCalled();
     expect(getLostBatchAlerts).not.toHaveBeenCalled();
     expect(getPendingReturnOrderIds).not.toHaveBeenCalled();
@@ -171,14 +182,8 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
   it('drops a pending row accepted elsewhere when the tab becomes visible', async () => {
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
     mocks.fetchMock.mockImplementation((url: string) => {
-      if (isOrdersListUrl(url)) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            success: true,
-            data: [{ ...staleOrderRow, order_status: 'preparing' }],
-          }),
-        });
+      if (isOrdersTickSnapshot(url)) {
+        return emptyOk({ orders: [{ ...staleOrderRow, order_status: 'preparing' }] });
       }
       return emptyOk();
     });
@@ -189,6 +194,9 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
         initialOnlineStatus={true}
       />,
     );
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     expect(screen.getByRole('button', { name: /accept/i })).toBeInTheDocument();
 
@@ -197,8 +205,8 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
       await Promise.resolve();
     });
 
-    expect(callsFor('/api/admin/orders')[0]).toEqual([
-      expect.stringMatching(/^\/api\/admin\/orders/),
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')[0]).toEqual([
+      expect.stringMatching(/^\/api\/admin\/dashboard-snapshot/),
       expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
     ]);
     expect(getOrdersForOwner).not.toHaveBeenCalled();
@@ -232,7 +240,7 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     let resolvePending!: (value: unknown) => void;
     let ordersCalls = 0;
     mocks.fetchMock.mockImplementation((url: string) => {
-      if (isOrdersListUrl(url)) {
+      if (isOrdersTickSnapshot(url)) {
         ordersCalls += 1;
         if (ordersCalls === 1) {
           return new Promise((resolve) => {
@@ -248,36 +256,36 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
       await Promise.resolve();
     });
 
-    // First poll tick starts an in-flight /api/admin/orders request.
+    // First poll tick starts an in-flight /api/admin/dashboard-snapshot request.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(1);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(1);
 
     // Overlapping visibilitychange while still in-flight must not start a second request.
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
       await Promise.resolve();
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(1);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(1);
 
     // Resolving the in-flight request frees the single-flight guard for the next tick.
     await act(async () => {
-      resolvePending({ ok: true, json: async () => ({ success: true, data: [] }) });
+      resolvePending(await emptyOk());
       await Promise.resolve();
     });
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(2);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(2);
   });
 
-  it('aborts a hanging orders fetch after 10s, keeps current orders, and shows no error toast', async () => {
+  it('aborts a hanging snapshot fetch after 10s, keeps current orders, and shows no error toast', async () => {
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
     let capturedSignal: AbortSignal | undefined;
     mocks.fetchMock.mockImplementation((url: string, init?: RequestInit) => {
-      if (isOrdersListUrl(url)) {
+      if (isOrdersTickSnapshot(url)) {
         capturedSignal = init?.signal ?? undefined;
         return new Promise((_resolve, reject) => {
           capturedSignal?.addEventListener('abort', () => {
@@ -294,11 +302,14 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
         initialOnlineStatus={true}
       />,
     );
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(1);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(1);
     expect(capturedSignal?.aborted).toBe(false);
 
     await act(async () => {
@@ -325,7 +336,7 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
       () => emptyOk(),
     ];
     mocks.fetchMock.mockImplementation((url: string) => {
-      if (isOrdersListUrl(url)) {
+      if (isOrdersTickSnapshot(url)) {
         const next = orderResponses.shift();
         return next ? next() : emptyOk();
       }
@@ -338,12 +349,15 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
         initialOnlineStatus={true}
       />,
     );
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     // t=15s: Poll 1 fails (streak=1, backoff=30s -> next eligible at t=45s).
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(1);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(1);
     expect(screen.getByText('Stale Customer')).toBeInTheDocument();
     expect(mocks.toastPush).not.toHaveBeenCalled();
 
@@ -351,55 +365,55 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(1);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(1);
 
     // t=45s: Poll 2 retries and fails (streak=2, backoff=60s -> next eligible at t=105s).
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(2);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(2);
 
     // t=60s, 75s, 90s: skipped during 60s backoff.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(45000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(2);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(2);
 
     // t=105s: Poll 3 retries and fails (streak=3, backoff=120s -> next eligible at t=225s).
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(3);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(3);
 
     // t=120s..210s: skipped during 120s backoff.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(105000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(3);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(3);
 
     // t=225s: Poll 4 retries and fails (streak=4, capped at 120s -> next eligible at t=345s).
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(4);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(4);
 
     // t=240s..330s: skipped during capped 120s backoff.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(105000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(4);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(4);
 
     // t=345s: Poll 5 succeeds and resets backoff.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(5);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(5);
 
     // t=360s: Poll 6 resumes healthy 15s cadence immediately.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(6);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(6);
     expect(mocks.toastPush).not.toHaveBeenCalled();
   });
 
@@ -407,25 +421,11 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
     const orderResponses: Array<() => Promise<unknown>> = [
       () => Promise.resolve({ ok: false, status: 500 }),
-      () =>
-        Promise.resolve({
-          ok: true,
-          json: async () => ({
-            success: true,
-            data: [{ ...staleOrderRow, order_status: 'preparing' }],
-          }),
-        }),
-      () =>
-        Promise.resolve({
-          ok: true,
-          json: async () => ({
-            success: true,
-            data: [{ ...staleOrderRow, order_status: 'preparing' }],
-          }),
-        }),
+      () => emptyOk({ orders: [{ ...staleOrderRow, order_status: 'preparing' }] }),
+      () => emptyOk({ orders: [{ ...staleOrderRow, order_status: 'preparing' }] }),
     ];
     mocks.fetchMock.mockImplementation((url: string) => {
-      if (isOrdersListUrl(url)) {
+      if (isOrdersTickSnapshot(url)) {
         const next = orderResponses.shift();
         return next ? next() : emptyOk();
       }
@@ -438,146 +438,75 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
         initialOnlineStatus={true}
       />,
     );
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     // Poll 1 fails -> enters 30s backoff.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(1);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(1);
 
     // Visibility recovery bypasses backoff immediately when not in flight and succeeds.
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
       await Promise.resolve();
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(2);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(2);
     expect(screen.queryByRole('button', { name: /accept/i })).not.toBeInTheDocument();
 
     // Next 15s tick runs normally because recovery reset the backoff.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(3);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(3);
   });
 
-  it('forwards the active ?q= search parameter to GET /api/admin/orders on refresh', async () => {
+  it('forwards the active ?q= search parameter to GET /api/admin/dashboard-snapshot on refresh', async () => {
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
     mocks.searchParams = new URLSearchParams('q=Riya+9876');
 
     render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
 
-    const orderCalls = callsFor('/api/admin/orders');
+    const orderCalls = callsFor('/api/admin/dashboard-snapshot:orders');
     expect(orderCalls).toHaveLength(1);
     const calledUrl = new URL(orderCalls[0][0] as string, 'http://localhost');
-    expect(calledUrl.pathname).toBe('/api/admin/orders');
+    expect(calledUrl.pathname).toBe('/api/admin/dashboard-snapshot');
     expect(calledUrl.searchParams.get('q')).toBe('Riya 9876');
   });
 
-  it('enforces single-flight, 10s timeout abort, and bounded backoff for advisories', async () => {
-    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
-    let capturedSignal: AbortSignal | undefined;
-    let recCalls = 0;
-
-    mocks.fetchMock.mockImplementation((url: string, init?: RequestInit) => {
-      if (url === '/api/admin/batch-recommendations') {
-        recCalls += 1;
-        if (recCalls === 1) {
-          capturedSignal = init?.signal ?? undefined;
-          return new Promise((_resolve, reject) => {
-            capturedSignal?.addEventListener('abort', () => {
-              reject(new DOMException('The operation was aborted.', 'AbortError'));
-            });
-          });
-        }
-        if (recCalls === 2) {
-          return Promise.resolve({ ok: false, status: 500 });
-        }
-      }
-      return emptyOk();
-    });
-
-    render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
-
-    // Mount starts recommendation fetch #1 (hanging).
-    expect(callsFor('/api/admin/batch-recommendations')).toHaveLength(1);
-    expect(capturedSignal?.aborted).toBe(false);
-
-    // Overlapping visibilitychange while still in-flight must not stack a second request.
-    await act(async () => {
-      document.dispatchEvent(new Event('visibilitychange'));
-      await Promise.resolve();
-    });
-    expect(callsFor('/api/admin/batch-recommendations')).toHaveLength(1);
-
-    // At 10s, hanging advisory aborts and records failure (streak=1, backoff=30s -> next eligible at t=40s).
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10000);
-    });
-    expect(capturedSignal?.aborted).toBe(true);
-    expect(mocks.toastPush).not.toHaveBeenCalled();
-
-    // t=15s tick: skipped due to 30s backoff.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5000);
-    });
-    expect(callsFor('/api/admin/batch-recommendations')).toHaveLength(1);
-
-    // t=30s tick: still in 30s backoff.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15000);
-    });
-    expect(callsFor('/api/admin/batch-recommendations')).toHaveLength(1);
-
-    // t=45s tick: retries and fails (streak=2, backoff=60s).
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15000);
-    });
-    expect(callsFor('/api/admin/batch-recommendations')).toHaveLength(2);
-
-    // Visibility recovery bypasses backoff and succeeds -> resets cadence to 15s.
-    await act(async () => {
-      document.dispatchEvent(new Event('visibilitychange'));
-      await Promise.resolve();
-    });
-    expect(callsFor('/api/admin/batch-recommendations')).toHaveLength(3);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15000);
-    });
-    expect(callsFor('/api/admin/batch-recommendations')).toHaveLength(4);
-  });
-
-  it('triggers orders and advisories independently so one hung endpoint never blocks others', async () => {
+  it('applies healthy snapshot sections even when another section reports a server failure', async () => {
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
     mocks.fetchMock.mockImplementation((url: string) => {
-      // batch-recommendations hangs forever (never resolves or rejects on its own)
-      if (url === '/api/admin/batch-recommendations') {
-        return new Promise(() => {});
+      if (isSnapshotUrl(url)) {
+        return emptyOk({
+          pendingReturnIds: [staleOrderRow.id],
+          failed: { recommendations: 'Recommendations unavailable' },
+        });
       }
       return emptyOk();
     });
 
-    render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
+    render(
+      <OwnerDashboardClient
+        initialOrders={[toOrderRecord(staleOrderRow)]}
+        initialOnlineStatus={true}
+      />,
+    );
     await act(async () => {
       await Promise.resolve();
     });
 
-    // Even with batch-recommendations hung on mount, lost-batch-alerts and pending-returns ran.
-    expect(callsFor('/api/admin/lost-batch-alerts')).toHaveLength(1);
-    expect(callsFor('/api/admin/pending-returns')).toHaveLength(1);
-
-    // On the 15s poll tick, orders, lost-batch-alerts, and pending-returns must all fire
-    // even while batch-recommendations is still hung.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15000);
-    });
-    expect(callsFor('/api/admin/orders')).toHaveLength(1);
-    expect(callsFor('/api/admin/lost-batch-alerts')).toHaveLength(2);
-    expect(callsFor('/api/admin/pending-returns')).toHaveLength(2);
+    expect(callsFor('/api/admin/dashboard-snapshot')).toHaveLength(1);
+    expect(screen.getByText(/Food Returns \(1\)/)).toBeInTheDocument();
   });
 
   it('discards a stale in-flight orders refresh that resolves after a completed dispatch mutation', async () => {
@@ -591,7 +520,7 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     let resolveStaleOrders!: (value: unknown) => void;
     let ordersCalls = 0;
     mocks.fetchMock.mockImplementation((url: string) => {
-      if (isOrdersListUrl(url)) {
+      if (isOrdersTickSnapshot(url)) {
         ordersCalls += 1;
         if (ordersCalls === 1) {
           return new Promise((resolve) => {
@@ -612,12 +541,15 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
         initialOnlineStatus={true}
       />,
     );
+    await act(async () => {
+      await Promise.resolve();
+    });
 
-    // Start an in-flight GET /api/admin/orders poll while the order is still ready.
+    // Start an in-flight GET /api/admin/dashboard-snapshot poll while the order is still ready.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(callsFor('/api/admin/orders')).toHaveLength(1);
+    expect(callsFor('/api/admin/dashboard-snapshot:orders')).toHaveLength(1);
 
     // Complete Manual dispatch before the in-flight GET resolves.
     await act(async () => {
@@ -629,13 +561,7 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     // Even if the stale in-flight GET later resolves with the pre-dispatch 'ready' row,
     // it must not revert the card back to 'ready' / show Manual dispatch again.
     await act(async () => {
-      resolveStaleOrders({
-        ok: true,
-        json: async () => ({
-          success: true,
-          data: [readyRow],
-        }),
-      });
+      resolveStaleOrders(await emptyOk({ orders: [readyRow] }));
       await Promise.resolve();
     });
 
