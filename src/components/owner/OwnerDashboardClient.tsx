@@ -276,9 +276,14 @@ export default function OwnerDashboardClient({
       refreshFailureStreakRef.current = 0;
       refreshBackoffUntilRef.current = 0;
 
-      const merged = since
-        ? mergeOwnerOrders(ordersRef.current, freshOrders, pendingOrderIdsRef.current)
-        : preservePendingOrders(ordersRef.current, freshOrders, pendingOrderIdsRef.current);
+      let merged: OrderRecord[];
+      if (since) {
+        merged = mergeOwnerOrders(ordersRef.current, freshOrders, pendingOrderIdsRef.current);
+      } else if (pendingOrderIdsRef.current.size === 0) {
+        merged = freshOrders;
+      } else {
+        merged = preservePendingOrders(ordersRef.current, freshOrders, pendingOrderIdsRef.current);
+      }
 
       ordersRef.current = merged;
       const mergedCursor = resolveOrdersCursor(merged);
