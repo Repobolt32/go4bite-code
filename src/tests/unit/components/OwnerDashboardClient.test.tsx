@@ -182,8 +182,29 @@ describe('OwnerDashboardClient', () => {
         rider_id: 'rider-uuid-1234',
       } as unknown as OrderRow);
 
+    const configureFetch = (pendingReturnIds: string[] = []) => {
+      mocks.fetchMock.mockImplementation((url: string) => {
+        if (url === '/api/admin/pending-returns') {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({ success: true, data: pendingReturnIds }),
+          });
+        }
+        if (url.startsWith('/api/admin/riders/')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({ success: true, data: null }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: [] }),
+        });
+      });
+    };
+
     const renderDashboard = (order = dispatchedOrder(), pendingReturnIds: string[] = []) => {
-      mocks.getPendingReturnOrderIds.mockResolvedValue({ success: true, data: pendingReturnIds });
+      configureFetch(pendingReturnIds);
       return render(
         <ToastProvider>
           <OwnerDashboardClient initialOrders={[order]} initialOnlineStatus={true} />

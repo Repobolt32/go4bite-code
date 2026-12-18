@@ -4,7 +4,7 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { listsEqualById, keyedMapsEqual } from '@/lib/listEquality';
 import { logger } from '@/lib/logger';
 import { useSearchParams } from 'next/navigation';
-import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, toggleOnlineStatus, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, bookForRapido, unbookRapido, getPendingReturnOrderIds } from '@/app/actions/ownerActions';
+import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, toggleOnlineStatus, combineAndDispatch, combineHeldPair, bookForRapido, unbookRapido } from '@/app/actions/ownerActions';
 import type { BatchRecommendationResult, LostBatchAlert } from '@/app/actions/ownerActions';
 import { AnimatePresence } from 'framer-motion';
 import type { OrderRecord } from '@/types/orders';
@@ -22,6 +22,29 @@ const ORDERS_POLL_INTERVAL_MS = 15_000;
 const ORDERS_FETCH_TIMEOUT_MS = 10_000;
 const ORDERS_MAX_BACKOFF_MS = 120_000;
 
+async function fetchAdminEndpoint<T>(
+  url: string,
+  options: { controller?: AbortController; timeoutMs?: number } = {},
+): Promise<T | null> {
+  const controller = options.controller ?? new AbortController();
+  const timeoutId = setTimeout(
+    () => controller.abort(),
+    options.timeoutMs ?? ORDERS_FETCH_TIMEOUT_MS,
+  );
+  try {
+    const response = await fetch(url, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { success?: boolean; data?: T };
+    if (!body?.success || body.data === undefined) return null;
+    return body.data;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 async function fetchAdminOrders(options: {
   query?: string;
   since?: string;
@@ -34,20 +57,63 @@ async function fetchAdminOrders(options: {
   const qs = params.toString();
   const url = qs ? `/api/admin/orders?${qs}` : '/api/admin/orders';
 
-  const controller = options.controller ?? new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), options.timeoutMs ?? ORDERS_FETCH_TIMEOUT_MS);
-  try {
-    const response = await fetch(url, {
-      cache: 'no-store',
-      signal: controller.signal,
-    });
-    if (!response.ok) return null;
-    const body = (await response.json()) as { success?: boolean; data?: OwnerOrderRow[] };
-    if (!body?.success || !Array.isArray(body.data)) return null;
-    return body.data.map(toOrderRecord);
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  const rows = await fetchAdminEndpoint<OwnerOrderRow[]>(url, {
+    controller: options.controller,
+    timeoutMs: options.timeoutMs,
+  });
+  if (!Array.isArray(rows)) return null;
+  return rows.map(toOrderRecord);
+}
+
+function useAdvisoryPoller<T>(url: string, applyData: (data: T) => void) {
+  const inFlightRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const failureStreakRef = useRef(0);
+  const backoffUntilRef = useRef(0);
+  const applyRef = useRef(applyData);
+  useEffect(() => {
+    applyRef.current = applyData;
+  });
+
+  const refresh = useCallback(async (options?: { ignoreBackoff?: boolean }) => {
+    if (inFlightRef.current) return;
+    if (!options?.ignoreBackoff && Date.now() < backoffUntilRef.current) return;
+    inFlightRef.current = true;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const recordFailure = () => {
+      failureStreakRef.current += 1;
+      const delayMs = Math.min(
+        ORDERS_MAX_BACKOFF_MS,
+        ORDERS_POLL_INTERVAL_MS * 2 ** failureStreakRef.current,
+      );
+      backoffUntilRef.current = Date.now() + delayMs;
+    };
+    try {
+      const data = await fetchAdminEndpoint<T>(url, { controller });
+      if (data === null || controller.signal.aborted) {
+        recordFailure();
+        return;
+      }
+      failureStreakRef.current = 0;
+      backoffUntilRef.current = 0;
+      applyRef.current(data);
+    } catch {
+      // Advisory only — failed fetches back off silently without blocking the dashboard.
+      recordFailure();
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      inFlightRef.current = false;
+    }
+  }, [url]);
+
+  const abort = useCallback(() => {
+    abortRef.current?.abort();
+  }, []);
+
+  return { refresh, abort };
 }
 
 export default function OwnerDashboardClient({
@@ -104,48 +170,52 @@ export default function OwnerDashboardClient({
     cursorRef.current = resolveOrdersCursor(orders);
   }, [orders]);
 
-  const refreshRecommendations = useCallback(async () => {
-    try {
-      const res = await getBatchRecommendations();
-      if (res.success && res.data) {
-        setRecommendations((prev) => {
-          const next = new Map(res.data!.map((r) => [r.orderBId, r]));
-          return keyedMapsEqual(prev, next) ? prev : next;
-        });
-      }
-    } catch {
-      // Advisory only — a failed recommendation fetch never blocks the dashboard.
-    }
-  }, []);
+  const {
+    refresh: refreshRecommendations,
+    abort: abortRecommendations,
+  } = useAdvisoryPoller<BatchRecommendationResult[]>(
+    '/api/admin/batch-recommendations',
+    (data) => {
+      if (!Array.isArray(data)) return;
+      setRecommendations((prev) => {
+        const next = new Map(data.map((r) => [r.orderBId, r]));
+        return keyedMapsEqual(prev, next) ? prev : next;
+      });
+    },
+  );
 
-  const refreshLostBatchAlerts = useCallback(async () => {
-    try {
-      const res = await getLostBatchAlerts();
-      if (res.success && res.data) {
-        setLostBatchAlerts((prev) => {
-          const next = new Map(res.data!.map((a) => [a.orderAId, a]));
-          return keyedMapsEqual(prev, next) ? prev : next;
-        });
-      }
-    } catch {
-      // Advisory only — a failed alert fetch never blocks the dashboard.
-    }
-  }, []);
+  const {
+    refresh: refreshLostBatchAlerts,
+    abort: abortLostBatchAlerts,
+  } = useAdvisoryPoller<LostBatchAlert[]>(
+    '/api/admin/lost-batch-alerts',
+    (data) => {
+      if (!Array.isArray(data)) return;
+      setLostBatchAlerts((prev) => {
+        const next = new Map(data.map((a) => [a.orderAId, a]));
+        return keyedMapsEqual(prev, next) ? prev : next;
+      });
+    },
+  );
 
-  const refreshPendingReturns = useCallback(async () => {
-    try {
-      const res = await getPendingReturnOrderIds();
-      if (res.success && res.data) {
-        setPendingReturnIds((prev) => {
-          const next = new Set(res.data);
-          if (prev.size === next.size && [...next].every((id) => prev.has(id))) return prev;
-          return next;
-        });
-      }
-    } catch {
-      // Advisory only — a failed return fetch never blocks the dashboard.
-    }
-  }, []);
+  const {
+    refresh: refreshPendingReturns,
+    abort: abortPendingReturns,
+  } = useAdvisoryPoller<string[]>(
+    '/api/admin/pending-returns',
+    (data) => {
+      if (!Array.isArray(data)) return;
+      setPendingReturnIds((prev) => {
+        const next = new Set(data);
+        if (prev.size === next.size && [...next].every((id) => prev.has(id))) return prev;
+        return next;
+      });
+    },
+  );
+
+  const handleReturnResolved = useCallback(() => {
+    void refreshPendingReturns({ ignoreBackoff: true });
+  }, [refreshPendingReturns]);
 
   const refreshOrders = useCallback(async (options?: { ignoreBackoff?: boolean }) => {
     if (refreshInFlightRef.current) return;
@@ -228,24 +298,33 @@ export default function OwnerDashboardClient({
   // Polling fallback to keep orders in sync if WebSockets are blocked.
   // Passes the active ?q= through so a filtered view survives the poll.
   useEffect(() => {
-    refreshRecommendations();
-    refreshLostBatchAlerts();
-    refreshPendingReturns();
-    let cancelled = false;
-    const pollInterval = setInterval(async () => {
+    void refreshRecommendations();
+    void refreshLostBatchAlerts();
+    void refreshPendingReturns();
+    const pollInterval = setInterval(() => {
       if (document.hidden) return; // F1: backgrounded tab must not spend Google Routes quota
-      await refreshOrders();
-      if (!cancelled) await refreshRecommendations();
-      if (!cancelled) await refreshLostBatchAlerts();
-      if (!cancelled) await refreshPendingReturns();
+      void refreshOrders();
+      void refreshRecommendations();
+      void refreshLostBatchAlerts();
+      void refreshPendingReturns();
     }, ORDERS_POLL_INTERVAL_MS);
 
     return () => {
-      cancelled = true;
       clearInterval(pollInterval);
       refreshAbortRef.current?.abort();
+      abortRecommendations();
+      abortLostBatchAlerts();
+      abortPendingReturns();
     };
-  }, [refreshOrders, refreshRecommendations, refreshLostBatchAlerts, refreshPendingReturns]);
+  }, [
+    refreshOrders,
+    refreshRecommendations,
+    refreshLostBatchAlerts,
+    refreshPendingReturns,
+    abortRecommendations,
+    abortLostBatchAlerts,
+    abortPendingReturns,
+  ]);
 
   // F1: when the tab becomes visible again, refresh immediately instead of
   // waiting up to 15s for the next tick.
@@ -253,12 +332,13 @@ export default function OwnerDashboardClient({
     const onVisible = () => {
       if (document.hidden) return;
       void refreshOrders({ ignoreBackoff: true });
-      refreshRecommendations();
-      refreshLostBatchAlerts();
+      void refreshRecommendations({ ignoreBackoff: true });
+      void refreshLostBatchAlerts({ ignoreBackoff: true });
+      void refreshPendingReturns({ ignoreBackoff: true });
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [refreshOrders, refreshLostBatchAlerts, refreshRecommendations]);
+  }, [refreshOrders, refreshLostBatchAlerts, refreshRecommendations, refreshPendingReturns]);
 
   // Polling is the sole sync mechanism (Realtime on views never fires; see BUG-021).
 
@@ -426,7 +506,7 @@ export default function OwnerDashboardClient({
         } catch (err) {
           logger.error('[OwnerDashboardClient] post-combine order reload failed:', err);
         }
-        await refreshRecommendations();
+        await refreshRecommendations({ ignoreBackoff: true });
       } else {
         push('Failed to combine: ' + result.error, 'error');
       }
@@ -457,8 +537,8 @@ export default function OwnerDashboardClient({
         } catch (err) {
           logger.error('[OwnerDashboardClient] post-merge order reload failed:', err);
         }
-        await refreshRecommendations();
-        await refreshLostBatchAlerts();
+        await refreshRecommendations({ ignoreBackoff: true });
+        await refreshLostBatchAlerts({ ignoreBackoff: true });
       } else {
         push('Failed to merge: ' + result.error, 'error');
       }
@@ -605,7 +685,7 @@ export default function OwnerDashboardClient({
                   onPrintBill={printReady ? handlePrintBill : undefined}
                   onPrintKot={printReady ? handlePrintKot : undefined}
                   hasPendingReturn={pendingReturnIds.has(order.id)}
-                  onReturnResolved={refreshPendingReturns}
+                  onReturnResolved={handleReturnResolved}
                 />
               ))}
             </AnimatePresence>
@@ -648,7 +728,7 @@ export default function OwnerDashboardClient({
                 onPrintBill={printReady ? handlePrintBill : undefined}
                 onPrintKot={printReady ? handlePrintKot : undefined}
                 hasPendingReturn={pendingReturnIds.has(order.id)}
-                onReturnResolved={refreshPendingReturns}
+                onReturnResolved={handleReturnResolved}
               />
             ))}
           </AnimatePresence>
@@ -683,7 +763,7 @@ export default function OwnerDashboardClient({
                   dispatchError={dispatchErrors.get(order.id) ?? null}
                   onPrintBill={printReady ? handlePrintBill : undefined}
                   hasPendingReturn={pendingReturnIds.has(order.id)}
-                  onReturnResolved={refreshPendingReturns}
+                  onReturnResolved={handleReturnResolved}
                 />
               ))}
             </AnimatePresence>

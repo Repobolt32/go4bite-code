@@ -1,16 +1,12 @@
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('framer-motion', () => ({
   motion: {
     div: ({ children, ...props }: React.HTMLAttributes<HTMLDivElement>) => <div {...props}>{children}</div>,
   },
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock('@/app/actions/ownerActions', () => ({
-  getRiderInfoById: vi.fn().mockResolvedValue(null),
 }));
 
 import OrderCard from '@/components/owner/OrderCard';
@@ -64,6 +60,20 @@ const baseHandlers = {
 };
 
 describe('OrderCard unified action buttons [Gap1 rev.]', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ success: true, data: null }),
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('ready + unassigned shows Out for Delivery and fires onDispatch', () => {
     const onDispatch = vi.fn();
     const order = toOrderRecord(createMockOrderRow({ order_status: 'ready', rider_id: null }));

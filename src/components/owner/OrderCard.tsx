@@ -479,7 +479,10 @@ function OrderCardInner({
         </div>
 
         {(order.order_status === 'preparing' || order.order_status === 'ready') && (
-          <PickupCodePanel orderId={order.id} />
+          <PickupCodePanel
+            orderId={order.id}
+            orderStatus={order.order_status ?? undefined}
+          />
         )}
 
         {hasPendingReturn && (

@@ -1,5 +1,5 @@
 import { render, screen, waitFor, act, within } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { OrderRecord } from '@/types/orders';
 
 vi.mock('next/navigation', () => ({
@@ -95,19 +95,49 @@ function makeOrder(overrides: Partial<OrderRecord> & { id: string }): OrderRecor
   } as unknown as OrderRecord;
 }
 
+const fetchMock = vi.fn();
+
+function stubPendingReturns(ids: string[]) {
+  fetchMock.mockImplementation((url: string) => {
+    if (url === '/api/admin/pending-returns') {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ success: true, data: ids }),
+      });
+    }
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({ success: true, data: [] }),
+    });
+  });
+}
+
 describe('PendingReturns — Food Returns section + kitchen wiring', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    fetchMock.mockReset();
+    stubPendingReturns([]);
+    vi.stubGlobal('fetch', fetchMock);
     vi.mocked(getOrderReturnOtp).mockResolvedValue({ success: true, data: { otp: null, expiresAt: null, attempts: 0, lockedUntil: null } });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('given pendingReturnIds contains a cancelled order, Food Returns section renders with ReturnControl', async () => {
     const orderA = makeOrder({ id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', order_status: 'cancelled' });
-    vi.mocked(getPendingReturnOrderIds).mockResolvedValue({ success: true, data: [orderA.id] });
+    stubPendingReturns([orderA.id]);
 
     render(<OwnerDashboardClient initialOrders={[orderA]} initialOnlineStatus={true} />);
 
-    await waitFor(() => expect(getPendingReturnOrderIds).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/admin/pending-returns',
+        expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
+      ),
+    );
+    expect(getPendingReturnOrderIds).not.toHaveBeenCalled();
     await act(async () => { await Promise.resolve(); });
 
     expect(await screen.findByText(/Food Returns/i)).toBeInTheDocument();
@@ -118,11 +148,16 @@ describe('PendingReturns — Food Returns section + kitchen wiring', () => {
 
   it('Kitchen cards receive hasPendingReturn — exactly 2 ReturnControls (Kitchen + Food Returns)', async () => {
     const orderB = makeOrder({ id: 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb', order_status: 'preparing' });
-    vi.mocked(getPendingReturnOrderIds).mockResolvedValue({ success: true, data: [orderB.id] });
+    stubPendingReturns([orderB.id]);
 
     render(<OwnerDashboardClient initialOrders={[orderB]} initialOnlineStatus={true} />);
 
-    await waitFor(() => expect(getPendingReturnOrderIds).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/admin/pending-returns',
+        expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
+      ),
+    );
     await act(async () => { await Promise.resolve(); });
 
     expect(await screen.findByText(/Food Returns/i)).toBeInTheDocument();
@@ -146,11 +181,16 @@ describe('PendingReturns — Food Returns section + kitchen wiring', () => {
     const orderA = makeOrder({ id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', order_status: 'cancelled' });
     const orderC = makeOrder({ id: 'cccccccc-cccc-4ccc-cccc-cccccccccccc', order_status: 'preparing' });
     // Only orderA is a pending return — so only its Food Returns card has showReturnOtp.
-    vi.mocked(getPendingReturnOrderIds).mockResolvedValue({ success: true, data: [orderA.id] });
+    stubPendingReturns([orderA.id]);
 
     render(<OwnerDashboardClient initialOrders={[orderA, orderC]} initialOnlineStatus={true} />);
 
-    await waitFor(() => expect(getPendingReturnOrderIds).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/admin/pending-returns',
+        expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
+      ),
+    );
     // ReturnOtpPanel polls — wait for code to appear
     expect(await screen.findByText('123456')).toBeInTheDocument();
     expect(screen.getByText('Return Code')).toBeInTheDocument();

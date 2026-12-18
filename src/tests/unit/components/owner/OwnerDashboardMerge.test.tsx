@@ -122,15 +122,24 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
       updated_at: '2026-12-07T10:00:10.000Z',
     });
 
-    mocks.fetchMock
-      .mockResolvedValueOnce({
+    const orderResponses = [order1Ready, order3New];
+    mocks.fetchMock.mockImplementation((url: string) => {
+      if (url === '/api/admin/orders' || url.startsWith('/api/admin/orders?')) {
+        const nextRow = orderResponses.shift();
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: nextRow ? [nextRow] : [] }),
+        });
+      }
+      return Promise.resolve({
         ok: true,
-        json: async () => ({ success: true, data: [order1Ready] }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ success: true, data: [order3New] }),
+        json: async () => ({ success: true, data: [] }),
       });
+    });
+    const orderCalls = () =>
+      mocks.fetchMock.mock.calls.filter(
+        ([url]) => String(url) === '/api/admin/orders' || String(url).startsWith('/api/admin/orders?'),
+      );
 
     render(<OwnerDashboardClient initialOrders={[order1, order2]} initialOnlineStatus={true} />);
 
@@ -142,12 +151,12 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
 
-    expect(mocks.fetchMock).toHaveBeenCalledTimes(1);
+    expect(orderCalls()).toHaveLength(1);
     expect(mocks.getOrdersForOwner).not.toHaveBeenCalled();
-    const firstUrl = new URL(mocks.fetchMock.mock.calls[0][0] as string, 'http://localhost');
+    const firstUrl = new URL(orderCalls()[0][0] as string, 'http://localhost');
     expect(firstUrl.pathname).toBe('/api/admin/orders');
     expect(firstUrl.searchParams.get('since')).toBeTruthy();
-    expect(mocks.fetchMock.mock.calls[0][1]).toEqual(
+    expect(orderCalls()[0][1]).toEqual(
       expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
     );
     expect(screen.getAllByText('Alice Initial')).toHaveLength(1);
@@ -159,8 +168,8 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
 
-    expect(mocks.fetchMock).toHaveBeenCalledTimes(2);
-    const secondUrl = new URL(mocks.fetchMock.mock.calls[1][0] as string, 'http://localhost');
+    expect(orderCalls()).toHaveLength(2);
+    const secondUrl = new URL(orderCalls()[1][0] as string, 'http://localhost');
     const firstCursor = Date.parse(firstUrl.searchParams.get('since') as string);
     const secondCursor = Date.parse(secondUrl.searchParams.get('since') as string);
     expect(secondCursor).toBeGreaterThan(firstCursor);

@@ -1,16 +1,12 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('framer-motion', () => ({
   motion: {
     div: ({ children, ...props }: React.HTMLAttributes<HTMLDivElement>) => <div {...props}>{children}</div>,
   },
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock('@/app/actions/ownerActions', () => ({
-  getRiderInfoById: vi.fn().mockResolvedValue(null),
 }));
 
 import OrderCard from '@/components/owner/OrderCard';
@@ -58,6 +54,20 @@ function createMockOrderRow(overrides: Partial<OrderRow> = {}): OrderRow {
 }
 
 describe('OrderCard rider earning chip', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ success: true, data: null }),
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('shows the rider earning chip when rider_earning is set', () => {
     const order = toOrderRecord(createMockOrderRow({ rider_earning: 45 }));
 
