@@ -28,7 +28,7 @@ export function formatDateTime(value: string | null | undefined): string {
 
 export function formatReportDate(dateStr: string | null | undefined): string {
   if (!dateStr) return '';
-  const d = new Date(dateStr + 'T00:00:00');
+  const d = new Date(dateStr + 'T00:00:00+05:30');
   if (isNaN(d.getTime())) return '';
   return new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short' }).format(d);
 }
