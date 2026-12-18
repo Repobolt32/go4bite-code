@@ -31,6 +31,7 @@ Restaurant ordering template (clone-per-restaurant): customer menu/checkout, adm
 | `npm run test:e2e:smoke` | Smoke E2E (`@smoke`; 8 specs / 16 tests, ~3 min dev) |
 | `npx playwright test` | Full E2E (same 16 tests today; dev local, CI prod build) |
 | `npm run verify:static` | Template/safety static gates |
+| `npm run verify:spec` | Spec completion baseline (lint + typecheck + static + unit + build) |
 | `npm run verify:predeploy` | Lint + unit + build + full E2E |
 
 ## How to Work
@@ -80,6 +81,14 @@ Proof, not claims. Run smallest tier that proves the change.
 - Logic: `npm run typecheck` + the targeted unit test file(s).
 - Money / auth / refund / order-state: unit + integration where applicable; mock-only calls are not proof.
 - Pre-deploy: `npm run verify:predeploy`.
+
+**Spec completion gate (`/implement-spec` / spec finish):**
+
+1. **Always (one command):** `npm run verify:spec` (`lint` + `typecheck` + `verify:static` + `npm run test` + `build`).
+2. **Conditional — run only what the spec's `## Testing Decisions` requires:**
+   - Touches SQL, RLS, money, auth, or order-state → `npx vitest run --config vitest.integration.config.ts <spec-file-or-dir>` (leave full `npm run test:integration` for nightly CI).
+   - Touches browser UI, request-queue, routing, or auth redirects → `npx playwright test <spec-file>` (leave `npm run test:e2e:smoke` for PR merge and `npm run verify:predeploy` for deploy).
+3. **Review:** run an independent review subagent on money, tenancy, auth, concurrency, or shared-interface specs (skip for simple copy/wiring).
 
 ## Fact Discipline (hard rule)
 
