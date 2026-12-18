@@ -13,10 +13,6 @@ vi.mock('framer-motion', () => ({
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-vi.mock('@/app/actions/ownerActions', () => ({
-  getRiderInfoById: vi.fn().mockResolvedValue(null),
-}));
-
 import RapidoDispatch, {
   buildCustomerWaUrl,
   buildSelfWaUrl,
@@ -273,6 +269,20 @@ describe('RapidoDispatch Component [C2.3, C2.4, C2.5, C2.6]', () => {
 });
 
 describe('OrderCard RapidoDispatch Render Gate [C2.2 rev.]', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ success: true, data: null }),
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   const dummyHandlers = {
     updating: false,
     onAccept: vi.fn(),
