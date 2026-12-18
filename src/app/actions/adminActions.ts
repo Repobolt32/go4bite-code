@@ -16,6 +16,7 @@ import { closePickupCode } from '@/lib/pickupCode';
 import { dissolveBatchForOrder } from '@/lib/batchDissolution';
 import { toOrderRecord, OrderRecord, OrderRow } from '@/types/orders';
 import { detectImageType, extensionForImageType } from '@/lib/imageSignature';
+import { readTodayCancelledOrders } from '@/lib/adminLayoutRead';
 
 const ALLOWED_ORDER_STATUSES = ['created', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'];
 const ALLOWED_PAYMENT_STATUSES = ['pending', 'paid', 'failed', 'requires_refund', 'refund_processing', 'refunded'];
@@ -942,17 +943,7 @@ export async function getTodayCancelledOrders(): Promise<OrderRow[]> {
   const auth = await verifyAdminSession();
   if (!auth.success) return [];
 
-  const startOfToday = new Date();
-  startOfToday.setHours(0, 0, 0, 0);
-
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select('id, friendly_id, customer_name, customer_phone, order_status, cancelled_by, cancel_reason, customer_help_message, created_at')
-    .eq('order_status', 'cancelled')
-    .gte('created_at', startOfToday.toISOString())
-    .order('created_at', { ascending: false });
-
-  if (error || !data) return [];
-  return data as OrderRow[];
+  const res = await readTodayCancelledOrders();
+  return res.success ? (res.data ?? []) : [];
 }
 
