@@ -15,12 +15,7 @@ vi.mock('./WeeklyChart', () => ({
   ),
 }));
 
-const mocks = vi.hoisted(() => ({ getRiderEarningHistory: vi.fn() }));
 const fetchMock = vi.fn();
-
-vi.mock('@/app/actions/riderActions', () => ({
-  getRiderEarningHistory: mocks.getRiderEarningHistory,
-}));
 
 function makeFetchResponse(body: unknown, status = 200): Response {
   return {
@@ -122,8 +117,6 @@ beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockResolvedValue(makeFetchResponse({ success: true, data: baseData }));
   vi.stubGlobal('fetch', fetchMock);
-  mocks.getRiderEarningHistory.mockReset();
-  mocks.getRiderEarningHistory.mockResolvedValue({ success: true, data: baseData });
 });
 
 afterEach(() => {
@@ -149,7 +142,6 @@ describe('EarningsView', () => {
         signal: expect.any(AbortSignal),
       }),
     );
-    expect(mocks.getRiderEarningHistory).not.toHaveBeenCalled();
   });
 
   it('switches to Week without refetching', async () => {
@@ -582,13 +574,13 @@ describe('EarningsView', () => {
     expect(screen.queryByTestId('payout-partial')).not.toBeInTheDocument();
   });
 
-  // 60s poll & visibilitychange stay on getRiderEarningHistory until Ticket #151 migrates them.
   it('picks up a new settlement when the app becomes visible again', async () => {
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Unsettled');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    mocks.getRiderEarningHistory.mockResolvedValueOnce({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
@@ -600,13 +592,21 @@ describe('EarningsView', () => {
           debtAbsorbed: 0,
         },
       },
-    });
+    }));
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
       await Promise.resolve();
     });
 
-    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/rider/earnings?riderId=rider-1',
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer token-1' },
+        cache: 'no-store',
+        signal: expect.any(AbortSignal),
+      }),
+    );
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
   });
 
@@ -616,8 +616,9 @@ describe('EarningsView', () => {
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Unsettled');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    mocks.getRiderEarningHistory.mockResolvedValueOnce({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
@@ -629,12 +630,20 @@ describe('EarningsView', () => {
           debtAbsorbed: 0,
         },
       },
-    });
+    }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
 
-    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/rider/earnings?riderId=rider-1',
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer token-1' },
+        cache: 'no-store',
+        signal: expect.any(AbortSignal),
+      }),
+    );
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
   });
 
@@ -823,5 +832,372 @@ describe('EarningsView', () => {
 
     expect(screen.queryByText("Today's Earnings")).not.toBeInTheDocument();
     expect(screen.queryByText('₹500')).not.toBeInTheDocument();
+  });
+
+  it('enforces single-flight so visibilitychange does not overlap an in-flight initial load or 60s poll', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+
+    let resolveInitial!: (value: Response) => void;
+    let resolvePoll!: (value: Response) => void;
+    fetchMock
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveInitial = resolve; }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolvePoll = resolve; }))
+      .mockResolvedValue(makeFetchResponse({ success: true, data: baseData }));
+
+    await renderView();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // visibilitychange while initial load is still in-flight must NOT start a second fetch.
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Resolve initial load -> single-flight guard clears.
+    await act(async () => {
+      resolveInitial(makeFetchResponse({ success: true, data: baseData }));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('kpi-total-income')).toHaveTextContent('₹234');
+
+    // t=60s: first poll starts and stays in-flight.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Overlapping visibilitychange while 60s poll is in-flight must NOT start a third fetch.
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Resolve poll #1 -> next 60s tick runs normally.
+    await act(async () => {
+      resolvePoll(makeFetchResponse({ success: true, data: baseData }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('aborts a timed-out background poll after 10s, preserves rendered data, and backs off', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+    let observedPollSignal: AbortSignal | undefined;
+    fetchMock
+      .mockResolvedValueOnce(makeFetchResponse({ success: true, data: baseData }))
+      .mockImplementationOnce(
+        makeAbortablePendingFetch((signal) => {
+          observedPollSignal = signal;
+        }),
+      )
+      .mockResolvedValue(makeFetchResponse({ success: true, data: baseData }));
+
+    await renderView();
+    expect(screen.getByTestId('kpi-total-income')).toHaveTextContent('₹234');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // t=60s: background poll starts and hangs.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(observedPollSignal?.aborted).toBe(false);
+
+    // t=70s (10s timeout): signal aborted, existing data kept, 120s backoff starts (until t=190s).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_999);
+    });
+    expect(observedPollSignal?.aborted).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(observedPollSignal?.aborted).toBe(true);
+    expect(screen.getByTestId('kpi-total-income')).toHaveTextContent('₹234');
+    expect(screen.queryByTestId('earnings-loading')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('earnings-error')).not.toBeInTheDocument();
+
+    // t=120s and t=180s: ticks skipped while backed off until t=190s.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(110_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // t=240s: next tick runs after backoff expires and succeeds, restoring 60s cadence.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('backs off background poll failures (120s -> 240s -> 300s cap), keeps data, and resets on success', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+    fetchMock
+      .mockResolvedValueOnce(makeFetchResponse({ success: true, data: baseData }))
+      .mockResolvedValueOnce(makeFetchResponse({ success: false, error: 'Server error' }, 500))
+      .mockResolvedValueOnce(makeFetchResponse({ success: false, error: 'Unavailable' }, 503))
+      .mockResolvedValueOnce(makeFetchResponse({ success: false, error: 'Query failed' }, 200))
+      .mockResolvedValue(makeFetchResponse({ success: true, data: baseData }));
+
+    await renderView();
+    expect(screen.getByTestId('kpi-total-income')).toHaveTextContent('₹234');
+
+    // t=60s: failure #1 (HTTP 500) -> 120s backoff (next eligible t=180s).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('kpi-total-income')).toHaveTextContent('₹234');
+    expect(screen.queryByTestId('earnings-error')).not.toBeInTheDocument();
+
+    // t=120s: skipped during 120s backoff.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // t=180s: failure #2 (HTTP 503) -> 240s backoff (next eligible t=420s).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('kpi-total-income')).toHaveTextContent('₹234');
+
+    // t=240s, 300s, 360s: skipped during 240s backoff.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // t=420s: failure #3 ({ success: false }) -> capped at 300s backoff (next eligible t=720s).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(screen.getByTestId('kpi-total-income')).toHaveTextContent('₹234');
+
+    // t=480s, 540s, 600s, 660s: skipped during 300s capped backoff.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(240_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    // t=720s: poll #4 succeeds -> resets backoff.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+
+    // t=780s: healthy 60s cadence restored.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it('skips scheduled poll ticks while in initial error state without data', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+    fetchMock.mockResolvedValueOnce(
+      makeFetchResponse({ success: false, error: 'Could not load earnings' }, 503),
+    );
+
+    await renderView();
+    expect(screen.getByTestId('earnings-error')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('visibilitychange recovery refresh during backoff updates data and resets to 60s cadence', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+    fetchMock
+      .mockResolvedValueOnce(makeFetchResponse({ success: true, data: baseData }))
+      .mockResolvedValueOnce(makeFetchResponse({ success: false, error: 'Unavailable' }, 503))
+      .mockResolvedValueOnce(makeFetchResponse({
+        success: true,
+        data: {
+          ...baseData,
+          settlement: {
+            settledAmount: 64,
+            settledAt: '2026-11-09T07:30:00.000Z',
+            notes: null,
+            penaltiesApplied: 150,
+            debtAbsorbed: 0,
+          },
+        },
+      }))
+      .mockResolvedValue(makeFetchResponse({ success: true, data: baseData }));
+
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Unsettled');
+
+    // t=60s: poll fails with 503 -> enters 120s backoff (next scheduled tick t=120s would be skipped).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Visibility recovery bypasses backoff immediately when not in-flight and succeeds.
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
+
+    // t=120s: healthy 60s cadence was restored by recovery success.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('explicit Retry resets backoff and restores healthy 60s polling cadence', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+    fetchMock
+      .mockResolvedValueOnce(makeFetchResponse({ success: false, error: 'Could not load earnings' }, 503))
+      .mockResolvedValueOnce(makeFetchResponse({ success: false, error: 'Still down' }, 503))
+      .mockResolvedValue(makeFetchResponse({ success: true, data: baseData }));
+
+    await renderView();
+    expect(screen.getByTestId('earnings-error')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Visibility recovery fails while in initial error state -> sets 120s backoff.
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('earnings-error')).toBeInTheDocument();
+
+    // Explicit Retry resets backoff and succeeds.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('earnings-retry'));
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('kpi-total-income')).toHaveTextContent('₹234');
+
+    // Next 60s poll runs normally without waiting out the prior 120s backoff.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('skips scheduled poll ticks and visibilitychange while document.hidden or visibilityState is hidden', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+    await renderView();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      hiddenSpy.mockRestore();
+    }
+
+    const visibilitySpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Restoring visibility to 'visible' allows visibilitychange recovery refresh.
+      visibilitySpy.mockReturnValue('visible');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      visibilitySpy.mockRestore();
+    }
+  });
+
+  it('aborts an in-flight background poll on unmount', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+    let observedPollSignal: AbortSignal | undefined;
+    fetchMock
+      .mockResolvedValueOnce(makeFetchResponse({ success: true, data: baseData }))
+      .mockImplementationOnce(
+        makeAbortablePendingFetch((signal) => {
+          observedPollSignal = signal;
+        }),
+      );
+
+    const { unmount } = await renderView();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(observedPollSignal?.aborted).toBe(false);
+
+    unmount();
+    expect(observedPollSignal?.aborted).toBe(true);
+  });
+
+  it('aborts an in-flight background poll when riderId changes', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+    let observedPollSignal: AbortSignal | undefined;
+    fetchMock
+      .mockResolvedValueOnce(makeFetchResponse({ success: true, data: baseData }))
+      .mockImplementationOnce(
+        makeAbortablePendingFetch((signal) => {
+          observedPollSignal = signal;
+        }),
+      )
+      .mockResolvedValueOnce(makeFetchResponse({ success: true, data: baseData }));
+
+    const { rerender } = await renderView();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(observedPollSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      rerender(<EarningsView {...defaultProps} riderId="rider-2" />);
+    });
+    expect(observedPollSignal?.aborted).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });
