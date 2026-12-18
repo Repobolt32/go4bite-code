@@ -22,7 +22,10 @@ export async function GET(req: NextRequest) {
       logger.error('[GET /api/admin/orders] read failed:', result.error);
       return NextResponse.json({ success: false, error: 'Failed to load orders' }, { status: 500 });
     }
-    return NextResponse.json({ success: true, data: result.data ?? [] });
+    return NextResponse.json(
+      { success: true, data: result.data ?? [] },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
   } catch (err) {
     logger.error('[GET /api/admin/orders] unexpected error:', err);
     return NextResponse.json({ success: false, error: 'Failed to load orders' }, { status: 500 });

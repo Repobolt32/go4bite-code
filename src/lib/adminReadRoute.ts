@@ -24,7 +24,10 @@ export async function handleAdminRead<T>(
       logger.error(`[${tag}] read failed:`, result.error);
       return NextResponse.json({ success: false, error: failureMessage }, { status: 500 });
     }
-    return NextResponse.json({ success: true, data: result.data });
+    return NextResponse.json(
+      { success: true, data: result.data },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
   } catch (err) {
     logger.error(`[${tag}] unexpected error:`, err);
     return NextResponse.json({ success: false, error: failureMessage }, { status: 500 });

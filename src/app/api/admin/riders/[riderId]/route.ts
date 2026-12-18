@@ -20,7 +20,10 @@ export async function GET(
 
   try {
     const info = await readRiderInfoById(riderId);
-    return NextResponse.json({ success: true, data: info });
+    return NextResponse.json(
+      { success: true, data: info },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
   } catch (err) {
     logger.error('[GET /api/admin/riders/[riderId]] unexpected error:', err);
     return NextResponse.json({ success: false, error: 'Failed to load rider info' }, { status: 500 });

@@ -27,7 +27,10 @@ export async function GET(
       logger.error('[GET /api/admin/orders/[orderId]/pickup-code] read failed:', result.error);
       return NextResponse.json({ success: false, error: 'Failed to load pickup code' }, { status: 500 });
     }
-    return NextResponse.json({ success: true, data: result.data ?? { code: null } });
+    return NextResponse.json(
+      { success: true, data: result.data ?? { code: null } },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
   } catch (err) {
     logger.error('[GET /api/admin/orders/[orderId]/pickup-code] unexpected error:', err);
     return NextResponse.json({ success: false, error: 'Failed to load pickup code' }, { status: 500 });

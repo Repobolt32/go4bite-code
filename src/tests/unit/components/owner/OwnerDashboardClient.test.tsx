@@ -2,6 +2,7 @@ import { render, act, screen, fireEvent } from '@testing-library/react';
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+  dispatchOrder,
   getBatchRecommendations,
   getLostBatchAlerts,
   getOrdersForOwner,
@@ -577,5 +578,68 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     expect(callsFor('/api/admin/orders')).toHaveLength(1);
     expect(callsFor('/api/admin/lost-batch-alerts')).toHaveLength(2);
     expect(callsFor('/api/admin/pending-returns')).toHaveLength(2);
+  });
+
+  it('discards a stale in-flight orders refresh that resolves after a completed dispatch mutation', async () => {
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    const readyRow = {
+      ...staleOrderRow,
+      order_status: 'ready',
+      updated_at: '2026-12-18T00:00:00.000Z',
+    } as unknown as OrderRow;
+
+    let resolveStaleOrders!: (value: unknown) => void;
+    let ordersCalls = 0;
+    mocks.fetchMock.mockImplementation((url: string) => {
+      if (isOrdersListUrl(url)) {
+        ordersCalls += 1;
+        if (ordersCalls === 1) {
+          return new Promise((resolve) => {
+            resolveStaleOrders = resolve;
+          });
+        }
+      }
+      return emptyOk();
+    });
+    vi.mocked(dispatchOrder).mockResolvedValueOnce({
+      success: true,
+      dispatchedVia: 'owner',
+    } as never);
+
+    render(
+      <OwnerDashboardClient
+        initialOrders={[toOrderRecord(readyRow)]}
+        initialOnlineStatus={true}
+      />,
+    );
+
+    // Start an in-flight GET /api/admin/orders poll while the order is still ready.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15000);
+    });
+    expect(callsFor('/api/admin/orders')).toHaveLength(1);
+
+    // Complete Manual dispatch before the in-flight GET resolves.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Manual dispatch/i }));
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Manual dispatch')).toBeInTheDocument();
+
+    // Even if the stale in-flight GET later resolves with the pre-dispatch 'ready' row,
+    // it must not revert the card back to 'ready' / show Manual dispatch again.
+    await act(async () => {
+      resolveStaleOrders({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: [readyRow],
+        }),
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText('Manual dispatch')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Manual dispatch/i })).not.toBeInTheDocument();
   });
 });
