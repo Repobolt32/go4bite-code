@@ -90,9 +90,7 @@ test.describe('Owner panels and clean dispatch (#159)', () => {
       await expect(card).toContainText(`${rider.name} — ${rider.phone}`);
 
       const expectedGetPaths = [
-        '/api/admin/batch-recommendations',
-        '/api/admin/lost-batch-alerts',
-        '/api/admin/pending-returns',
+        '/api/admin/dashboard-snapshot',
         `/api/admin/orders/${orderId}/pickup-code`,
         `/api/admin/riders/${rider.id}`,
       ];
