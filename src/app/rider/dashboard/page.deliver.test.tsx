@@ -142,6 +142,16 @@ type DeliverHandler = (
   deliveryCode?: string,
 ) => Promise<{ success: boolean; error?: string }>;
 
+function makeFetchResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as unknown as Response;
+}
+
+const fetchMock = vi.fn<typeof fetch>();
+
 describe('RiderDashboardPage — Deliver tap (S2 / issue #7)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -151,6 +161,18 @@ describe('RiderDashboardPage — Deliver tap (S2 / issue #7)', () => {
     locationMock.lastLat = null;
     locationMock.lastLng = null;
     locationMock.getCurrentPosition.mockReset();
+
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockResolvedValue(
+      makeFetchResponse({
+        success: true,
+        stats: defaultStats,
+        activeOrders: [],
+        pendingReturns: [],
+        penaltyNotice: null,
+        authExpired: false,
+      }),
+    );
 
     mocks.getRiderSession.mockResolvedValue({
       success: true,
@@ -180,6 +202,7 @@ describe('RiderDashboardPage — Deliver tap (S2 / issue #7)', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     localStorage.clear();
     sessionStorage.clear();
   });
@@ -187,11 +210,12 @@ describe('RiderDashboardPage — Deliver tap (S2 / issue #7)', () => {
   const mountDashboard = async (): Promise<DeliverHandler> => {
     render(<RiderDashboardPage />);
     // Flush hydration (getRiderSession -> setRider -> mount refreshData).
-    for (let i = 0; i < 5 && mocks.getRiderDashboardData.mock.calls.length === 0; i++) {
+    for (let i = 0; i < 5 && fetchMock.mock.calls.length === 0; i++) {
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     }
     // The mount refresh implies the session hydrated with a real token.
-    expect(mocks.getRiderDashboardData).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mocks.getRiderDashboardData).not.toHaveBeenCalled();
     const onDelivered = terminalViewProps.current?.onDelivered as DeliverHandler;
     expect(onDelivered).toBeTypeOf('function');
     return onDelivered;
@@ -209,11 +233,13 @@ describe('RiderDashboardPage — Deliver tap (S2 / issue #7)', () => {
         () => new Promise((resolve) => { resolveDeliver = resolve; }),
       );
       // The post-delivery stats refresh hangs until we release it.
-      let resolveRefresh!: (v: unknown) => void;
-      mocks.getRiderDashboardData
-        .mockResolvedValueOnce({
-          success: true, stats: defaultStats, activeOrders: [], authExpired: false,
-        })
+      let resolveRefresh!: (v: Response) => void;
+      fetchMock
+        .mockResolvedValueOnce(
+          makeFetchResponse({
+            success: true, stats: defaultStats, activeOrders: [], authExpired: false,
+          }),
+        )
         .mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve; }));
 
       const onDelivered = await mountDashboard();
@@ -245,21 +271,24 @@ describe('RiderDashboardPage — Deliver tap (S2 / issue #7)', () => {
       // background stats refresh is still in flight and is NOT holding it up.
       expect(res).toEqual({ success: true });
       expect(terminalViewProps.current?.actionLoading).toBe(false);
-      expect(mocks.getRiderDashboardData).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(mocks.getRiderDashboardData).not.toHaveBeenCalled();
       // The delivery write happened before the stats refresh.
       expect(
         vi.mocked(markOrderAsDeliveredRider).mock.invocationCallOrder[0] <
-        mocks.getRiderDashboardData.mock.invocationCallOrder[1],
+        fetchMock.mock.invocationCallOrder[1],
       ).toBe(true);
 
       // The background refresh lands afterwards without blocking anything.
       await act(async () => {
-        resolveRefresh({
-          success: true,
-          stats: { ...defaultStats, todayDeliveries: 6 },
-          activeOrders: [],
-          authExpired: false,
-        });
+        resolveRefresh(
+          makeFetchResponse({
+            success: true,
+            stats: { ...defaultStats, todayDeliveries: 6 },
+            activeOrders: [],
+            authExpired: false,
+          }),
+        );
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(terminalViewProps.current?.stats).toMatchObject({ todayDeliveries: 6 });
@@ -291,7 +320,8 @@ describe('RiderDashboardPage — Deliver tap (S2 / issue #7)', () => {
         '246810',
       );
       // Stats still refresh in the background after a successful delivery.
-      expect(mocks.getRiderDashboardData).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(mocks.getRiderDashboardData).not.toHaveBeenCalled();
       expect(terminalViewProps.current?.actionLoading).toBe(false);
     } finally {
       vi.useRealTimers();
@@ -327,7 +357,8 @@ describe('RiderDashboardPage — Deliver tap (S2 / issue #7)', () => {
         riderSession.id,
         '246810',
       );
-      expect(mocks.getRiderDashboardData).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(mocks.getRiderDashboardData).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -400,7 +431,8 @@ describe('RiderDashboardPage — Deliver tap (S2 / issue #7)', () => {
       expect(res).toEqual({ success: false, error: 'Too far from the delivery address.' });
       expect(terminalViewProps.current?.actionLoading).toBe(false);
       // No stats refresh on failure — the order is still active.
-      expect(mocks.getRiderDashboardData).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(mocks.getRiderDashboardData).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

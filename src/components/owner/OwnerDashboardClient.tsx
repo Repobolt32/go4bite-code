@@ -4,12 +4,12 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { listsEqualById, keyedMapsEqual } from '@/lib/listEquality';
 import { logger } from '@/lib/logger';
 import { useSearchParams } from 'next/navigation';
-import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, toggleOnlineStatus, getOrdersForOwner, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, bookForRapido, unbookRapido, getPendingReturnOrderIds } from '@/app/actions/ownerActions';
+import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, toggleOnlineStatus, combineAndDispatch, combineHeldPair, bookForRapido, unbookRapido } from '@/app/actions/ownerActions';
 import type { BatchRecommendationResult, LostBatchAlert } from '@/app/actions/ownerActions';
 import { AnimatePresence } from 'framer-motion';
 import type { OrderRecord } from '@/types/orders';
 import { toOrderRecord } from '@/types/orders';
-import { mergeOwnerOrders, resolveOrdersCursor } from '@/lib/ownerOrderColumns';
+import { mergeOwnerOrders, resolveOrdersCursor, type OwnerOrderRow } from '@/lib/ownerOrderColumns';
 import { emitDeliveryStatus, subscribeDeliveryStatus } from '@/lib/deliveryStatus';
 import { ChefHat, Truck, Bell, Undo2 } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -17,6 +17,116 @@ import { printReceipt, canPrint, PRINT_SKIPPED } from '@/lib/printing/client';
 import OrderCard from './OrderCard';
 import OnlineToggle from './OnlineToggle';
 import PlanUsageBanner from './PlanUsageBanner';
+
+const ORDERS_POLL_INTERVAL_MS = 15_000;
+const ORDERS_FETCH_TIMEOUT_MS = 10_000;
+const ORDERS_MAX_BACKOFF_MS = 120_000;
+
+async function fetchAdminEndpoint<T>(
+  url: string,
+  options: { controller?: AbortController; timeoutMs?: number } = {},
+): Promise<T | null> {
+  const controller = options.controller ?? new AbortController();
+  const timeoutId = setTimeout(
+    () => controller.abort(),
+    options.timeoutMs ?? ORDERS_FETCH_TIMEOUT_MS,
+  );
+  try {
+    const response = await fetch(url, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { success?: boolean; data?: T };
+    if (!body?.success || body.data === undefined) return null;
+    return body.data;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function fetchAdminOrders(options: {
+  query?: string;
+  since?: string;
+  controller?: AbortController;
+  timeoutMs?: number;
+}): Promise<OrderRecord[] | null> {
+  const params = new URLSearchParams();
+  if (options.query) params.set('q', options.query);
+  if (options.since) params.set('since', options.since);
+  const qs = params.toString();
+  const url = qs ? `/api/admin/orders?${qs}` : '/api/admin/orders';
+
+  const rows = await fetchAdminEndpoint<OwnerOrderRow[]>(url, {
+    controller: options.controller,
+    timeoutMs: options.timeoutMs,
+  });
+  if (!Array.isArray(rows)) return null;
+  return rows.map(toOrderRecord);
+}
+
+function preservePendingOrders(
+  currentOrders: OrderRecord[],
+  freshOrders: OrderRecord[],
+  pendingIds: Set<string>,
+): OrderRecord[] {
+  if (pendingIds.size === 0) return freshOrders;
+  const freshFiltered = freshOrders.filter((o) => !pendingIds.has(o.id));
+  const keep = currentOrders.filter((o) => pendingIds.has(o.id));
+  const keepIds = new Set(keep.map((o) => o.id));
+  return [...freshFiltered.filter((o) => !keepIds.has(o.id)), ...keep];
+}
+
+function useAdvisoryPoller<T>(url: string, applyData: (data: T) => void) {
+  const inFlightRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const failureStreakRef = useRef(0);
+  const backoffUntilRef = useRef(0);
+  const applyRef = useRef(applyData);
+  useEffect(() => {
+    applyRef.current = applyData;
+  });
+
+  const refresh = useCallback(async (options?: { ignoreBackoff?: boolean }) => {
+    if (inFlightRef.current) return;
+    if (!options?.ignoreBackoff && Date.now() < backoffUntilRef.current) return;
+    inFlightRef.current = true;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const recordFailure = () => {
+      failureStreakRef.current += 1;
+      const delayMs = Math.min(
+        ORDERS_MAX_BACKOFF_MS,
+        ORDERS_POLL_INTERVAL_MS * 2 ** failureStreakRef.current,
+      );
+      backoffUntilRef.current = Date.now() + delayMs;
+    };
+    try {
+      const data = await fetchAdminEndpoint<T>(url, { controller });
+      if (data === null || controller.signal.aborted) {
+        recordFailure();
+        return;
+      }
+      failureStreakRef.current = 0;
+      backoffUntilRef.current = 0;
+      applyRef.current(data);
+    } catch {
+      // Advisory only — failed fetches back off silently without blocking the dashboard.
+      recordFailure();
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      inFlightRef.current = false;
+    }
+  }, [url]);
+
+  const abort = useCallback(() => {
+    abortRef.current?.abort();
+  }, []);
+
+  return { refresh, abort };
+}
 
 export default function OwnerDashboardClient({
   initialOrders,
@@ -58,9 +168,22 @@ export default function OwnerDashboardClient({
   const queryRef = useRef(searchQuery);
   const ordersRef = useRef<OrderRecord[]>(initialOrders);
   const cursorRef = useRef<string | undefined>(resolveOrdersCursor(initialOrders));
+  const refreshInFlightRef = useRef(false);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const refreshFailureStreakRef = useRef(0);
+  const refreshBackoffUntilRef = useRef(0);
+  const mutationEpochRef = useRef(0);
+  const unmountedRef = useRef(false);
+
+  const invalidateInflightOrdersPoll = useCallback(() => {
+    mutationEpochRef.current += 1;
+    refreshAbortRef.current?.abort();
+  }, []);
+
   useEffect(() => {
     queryRef.current = searchQuery;
     cursorRef.current = resolveOrdersCursor(initialOrders);
+    refreshAbortRef.current?.abort();
   }, [searchQuery, initialOrders]);
 
   useEffect(() => {
@@ -68,57 +191,90 @@ export default function OwnerDashboardClient({
     cursorRef.current = resolveOrdersCursor(orders);
   }, [orders]);
 
-  const refreshRecommendations = useCallback(async () => {
-    try {
-      const res = await getBatchRecommendations();
-      if (res.success && res.data) {
-        setRecommendations((prev) => {
-          const next = new Map(res.data!.map((r) => [r.orderBId, r]));
-          return keyedMapsEqual(prev, next) ? prev : next;
-        });
-      }
-    } catch {
-      // Advisory only — a failed recommendation fetch never blocks the dashboard.
-    }
-  }, []);
+  const {
+    refresh: refreshRecommendations,
+    abort: abortRecommendations,
+  } = useAdvisoryPoller<BatchRecommendationResult[]>(
+    '/api/admin/batch-recommendations',
+    (data) => {
+      if (!Array.isArray(data)) return;
+      setRecommendations((prev) => {
+        const next = new Map(data.map((r) => [r.orderBId, r]));
+        return keyedMapsEqual(prev, next) ? prev : next;
+      });
+    },
+  );
 
-  const refreshLostBatchAlerts = useCallback(async () => {
-    try {
-      const res = await getLostBatchAlerts();
-      if (res.success && res.data) {
-        setLostBatchAlerts((prev) => {
-          const next = new Map(res.data!.map((a) => [a.orderAId, a]));
-          return keyedMapsEqual(prev, next) ? prev : next;
-        });
-      }
-    } catch {
-      // Advisory only — a failed alert fetch never blocks the dashboard.
-    }
-  }, []);
+  const {
+    refresh: refreshLostBatchAlerts,
+    abort: abortLostBatchAlerts,
+  } = useAdvisoryPoller<LostBatchAlert[]>(
+    '/api/admin/lost-batch-alerts',
+    (data) => {
+      if (!Array.isArray(data)) return;
+      setLostBatchAlerts((prev) => {
+        const next = new Map(data.map((a) => [a.orderAId, a]));
+        return keyedMapsEqual(prev, next) ? prev : next;
+      });
+    },
+  );
 
-  const refreshPendingReturns = useCallback(async () => {
-    try {
-      const res = await getPendingReturnOrderIds();
-      if (res.success && res.data) {
-        setPendingReturnIds((prev) => {
-          const next = new Set(res.data);
-          if (prev.size === next.size && [...next].every((id) => prev.has(id))) return prev;
-          return next;
-        });
-      }
-    } catch {
-      // Advisory only — a failed return fetch never blocks the dashboard.
-    }
-  }, []);
+  const {
+    refresh: refreshPendingReturns,
+    abort: abortPendingReturns,
+  } = useAdvisoryPoller<string[]>(
+    '/api/admin/pending-returns',
+    (data) => {
+      if (!Array.isArray(data)) return;
+      setPendingReturnIds((prev) => {
+        const next = new Set(data);
+        if (prev.size === next.size && [...next].every((id) => prev.has(id))) return prev;
+        return next;
+      });
+    },
+  );
 
-  const refreshOrders = useCallback(async () => {
+  const handleReturnResolved = useCallback(() => {
+    void refreshPendingReturns({ ignoreBackoff: true });
+  }, [refreshPendingReturns]);
+
+  const refreshOrders = useCallback(async (options?: { ignoreBackoff?: boolean }) => {
+    if (refreshInFlightRef.current) return;
+    if (!options?.ignoreBackoff && Date.now() < refreshBackoffUntilRef.current) return;
+    refreshInFlightRef.current = true;
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
+    const startEpoch = mutationEpochRef.current;
+    const startQuery = queryRef.current;
+    const recordFailure = () => {
+      refreshFailureStreakRef.current += 1;
+      const delayMs = Math.min(
+        ORDERS_MAX_BACKOFF_MS,
+        ORDERS_POLL_INTERVAL_MS * 2 ** refreshFailureStreakRef.current,
+      );
+      refreshBackoffUntilRef.current = Date.now() + delayMs;
+    };
     try {
       const since = cursorRef.current;
-      const res = since
-        ? await getOrdersForOwner(undefined, queryRef.current || undefined, since)
-        : await getOrdersForOwner(undefined, queryRef.current || undefined);
-      if (!res.success || !res.data) return;
-      const freshOrders = res.data.map(toOrderRecord);
+      const freshOrders = await fetchAdminOrders({
+        query: startQuery || undefined,
+        since,
+        controller,
+      });
+      if (
+        unmountedRef.current ||
+        controller.signal.aborted ||
+        mutationEpochRef.current !== startEpoch ||
+        queryRef.current !== startQuery
+      ) {
+        return;
+      }
+      if (!freshOrders) {
+        recordFailure();
+        return;
+      }
+      refreshFailureStreakRef.current = 0;
+      refreshBackoffUntilRef.current = 0;
 
       let merged: OrderRecord[];
       if (since) {
@@ -126,11 +282,7 @@ export default function OwnerDashboardClient({
       } else if (pendingOrderIdsRef.current.size === 0) {
         merged = freshOrders;
       } else {
-        const pending = pendingOrderIdsRef.current;
-        const freshFiltered = freshOrders.filter((o) => !pending.has(o.id));
-        const keep = ordersRef.current.filter((o) => pending.has(o.id));
-        const keepIds = new Set(keep.map((o) => o.id));
-        merged = [...freshFiltered.filter((o) => !keepIds.has(o.id)), ...keep];
+        merged = preservePendingOrders(ordersRef.current, freshOrders, pendingOrderIdsRef.current);
       }
 
       ordersRef.current = merged;
@@ -156,7 +308,20 @@ export default function OwnerDashboardClient({
         return changed ? next : prev;
       });
     } catch (err) {
+      if (
+        unmountedRef.current ||
+        (controller.signal.aborted &&
+          (mutationEpochRef.current !== startEpoch || queryRef.current !== startQuery))
+      ) {
+        return;
+      }
+      recordFailure();
       logger.error('[OwnerDashboardClient] order refresh failed:', err);
+    } finally {
+      if (refreshAbortRef.current === controller) {
+        refreshAbortRef.current = null;
+      }
+      refreshInFlightRef.current = false;
     }
   }, []);
 
@@ -167,36 +332,49 @@ export default function OwnerDashboardClient({
   // Polling fallback to keep orders in sync if WebSockets are blocked.
   // Passes the active ?q= through so a filtered view survives the poll.
   useEffect(() => {
-    refreshRecommendations();
-    refreshLostBatchAlerts();
-    refreshPendingReturns();
-    let cancelled = false;
-    const pollInterval = setInterval(async () => {
+    unmountedRef.current = false;
+    void refreshRecommendations();
+    void refreshLostBatchAlerts();
+    void refreshPendingReturns();
+    const pollInterval = setInterval(() => {
       if (document.hidden) return; // F1: backgrounded tab must not spend Google Routes quota
-      await refreshOrders();
-      if (!cancelled) await refreshRecommendations();
-      if (!cancelled) await refreshLostBatchAlerts();
-      if (!cancelled) await refreshPendingReturns();
-    }, 15000);
+      void refreshOrders();
+      void refreshRecommendations();
+      void refreshLostBatchAlerts();
+      void refreshPendingReturns();
+    }, ORDERS_POLL_INTERVAL_MS);
 
     return () => {
-      cancelled = true;
+      unmountedRef.current = true;
       clearInterval(pollInterval);
+      refreshAbortRef.current?.abort();
+      abortRecommendations();
+      abortLostBatchAlerts();
+      abortPendingReturns();
     };
-  }, [refreshOrders, refreshRecommendations, refreshLostBatchAlerts, refreshPendingReturns]);
+  }, [
+    refreshOrders,
+    refreshRecommendations,
+    refreshLostBatchAlerts,
+    refreshPendingReturns,
+    abortRecommendations,
+    abortLostBatchAlerts,
+    abortPendingReturns,
+  ]);
 
   // F1: when the tab becomes visible again, refresh immediately instead of
   // waiting up to 15s for the next tick.
   useEffect(() => {
     const onVisible = () => {
       if (document.hidden) return;
-      void refreshOrders();
-      refreshRecommendations();
-      refreshLostBatchAlerts();
+      void refreshOrders({ ignoreBackoff: true });
+      void refreshRecommendations({ ignoreBackoff: true });
+      void refreshLostBatchAlerts({ ignoreBackoff: true });
+      void refreshPendingReturns({ ignoreBackoff: true });
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [refreshOrders, refreshLostBatchAlerts, refreshRecommendations]);
+  }, [refreshOrders, refreshLostBatchAlerts, refreshRecommendations, refreshPendingReturns]);
 
   // Polling is the sole sync mechanism (Realtime on views never fires; see BUG-021).
 
@@ -205,6 +383,7 @@ export default function OwnerDashboardClient({
 
   const handleAccept = useCallback(async (orderId: string) => {
     pendingOrderIdsRef.current.add(orderId);
+    invalidateInflightOrdersPoll();
     setUpdating(orderId);
     try {
       const result = await acceptOrder(orderId);
@@ -214,25 +393,29 @@ export default function OwnerDashboardClient({
         push('Failed to accept: ' + result.error, 'error');
       }
     } finally {
+      invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
       setUpdating(null);
     }
-  }, [push]);
+  }, [push, invalidateInflightOrdersPoll]);
 
   const handleFoodReady = useCallback(async (orderId: string) => {
     pendingOrderIdsRef.current.add(orderId);
+    invalidateInflightOrdersPoll();
     setUpdating(orderId);
     try {
       const result = await markFoodReady(orderId);
       if (!result.success) push('Failed: ' + result.error, 'error');
     } finally {
+      invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
       setUpdating(null);
     }
-  }, [push]);
+  }, [push, invalidateInflightOrdersPoll]);
 
   const handleDispatch = useCallback(async (orderId: string) => {
     pendingOrderIdsRef.current.add(orderId);
+    invalidateInflightOrdersPoll();
     setUpdating(orderId);
     setDispatchErrors((prev) => {
       if (!prev.has(orderId)) return prev;
@@ -269,13 +452,15 @@ export default function OwnerDashboardClient({
         );
       }
     } finally {
+      invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
       setUpdating(null);
     }
-  }, [push]);
+  }, [push, invalidateInflightOrdersPoll]);
 
   const handleMarkDelivered = useCallback(async (orderId: string) => {
     pendingOrderIdsRef.current.add(orderId);
+    invalidateInflightOrdersPoll();
     setUpdating(orderId);
     setDispatchErrors((prev) => {
       if (!prev.has(orderId)) return prev;
@@ -297,10 +482,11 @@ export default function OwnerDashboardClient({
         );
       }
     } finally {
+      invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
       setUpdating(null);
     }
-  }, []);
+  }, [invalidateInflightOrdersPoll]);
 
   const handleConfirmDeliveryOverride = useCallback(async (orderId: string) => {
     const reason = window.prompt('Delivery override — why is the rider path not possible?\n(e.g. "rider stuck at door, GPS stale")');
@@ -310,6 +496,7 @@ export default function OwnerDashboardClient({
       return;
     }
     pendingOrderIdsRef.current.add(orderId);
+    invalidateInflightOrdersPoll();
     setUpdating(orderId);
     setDispatchErrors((prev) => {
       if (!prev.has(orderId)) return prev;
@@ -339,14 +526,16 @@ export default function OwnerDashboardClient({
         );
       }
     } finally {
+      invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
       setUpdating(null);
     }
-  }, [push]);
+  }, [push, invalidateInflightOrdersPoll]);
 
   const handleCombine = useCallback(async (orderAId: string, orderBId: string) => {
     pendingOrderIdsRef.current.add(orderBId);
     pendingOrderIdsRef.current.add(orderAId);
+    invalidateInflightOrdersPoll();
     setUpdating(orderBId);
     try {
       const result = await combineAndDispatch(orderAId, orderBId);
@@ -354,25 +543,38 @@ export default function OwnerDashboardClient({
         if (result.data.riderName) {
           setCombinedNames((prev) => new Map(prev).set(orderBId, result.data.riderName));
         }
-        const res = await getOrdersForOwner(undefined, queryRef.current || undefined);
-        if (res.success && res.data) {
-          const next = res.data.map(toOrderRecord);
-          setOrders((prev) => (listsEqualById(prev, next) ? prev : next));
+        pendingOrderIdsRef.current.delete(orderBId);
+        pendingOrderIdsRef.current.delete(orderAId);
+        try {
+          const next = await fetchAdminOrders({
+            query: queryRef.current || undefined,
+          });
+          if (next) {
+            const merged = preservePendingOrders(ordersRef.current, next, pendingOrderIdsRef.current);
+            ordersRef.current = merged;
+            const mergedCursor = resolveOrdersCursor(merged);
+            if (mergedCursor) cursorRef.current = mergedCursor;
+            setOrders((prev) => (listsEqualById(prev, merged) ? prev : merged));
+          }
+        } catch (err) {
+          logger.error('[OwnerDashboardClient] post-combine order reload failed:', err);
         }
-        await refreshRecommendations();
+        await refreshRecommendations({ ignoreBackoff: true });
       } else {
         push('Failed to combine: ' + result.error, 'error');
       }
     } finally {
+      invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderBId);
       pendingOrderIdsRef.current.delete(orderAId);
       setUpdating(null);
     }
-  }, [push, refreshRecommendations]);
+  }, [push, refreshRecommendations, invalidateInflightOrdersPoll]);
 
   const handleMerge = useCallback(async (orderAId: string, orderBId: string) => {
     pendingOrderIdsRef.current.add(orderAId);
     pendingOrderIdsRef.current.add(orderBId);
+    invalidateInflightOrdersPoll();
     setUpdating(orderAId);
     try {
       const result = await combineHeldPair(orderAId, orderBId);
@@ -380,26 +582,39 @@ export default function OwnerDashboardClient({
         if (result.data.riderName) {
           setCombinedNames((prev) => new Map(prev).set(orderBId, result.data.riderName));
         }
-        const res = await getOrdersForOwner(undefined, queryRef.current || undefined);
-        if (res.success && res.data) {
-          const next = res.data.map(toOrderRecord);
-          setOrders((prev) => (listsEqualById(prev, next) ? prev : next));
+        pendingOrderIdsRef.current.delete(orderAId);
+        pendingOrderIdsRef.current.delete(orderBId);
+        try {
+          const next = await fetchAdminOrders({
+            query: queryRef.current || undefined,
+          });
+          if (next) {
+            const merged = preservePendingOrders(ordersRef.current, next, pendingOrderIdsRef.current);
+            ordersRef.current = merged;
+            const mergedCursor = resolveOrdersCursor(merged);
+            if (mergedCursor) cursorRef.current = mergedCursor;
+            setOrders((prev) => (listsEqualById(prev, merged) ? prev : merged));
+          }
+        } catch (err) {
+          logger.error('[OwnerDashboardClient] post-merge order reload failed:', err);
         }
-        await refreshRecommendations();
-        await refreshLostBatchAlerts();
+        await refreshRecommendations({ ignoreBackoff: true });
+        await refreshLostBatchAlerts({ ignoreBackoff: true });
       } else {
         push('Failed to merge: ' + result.error, 'error');
       }
     } finally {
+      invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderAId);
       pendingOrderIdsRef.current.delete(orderBId);
       setUpdating(null);
     }
-  }, [push, refreshRecommendations, refreshLostBatchAlerts]);
+  }, [push, refreshRecommendations, refreshLostBatchAlerts, invalidateInflightOrdersPoll]);
 
   const handleUnbookRapido = useCallback(
     async (orderId: string) => {
       pendingOrderIdsRef.current.add(orderId);
+      invalidateInflightOrdersPoll();
       setUpdating(orderId);
       let prevTime: string | null = null;
       setOrders((prev) => {
@@ -420,16 +635,18 @@ export default function OwnerDashboardClient({
         setOrders((prev) => prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: prevTime } as OrderRecord) : o)));
         push('Failed to unbook Rapido', 'error');
       } finally {
+        invalidateInflightOrdersPoll();
         pendingOrderIdsRef.current.delete(orderId);
         setUpdating(null);
       }
     },
-    [push]
+    [push, invalidateInflightOrdersPoll]
   );
 
   const handleBookRapido = useCallback(async (orderId: string) => {
     if (!window.confirm('Book this order for Rapido delivery?')) return;
     pendingOrderIdsRef.current.add(orderId);
+    invalidateInflightOrdersPoll();
     setUpdating(orderId);
     const nowIso = new Date().toISOString();
     setOrders((prev) =>
@@ -454,10 +671,11 @@ export default function OwnerDashboardClient({
       );
       push('Failed to book Rapido', 'error');
     } finally {
+      invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
       setUpdating(null);
     }
-  }, [push, handleUnbookRapido]);
+  }, [push, handleUnbookRapido, invalidateInflightOrdersPoll]);
 
   const handleToggleOnline = useCallback(async (newState: boolean) => {
     setToggleLoading(true);
@@ -533,7 +751,7 @@ export default function OwnerDashboardClient({
                   onPrintBill={printReady ? handlePrintBill : undefined}
                   onPrintKot={printReady ? handlePrintKot : undefined}
                   hasPendingReturn={pendingReturnIds.has(order.id)}
-                  onReturnResolved={refreshPendingReturns}
+                  onReturnResolved={handleReturnResolved}
                 />
               ))}
             </AnimatePresence>
@@ -576,7 +794,7 @@ export default function OwnerDashboardClient({
                 onPrintBill={printReady ? handlePrintBill : undefined}
                 onPrintKot={printReady ? handlePrintKot : undefined}
                 hasPendingReturn={pendingReturnIds.has(order.id)}
-                onReturnResolved={refreshPendingReturns}
+                onReturnResolved={handleReturnResolved}
               />
             ))}
           </AnimatePresence>
@@ -611,7 +829,7 @@ export default function OwnerDashboardClient({
                   dispatchError={dispatchErrors.get(order.id) ?? null}
                   onPrintBill={printReady ? handlePrintBill : undefined}
                   hasPendingReturn={pendingReturnIds.has(order.id)}
-                  onReturnResolved={refreshPendingReturns}
+                  onReturnResolved={handleReturnResolved}
                 />
               ))}
             </AnimatePresence>
@@ -634,7 +852,7 @@ export default function OwnerDashboardClient({
                 // Cancelled-order Food Returns cards omit lifecycle handlers by design;
                 // all other callers (Kitchen/Dispatched) must pass onAccept/onFoodReady/onDispatch.
                 hasPendingReturn={true}
-                onReturnResolved={refreshPendingReturns}
+                onReturnResolved={handleReturnResolved}
                 showReturnOtp={true}
               />
             ))}

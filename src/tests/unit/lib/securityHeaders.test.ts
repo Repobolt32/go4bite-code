@@ -74,6 +74,15 @@ describe('BUG-023: security headers per environment', () => {
     expect(acao).toContain(TEST_ORIGIN);
   });
 
+  it('/api/rider CORS allows GET, POST, OPTIONS so dashboard GET polling works across Capacitor origins', async () => {
+    for (const env of ['production', 'development'] as const) {
+      const rules = await getHeadersForEnv(env);
+      const apiRule = ruleFor(rules, '/api/rider/:path*');
+      expect(apiRule).toBeDefined();
+      expect(headerValue(apiRule, 'Access-Control-Allow-Methods')).toBe('GET, POST, OPTIONS');
+    }
+  });
+
   it('both environments keep X-Frame-Options DENY and HSTS on the main surface', async () => {
     for (const env of ['production', 'development'] as const) {
       const rules = await getHeadersForEnv(env);

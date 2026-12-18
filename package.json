@@ -27,7 +27,7 @@
     "test:e2e:full": "playwright test",
     "test:e2e:install": "npx playwright install --with-deps",
     "verify:cod": "npm run lint && npm run build && npm run test:cod:unit && npm run test:cod:integration && npm run test:cod:e2e",
-    "verify:predeploy": "npm run lint && npm run test && npm run build && npm run test:e2e:full",
+    "verify:predeploy": "npm run verify:spec && npm run test:e2e:full",
     "test:lifecycle:integration": "vitest run --config vitest.integration.config.ts src/tests/integration/lifecycle-business-rules.test.ts",
     "verify:lifecycle": "npm run lint && npm run test && npm run build && npm run test:lifecycle:integration",
     "verify:static": "node scripts/check-static-gates.mjs",

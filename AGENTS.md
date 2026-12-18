@@ -33,7 +33,7 @@ Restaurant ordering template (clone-per-restaurant): customer menu/checkout, adm
 | `npx playwright test` | Full E2E (same 16 tests today; dev local, CI prod build) |
 | `npm run verify:static` | Template/safety static gates |
 | `npm run verify:spec` | Spec completion baseline (lint + typecheck + static + unit + build) |
-| `npm run verify:predeploy` | Lint + unit + build + full E2E |
+| `npm run verify:predeploy` | Lint + typecheck + static + unit + build + full E2E |
 
 ## How to Work
 
@@ -87,9 +87,10 @@ Proof, not claims. Run smallest tier that proves the change.
 
 1. **Always (once per spec):** `npm run verify:spec` (`lint` + `typecheck` + `verify:static` + `npm run test` + `build`).
 2. **Conditional — run only what the spec's `## Testing Decisions` requires:**
-   - Touches SQL, RLS, money, auth, or order-state → `npx vitest run --config vitest.integration.config.ts <spec-file-or-dir>` (leave full `npm run test:integration` for nightly CI).
-   - Touches browser UI, request-queue, routing, or auth redirects → `npx playwright test <spec-file>` (leave `npm run test:e2e:smoke` for PR merge and `npm run verify:predeploy` for deploy).
+   - Touches SQL, RLS, money, auth, or order-state → `npx vitest run --config vitest.integration.config.ts <spec-file-or-dir>` (leave full `npm run test:integration` for nightly CI or release batch).
+   - Touches live App Router navigation/runtime, request-queue, auth redirects, or cross-role journeys that `jsdom` cannot run → `npx playwright test <spec-file>` (React component UI stays in Vitest/RTL; leave `npm run test:e2e:smoke` for PR merge / release batch and `npm run verify:predeploy` for deploy).
 3. **Review:** run an independent review subagent on money, tenancy, auth, concurrency, or shared-interface specs (skip for simple copy/wiring).
+4. **Batch / release gate:** when CI is unavailable or before deploying a multi-spec batch, run `npm run test:e2e:smoke` + `npm run test:integration` (or `npm run verify:predeploy`) once for the batch — never per spec.
 
 ## Fact Discipline (hard rule)
 
@@ -114,7 +115,7 @@ Green local ≠ gate unless CI enforces. Never merge with red `quality`/`smoke`.
 - No bare `test.skip` in unit tests. DB-gated skips explicit + fail CI when DB expected; irreversible integration rows documented.
 - Mock-only (`toHaveBeenCalled`) insufficient for money/auth/refund/order-state; assert outputs + DB payloads.
 - Deterministic: fake timers; no arbitrary `waitForTimeout` in E2E; web-first assertions/`expect.poll`.
-- Pyramid: many fast unit, fewer integration, few E2E. E2E only for critical flows without lower-level coverage.
+- Pyramid: many fast unit/RTL tests, fewer integration tests, few E2E. Push regression tests down to the lowest tier that catches the failure; reserve E2E for runtime flows `jsdom`/Node cannot test.
 
 ## Anti-Patterns
 

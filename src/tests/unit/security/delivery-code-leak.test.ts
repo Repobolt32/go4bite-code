@@ -29,6 +29,7 @@ import {
   getRiderActiveOrder,
   getRiderDashboardData,
 } from '@/app/actions/riderActions.server';
+import { readRiderDashboardData } from '@/lib/riderDashboardRead';
 
 const RIDER_ID = '22222222-2222-4222-8222-222222222222';
 const ORDER_ID = '11111111-1111-4111-8111-111111111111';
@@ -154,6 +155,15 @@ describe('VC-4.3 (rider half): active order queries never leak delivery code sec
 
   it('getRiderDashboardData strips sensitive fields from activeOrders', async () => {
     const res = await getRiderDashboardData('valid_token', RIDER_ID);
+
+    expect(res.success).toBe(true);
+    expect(res.activeOrders).toHaveLength(1);
+    expect(res.activeOrders![0].delivery_code_required).toBe(true);
+    assertNoSensitiveFields(res);
+  });
+
+  it('readRiderDashboardData strips sensitive fields from activeOrders', async () => {
+    const res = await readRiderDashboardData(RIDER_ID);
 
     expect(res.success).toBe(true);
     expect(res.activeOrders).toHaveLength(1);
