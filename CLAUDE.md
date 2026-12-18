@@ -27,6 +27,7 @@ Restaurant ordering template (clone-per-restaurant): customer menu/checkout, adm
 | `npm run lint` | ESLint |
 | `npm run typecheck` | TypeScript (`tsc --noEmit`; ~20s) |
 | `npm run test` | Vitest unit (~2,650 tests / ~5.5 min) |
+| `npm run test:changed` | Vitest unit for changed files only (fast per-ticket loop) |
 | `npm run test:integration` | DB integration (test Supabase; nightly) |
 | `npm run test:e2e:smoke` | Smoke E2E (`@smoke`; 8 specs / 16 tests, ~3 min dev) |
 | `npx playwright test` | Full E2E (same 16 tests today; dev local, CI prod build) |
@@ -78,13 +79,13 @@ A test-only action is still an action. Before any UI poking, adb interaction, or
 Proof, not claims. Run smallest tier that proves the change.
 
 - Docs/config only: `npm run verify:static` (+ `npm run lint` when lint config or code is touched).
-- Logic: `npm run typecheck` + the targeted unit test file(s).
+- Logic / per-ticket loop: `npm run typecheck` + `npm run test:changed` (or targeted unit test file(s)).
 - Money / auth / refund / order-state: unit + integration where applicable; mock-only calls are not proof.
 - Pre-deploy: `npm run verify:predeploy`.
 
-**Spec completion gate (`/implement-spec` / spec finish):**
+**Spec completion gate (`/implement-spec` — run once at spec finish, never per ticket):**
 
-1. **Always (one command):** `npm run verify:spec` (`lint` + `typecheck` + `verify:static` + `npm run test` + `build`).
+1. **Always (once per spec):** `npm run verify:spec` (`lint` + `typecheck` + `verify:static` + `npm run test` + `build`).
 2. **Conditional — run only what the spec's `## Testing Decisions` requires:**
    - Touches SQL, RLS, money, auth, or order-state → `npx vitest run --config vitest.integration.config.ts <spec-file-or-dir>` (leave full `npm run test:integration` for nightly CI).
    - Touches browser UI, request-queue, routing, or auth redirects → `npx playwright test <spec-file>` (leave `npm run test:e2e:smoke` for PR merge and `npm run verify:predeploy` for deploy).
