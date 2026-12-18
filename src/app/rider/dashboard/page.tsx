@@ -3,7 +3,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
-  getRiderDashboardData,
   startRiding,
   markOrderAsDeliveredRider,
   updateLocation,
@@ -80,9 +79,21 @@ interface HistoryOrder {
 // loginRider). No session helper writes to localStorage anymore — the token is
 // held in React state only and rehydrated server-side via getRiderSession().
 
+const DASHBOARD_POLL_INTERVAL_MS = 10_000;
 const DASHBOARD_REQUEST_TIMEOUT_MS = 10_000;
+const DASHBOARD_MAX_BACKOFF_MS = 60_000;
 const HISTORY_REQUEST_TIMEOUT_MS = 8_000;
 const HISTORY_TTL_MS = 30_000;
+
+interface DashboardApiResponse {
+  success: boolean;
+  stats?: RiderStats;
+  activeOrders?: ActiveOrder[];
+  pendingReturns?: RiderPendingReturn[];
+  penaltyNotice?: { count: number; total: number } | null;
+  authExpired?: boolean;
+  error?: string;
+}
 // S2 (issue #7): a Deliver tap skips the GPS acquisition + upload round trips
 // when the background uploader's last fix is younger than this — the server's
 // 0.2 km gate already judges that position. 12 s sits in the ticket's 10–15 s
@@ -129,6 +140,21 @@ export default function RiderDashboardPage() {
   // never increment this — a single hiccup must not log the rider out.
   const authExpiryStreak = useRef(0);
   const isLoggingOutRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const activeControllerRef = useRef<AbortController | null>(null);
+  const pollInFlightRef = useRef(false);
+  const consecutiveFailuresRef = useRef(0);
+  const nextPollAtRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
+      pollInFlightRef.current = false;
+    };
+  }, []);
 
   // ─── Online state sync (F13: optimistic + rollback) ───────────────────────
   const { isOnline, setIsOnline, hydrateOnline } = useRiderOnlineSync(
@@ -220,17 +246,84 @@ export default function RiderDashboardPage() {
   }, [router]);
 
   // ─── Data refresh ─────────────────────────────────────────────────────────
-  const refreshData = useCallback(async () => {
+  const refreshData = useCallback(async (options?: { force?: boolean }) => {
     const currentRider = riderRef.current;
     if (!currentRider?.token || isLoggingOutRef.current) return;
 
-    try {
-      const res = await withTimeout(
-        getRiderDashboardData(currentRider.token, currentRider.id),
-        DASHBOARD_REQUEST_TIMEOUT_MS,
-        'rider dashboard refresh',
+    const force = options?.force === true;
+    if (!force && (pollInFlightRef.current || activeControllerRef.current !== null)) {
+      return;
+    }
+
+    if (force) {
+      nextPollAtRef.current = 0;
+    }
+
+    const previousController = activeControllerRef.current;
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
+    pollInFlightRef.current = true;
+    if (previousController) {
+      previousController.abort();
+    }
+
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, DASHBOARD_REQUEST_TIMEOUT_MS);
+
+    const recordTransientFailure = () => {
+      consecutiveFailuresRef.current += 1;
+      const delayMs = Math.min(
+        DASHBOARD_POLL_INTERVAL_MS * 2 ** consecutiveFailuresRef.current,
+        DASHBOARD_MAX_BACKOFF_MS,
       );
-      if (isLoggingOutRef.current || !riderRef.current) return;
+      nextPollAtRef.current = Date.now() + delayMs;
+    };
+
+    try {
+      const response = await fetch(
+        `/api/rider/dashboard?riderId=${encodeURIComponent(currentRider.id)}`,
+        {
+          headers: { Authorization: `Bearer ${currentRider.token}` },
+          cache: 'no-store',
+          signal: controller.signal,
+        },
+      );
+      if (
+        !isMountedRef.current ||
+        isLoggingOutRef.current ||
+        !riderRef.current ||
+        activeControllerRef.current !== controller
+      ) {
+        return;
+      }
+
+      if (response.status === 401) {
+        authExpiryStreak.current += 1;
+        logger.warn(`[RiderDashboard] authExpired (${authExpiryStreak.current}/3)`);
+        if (authExpiryStreak.current >= 3) {
+          handleAuthExpired();
+        }
+        return;
+      }
+
+      if (!response.ok) {
+        recordTransientFailure();
+        logger.warn(`[RiderDashboard] refreshData HTTP ${response.status} (keeping existing state)`);
+        return;
+      }
+
+      const res = (await response.json()) as DashboardApiResponse;
+      if (
+        !isMountedRef.current ||
+        isLoggingOutRef.current ||
+        !riderRef.current ||
+        activeControllerRef.current !== controller
+      ) {
+        return;
+      }
 
       // Detect auth expiry from combined response. Only a run of
       // consecutive *definitive* expiries (epoch bump / deactivation) logs the
@@ -243,11 +336,19 @@ export default function RiderDashboardPage() {
         }
         return;
       }
-      authExpiryStreak.current = 0;
 
-      if (res.stats !== undefined) setStats(res.stats as RiderStats);
+      if (!res.success) {
+        recordTransientFailure();
+        return;
+      }
+
+      authExpiryStreak.current = 0;
+      consecutiveFailuresRef.current = 0;
+      nextPollAtRef.current = 0;
+
+      if (res.stats !== undefined) setStats(res.stats);
       if (res.activeOrders !== undefined) {
-        setActiveOrders(res.activeOrders as unknown as ActiveOrder[]);
+        setActiveOrders(res.activeOrders);
       }
       if (res.pendingReturns !== undefined) setPendingReturns(res.pendingReturns);
       if (res.penaltyNotice !== undefined) setPenaltyNotice(res.penaltyNotice);
@@ -259,8 +360,26 @@ export default function RiderDashboardPage() {
         });
       }
     } catch (err) {
-      // Transient/network failure — do NOT count toward logout; retry next poll.
+      if (
+        !isMountedRef.current ||
+        isLoggingOutRef.current ||
+        !riderRef.current ||
+        activeControllerRef.current !== controller
+      ) {
+        return;
+      }
+      if (controller.signal.aborted && !timedOut) {
+        return;
+      }
+      // Transient/network/timeout failure — do NOT count toward logout; back off poll.
+      recordTransientFailure();
       logger.error('[RiderDashboard] refreshData transient error (not logging out):', err);
+    } finally {
+      clearTimeout(timeoutId);
+      if (activeControllerRef.current === controller) {
+        activeControllerRef.current = null;
+        pollInFlightRef.current = false;
+      }
     }
   }, [handleAuthExpired]);
 
@@ -322,18 +441,18 @@ export default function RiderDashboardPage() {
   }, [refreshData]);
 
   // ─── Polling (Realtime on orders is anon-blocked; polling only BUG-021) ──────
-  const pollInFlightRef = useRef(false);
   useEffect(() => {
     if (!rider?.id || !rider?.token) return;
-    const pollInterval = setInterval(async () => {
-      if (document.visibilityState === 'hidden' || pollInFlightRef.current) return;
-      pollInFlightRef.current = true;
-      try {
-        await refreshDataRef.current();
-      } finally {
-        pollInFlightRef.current = false;
+    const pollInterval = setInterval(() => {
+      if (
+        document.visibilityState === 'hidden' ||
+        pollInFlightRef.current ||
+        Date.now() < nextPollAtRef.current
+      ) {
+        return;
       }
-    }, 10000);
+      void refreshDataRef.current();
+    }, DASHBOARD_POLL_INTERVAL_MS);
     return () => clearInterval(pollInterval);
   }, [rider?.id, rider?.token]);
 
@@ -346,7 +465,7 @@ export default function RiderDashboardPage() {
       logger.log('[RiderDashboard] App resumed — syncing data and online state');
 
       // Re-fetch latest orders (channel may have missed events while backgrounded)
-      refreshDataRef.current();
+      void refreshDataRef.current({ force: true });
 
       const currentRider = riderRef.current;
       if (!currentRider) return;
@@ -363,13 +482,16 @@ export default function RiderDashboardPage() {
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await refreshData();
+      await refreshData({ force: true });
       if (activeTab === 'history') await fetchHistory(true);
     } finally { setRefreshing(false); }
   };
 
   const handleLogout = async () => {
     isLoggingOutRef.current = true;
+    activeControllerRef.current?.abort();
+    activeControllerRef.current = null;
+    pollInFlightRef.current = false;
     try {
       localStorage.removeItem('rider_isOnline');
       clearDashCache();
@@ -395,7 +517,7 @@ export default function RiderDashboardPage() {
       const lng = lastLng ?? undefined;
       const result = await startRiding(rider.token, orderId, rider.id, lat, lng);
       if (result.success) {
-        try { await refreshData(); } catch (e) {
+        try { await refreshData({ force: true }); } catch (e) {
           logger.error('[RiderDashboard] refreshData after startRiding failed:', e);
         }
       } else {
@@ -443,7 +565,7 @@ export default function RiderDashboardPage() {
       // write. The stats refresh runs afterward in the background so the tap
       // returns (and the confirmation modal closes) immediately.
       if (result.success) {
-        void refreshData();
+        void refreshData({ force: true });
       }
       return result;
     } catch (err) {
@@ -455,11 +577,15 @@ export default function RiderDashboardPage() {
   };
 
   const handleAcceptBroadcast = async () => {
-    await refreshData();
+    await refreshData({ force: true });
   };
 
   const handleReturnVerified = useCallback(() => {
-    refreshData();
+    void refreshData({ force: true });
+  }, [refreshData]);
+
+  const handlePickupVerified = useCallback(() => {
+    void refreshData({ force: true });
   }, [refreshData]);
 
   const toggleOnline = useCallback(async () => {
@@ -613,7 +739,7 @@ export default function RiderDashboardPage() {
           restoLat={restoCoords.lat}
           restoLng={restoCoords.lng}
           onReturnVerified={handleReturnVerified}
-          onPickupVerified={refreshData}
+          onPickupVerified={handlePickupVerified}
         />
       ) : activeTab === 'earnings' ? (
         <EarningsView

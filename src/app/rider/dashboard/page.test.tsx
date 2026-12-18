@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import RiderDashboardPage from './page';
 import { markOrderAsDeliveredRider, updateLocation } from '@/app/actions/riderActions';
 import { RETURN_FORCE_CLOSE_MINUTES } from '@/lib/cancellation';
@@ -141,6 +141,29 @@ const defaultStats = {
   bonusLabel: '₹100 bonus in 1 more deliveries',
 };
 
+function makeFetchResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as unknown as Response;
+}
+
+function makeAbortablePendingFetch() {
+  return (_url: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      if (init?.signal?.aborted) {
+        reject(new DOMException('The operation was aborted.', 'AbortError'));
+        return;
+      }
+      init?.signal?.addEventListener('abort', () => {
+        reject(new DOMException('The operation was aborted.', 'AbortError'));
+      });
+    });
+}
+
+const fetchMock = vi.fn<typeof fetch>();
+
 describe('RiderDashboardPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -148,6 +171,17 @@ describe('RiderDashboardPage', () => {
     // clear here too so state can never leak across tests.
     localStorage.clear();
     sessionStorage.clear();
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockResolvedValue(
+      makeFetchResponse({
+        success: true,
+        stats: defaultStats,
+        activeOrders: [],
+        pendingReturns: [],
+        penaltyNotice: null,
+        authExpired: false,
+      }),
+    );
     // BUG-011 (c): session hydrates from the httpOnly cookie via
     // getRiderSession() — never from localStorage.
     mocks.getRiderSession.mockResolvedValue({
@@ -181,6 +215,7 @@ describe('RiderDashboardPage', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     localStorage.clear();
     sessionStorage.clear();
   });
@@ -232,7 +267,8 @@ describe('RiderDashboardPage', () => {
     await screen.findByTestId('terminal-view');
     // A cached placeholder can render with an empty token; wait until the
     // authenticated session has hydrated and triggered the first data fetch.
-    await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(mocks.getRiderDashboardData).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Earnings'));
 
     expect(screen.getByTestId('earnings-view')).toBeInTheDocument();
@@ -408,27 +444,37 @@ describe('RiderDashboardPage', () => {
 
   // ─── Transient-failure tolerance (VC6 / RD-6) ───────────────────
   it('a single authExpired poll does not redirect to login (VC6)', async () => {
-    mocks.getRiderDashboardData.mockResolvedValue({ success: false, authExpired: true });
+    fetchMock.mockResolvedValue(
+      makeFetchResponse({ success: false, authExpired: true, error: 'Unauthorized' }, 401),
+    );
     render(<RiderDashboardPage />);
 
     await screen.findByTestId('terminal-view');
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     expect(mockPush).not.toHaveBeenCalledWith('/rider/login');
     expect(screen.queryByText(/Session Expired/)).not.toBeInTheDocument();
   });
 
   it('three consecutive unavailable polls keep state and do not log out', async () => {
-    mocks.getRiderDashboardData
-      .mockResolvedValueOnce({
-        success: true,
-        stats: defaultStats,
-        activeOrders: [],
-        authExpired: false,
-      })
-      .mockResolvedValue({
-        success: false,
-        authExpired: false,
-        error: 'Dashboard refresh temporarily unavailable',
-      });
+    fetchMock
+      .mockResolvedValueOnce(
+        makeFetchResponse({
+          success: true,
+          stats: defaultStats,
+          activeOrders: [],
+          authExpired: false,
+        }),
+      )
+      .mockResolvedValue(
+        makeFetchResponse(
+          {
+            success: false,
+            authExpired: false,
+            error: 'Dashboard refresh temporarily unavailable',
+          },
+          503,
+        ),
+      );
     render(<RiderDashboardPage />);
 
     await screen.findByTestId('terminal-view');
@@ -445,22 +491,25 @@ describe('RiderDashboardPage', () => {
       });
     }
 
-    expect(mocks.getRiderDashboardData.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(4);
     expect(mockPush).not.toHaveBeenCalledWith('/rider/login');
     expect(screen.queryByText(/Session Expired/)).not.toBeInTheDocument();
     expect(terminalViewProps.current?.stats).toEqual(defaultStats);
   });
 
   it('a thrown network error during refresh does not redirect to login (VC6)', async () => {
-    mocks.getRiderDashboardData.mockRejectedValue(new Error('network down'));
+    fetchMock.mockRejectedValue(new Error('network down'));
     render(<RiderDashboardPage />);
 
     await screen.findByTestId('terminal-view');
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     expect(mockPush).not.toHaveBeenCalledWith('/rider/login');
   });
 
   it('three consecutive definitive auth expiries trigger handleAuthExpired (VC6)', async () => {
-    mocks.getRiderDashboardData.mockResolvedValue({ success: false, authExpired: true });
+    fetchMock.mockResolvedValue(
+      makeFetchResponse({ success: false, authExpired: true, error: 'Unauthorized' }, 401),
+    );
     render(<RiderDashboardPage />);
 
     await screen.findByTestId('terminal-view');
@@ -492,8 +541,7 @@ describe('RiderDashboardPage', () => {
   it('refreshes the rider session token on mount and again every 24h (VC7)', async () => {
     // Freeze the data fetches so the 10s poll cannot cause render churn while
     // the clock jumps by 24h.
-    const pending = () => new Promise<never>(() => {});
-    mocks.getRiderDashboardData.mockReturnValue(pending());
+    fetchMock.mockImplementation(makeAbortablePendingFetch());
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
 
     vi.useFakeTimers();
@@ -516,15 +564,23 @@ describe('RiderDashboardPage', () => {
   });
 
   // ─── Idle chatter & on-demand history (RD-1, RD-2, RD-3) ──────────
-  it('poll calls getRiderDashboardData, not the 3 separate actions (10s cadence) (RD-1)', async () => {
+  it('poll calls GET /api/rider/dashboard with bearer token, not getRiderDashboardData or the 3 separate actions (10s cadence) (RD-1)', async () => {
     vi.useFakeTimers();
     try {
       render(<RiderDashboardPage />);
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      const afterMount = mocks.getRiderDashboardData.mock.calls.length;
+      const afterMount = fetchMock.mock.calls.length;
       expect(afterMount).toBeGreaterThanOrEqual(1);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(
+        `/api/rider/dashboard?riderId=${encodeURIComponent(riderSession.id)}`,
+      );
+      expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+        headers: { Authorization: `Bearer ${riderSession.token}` },
+        cache: 'no-store',
+      });
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-      expect(mocks.getRiderDashboardData.mock.calls.length).toBeGreaterThan(afterMount);
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(afterMount);
+      expect(mocks.getRiderDashboardData).not.toHaveBeenCalled();
       expect(mocks.getRiderStats).not.toHaveBeenCalled();
       expect(mocks.getRiderActiveOrders).not.toHaveBeenCalled();
       expect(mocks.getRider24HHistory).not.toHaveBeenCalled();
@@ -545,18 +601,18 @@ describe('RiderDashboardPage', () => {
     mocks.refreshRiderSessionToken.mockResolvedValue({ success: false });
     render(<RiderDashboardPage />);
     await screen.findByTestId('terminal-view');
-    await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
-    const callsBefore = mocks.getRiderDashboardData.mock.calls.length;
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const callsBefore = fetchMock.mock.calls.length;
     await act(async () => { fireEvent.click(screen.getByText('History')); });
     await waitFor(() => expect(mocks.getRider24HHistory).toHaveBeenCalledTimes(1));
-    expect(mocks.getRiderDashboardData.mock.calls.length).toBe(callsBefore);
+    expect(fetchMock.mock.calls.length).toBe(callsBefore);
     expect(screen.getByTestId('history-view')).toBeInTheDocument();
   });
 
   it('History refetch is guarded within 30s (second click is free)', async () => {
     render(<RiderDashboardPage />);
     await screen.findByTestId('terminal-view');
-    await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     await act(async () => { fireEvent.click(screen.getByText('History')); });
     await act(async () => { fireEvent.click(screen.getByText('Terminal')); });
     await act(async () => { fireEvent.click(screen.getByText('History')); });
@@ -658,6 +714,7 @@ describe('RiderDashboardPage', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
       // Poll and token refresh effects are gated on real token
+      expect(fetchMock).not.toHaveBeenCalled();
       expect(mocks.getRiderDashboardData).not.toHaveBeenCalled();
       expect(mocks.refreshRiderSessionToken).not.toHaveBeenCalled();
     } finally {
@@ -701,13 +758,15 @@ describe('RiderDashboardPage', () => {
 
   // ─── Penalty Banner ──────────────────────────────────────────────
   it('shows the penalty banner when the dashboard reports a current-week penalty', async () => {
-    mocks.getRiderDashboardData.mockResolvedValue({
-      success: true,
-      stats: defaultStats,
-      activeOrders: [],
-      authExpired: false,
-      penaltyNotice: { count: 1, total: 410 },
-    });
+    fetchMock.mockResolvedValue(
+      makeFetchResponse({
+        success: true,
+        stats: defaultStats,
+        activeOrders: [],
+        authExpired: false,
+        penaltyNotice: { count: 1, total: 410 },
+      }),
+    );
 
     render(<RiderDashboardPage />);
 
@@ -718,13 +777,15 @@ describe('RiderDashboardPage', () => {
   });
 
   it('shows the carried-forward debt as the next-payout deduction', async () => {
-    mocks.getRiderDashboardData.mockResolvedValue({
-      success: true,
-      stats: defaultStats,
-      activeOrders: [],
-      authExpired: false,
-      penaltyNotice: { count: 0, total: 250 },
-    });
+    fetchMock.mockResolvedValue(
+      makeFetchResponse({
+        success: true,
+        stats: defaultStats,
+        activeOrders: [],
+        authExpired: false,
+        penaltyNotice: { count: 0, total: 250 },
+      }),
+    );
 
     render(<RiderDashboardPage />);
 
@@ -733,13 +794,15 @@ describe('RiderDashboardPage', () => {
   });
 
   it('dismisses the penalty banner', async () => {
-    mocks.getRiderDashboardData.mockResolvedValue({
-      success: true,
-      stats: defaultStats,
-      activeOrders: [],
-      authExpired: false,
-      penaltyNotice: { count: 1, total: 410 },
-    });
+    fetchMock.mockResolvedValue(
+      makeFetchResponse({
+        success: true,
+        stats: defaultStats,
+        activeOrders: [],
+        authExpired: false,
+        penaltyNotice: { count: 1, total: 410 },
+      }),
+    );
 
     render(<RiderDashboardPage />);
 
@@ -752,18 +815,20 @@ describe('RiderDashboardPage', () => {
     render(<RiderDashboardPage />);
 
     await screen.findByTestId('terminal-view');
-    await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     expect(screen.queryByTestId('penalty-banner')).not.toBeInTheDocument();
   });
 
   it('keeps the penalty banner dismissed across the 10s poll', async () => {
-    mocks.getRiderDashboardData.mockResolvedValue({
-      success: true,
-      stats: defaultStats,
-      activeOrders: [],
-      authExpired: false,
-      penaltyNotice: { count: 1, total: 410 },
-    });
+    fetchMock.mockResolvedValue(
+      makeFetchResponse({
+        success: true,
+        stats: defaultStats,
+        activeOrders: [],
+        authExpired: false,
+        penaltyNotice: { count: 1, total: 410 },
+      }),
+    );
 
     vi.useFakeTimers();
     try {
@@ -776,7 +841,7 @@ describe('RiderDashboardPage', () => {
 
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
       expect(screen.queryByTestId('penalty-banner')).not.toBeInTheDocument();
-      expect(mocks.getRiderDashboardData.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2);
     } finally {
       vi.useRealTimers();
     }
@@ -796,12 +861,14 @@ describe('RiderDashboardPage', () => {
       rider_earning: 41, lat: 1, lng: 2, manual_dispatch: false,
       batch_id: null, batch_index: null, rider_accepted_at: null,
     };
-    mocks.getRiderDashboardData
-      .mockResolvedValueOnce({
-        success: true, stats: defaultStats, activeOrders: [order],
-        pendingReturns: [], penaltyNotice: null, authExpired: false,
-      })
-      .mockResolvedValueOnce({ success: true, stats: defaultStats, authExpired: false });
+    fetchMock
+      .mockResolvedValueOnce(
+        makeFetchResponse({
+          success: true, stats: defaultStats, activeOrders: [order],
+          pendingReturns: [], penaltyNotice: null, authExpired: false,
+        }),
+      )
+      .mockResolvedValueOnce(makeFetchResponse({ success: true, stats: defaultStats, authExpired: false }));
 
     vi.useFakeTimers();
     try {
@@ -811,46 +878,185 @@ describe('RiderDashboardPage', () => {
 
       await act(async () => { fireEvent.click(screen.getByTitle('Refresh')); });
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      expect(mocks.getRiderDashboardData).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(terminalViewProps.current?.activeOrders).toEqual([order]);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('does not overlap poll requests (a hung poll skips the next tick)', async () => {
-    mocks.getRiderDashboardData
-      .mockResolvedValueOnce({ success: true, stats: defaultStats, activeOrders: [], authExpired: false })
-      .mockReturnValueOnce(new Promise(() => {}));
+  it('does not overlap poll requests and aborts hung poll after 10s via AbortController', async () => {
+    let observedSignal: AbortSignal | undefined;
+    fetchMock
+      .mockResolvedValueOnce(
+        makeFetchResponse({ success: true, stats: defaultStats, activeOrders: [], authExpired: false }),
+      )
+      .mockImplementationOnce((url, init) => {
+        observedSignal = init?.signal;
+        return makeAbortablePendingFetch()(url, init);
+      });
 
     vi.useFakeTimers();
     try {
       render(<RiderDashboardPage />);
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      const afterMount = mocks.getRiderDashboardData.mock.calls.length;
+      const afterMount = fetchMock.mock.calls.length;
 
-      // t=10s: first poll starts and hangs forever.
+      // t=10s: first poll starts and hangs until aborted at t=20s.
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-      expect(mocks.getRiderDashboardData.mock.calls.length).toBe(afterMount + 1);
+      expect(fetchMock.mock.calls.length).toBe(afterMount + 1);
+      expect(observedSignal?.aborted).toBe(false);
 
-      // t=20s: the interval tick fires BEFORE the hung poll's 10s client
-      // timeout (verified: vitest 4.1.11 fake timers order same-deadline
-      // timers by scheduling time, and the interval reschedules before the
-      // timeout is created inside the previous tick). The tick sees
-      // pollInFlightRef true and skips; the timeout then releases the guard.
+      // t=20s: overlapping interval tick skips while in-flight, and timeout aborts the signal.
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-      expect(mocks.getRiderDashboardData.mock.calls.length).toBe(afterMount + 1);
+      expect(fetchMock.mock.calls.length).toBe(afterMount + 1);
+      expect(observedSignal?.aborted).toBe(true);
 
-      // t=30s: guard released at t=20s, polling resumes.
-      mocks.getRiderDashboardData.mockResolvedValue({
-        success: true, stats: defaultStats, activeOrders: [], authExpired: false,
-      });
+      // t=30s: still in backoff after timeout failure -> tick skipped.
+      fetchMock.mockResolvedValue(
+        makeFetchResponse({ success: true, stats: defaultStats, activeOrders: [], authExpired: false }),
+      );
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-      expect(mocks.getRiderDashboardData.mock.calls.length).toBe(afterMount + 2);
+      expect(fetchMock.mock.calls.length).toBe(afterMount + 1);
+
+      // t=40s: backoff window elapsed -> poll resumes and succeeds, resetting backoff.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(fetchMock.mock.calls.length).toBe(afterMount + 2);
+
+      // t=50s: normal 10s cadence restored after success.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(fetchMock.mock.calls.length).toBe(afterMount + 3);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('manual refresh resets poll backoff and preserves existing data on aborted/503 refresh without logout', async () => {
+    const order = {
+      id: 'o1', friendly_id: 'F1', order_status: 'ready',
+      customer_name: 'A', delivery_address: 'X', distance_km: 2,
+      rider_earning: 41, lat: 1, lng: 2, manual_dispatch: false,
+      batch_id: null, batch_index: null, rider_accepted_at: null,
+    };
+    fetchMock
+      .mockResolvedValueOnce(
+        makeFetchResponse({
+          success: true,
+          stats: defaultStats,
+          activeOrders: [order],
+          pendingReturns: [],
+          penaltyNotice: { count: 1, total: 100 },
+          authExpired: false,
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeFetchResponse({ success: false, authExpired: false, error: 'Service Unavailable' }, 503),
+      )
+      .mockImplementationOnce(makeAbortablePendingFetch());
+
+    vi.useFakeTimers();
+    try {
+      render(<RiderDashboardPage />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(terminalViewProps.current?.activeOrders).toEqual([order]);
+      expect(screen.getByTestId('penalty-banner')).toBeInTheDocument();
+
+      // t=10s: 503 failure -> data stays on screen, no logout.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(terminalViewProps.current?.activeOrders).toEqual([order]);
+      expect(terminalViewProps.current?.stats).toEqual(defaultStats);
+      expect(screen.getByTestId('penalty-banner')).toBeInTheDocument();
+      expect(mockPush).not.toHaveBeenCalledWith('/rider/login');
+
+      // t=20s: skipped due to 20s backoff after first failure; manual Refresh runs immediately.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      // Manual refresh starts a hung request and aborts after 10s, keeping data and not logging out.
+      await act(async () => { fireEvent.click(screen.getByTitle('Refresh')); });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(terminalViewProps.current?.activeOrders).toEqual([order]);
+      expect(terminalViewProps.current?.stats).toEqual(defaultStats);
+      expect(mockPush).not.toHaveBeenCalledWith('/rider/login');
+      expect(screen.queryByText(/Session Expired/)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('immediate refresh on visibilitychange to visible resets poll backoff', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        makeFetchResponse({ success: true, stats: defaultStats, activeOrders: [], authExpired: false }),
+      )
+      .mockResolvedValueOnce(
+        makeFetchResponse({ success: false, authExpired: false, error: 'Service Unavailable' }, 503),
+      )
+      .mockResolvedValue(
+        makeFetchResponse({ success: true, stats: defaultStats, activeOrders: [], authExpired: false }),
+      );
+
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    try {
+      render(<RiderDashboardPage />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // t=10s: poll fails with 503 -> enters 20s backoff (t=20s will be skipped).
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      // App resumes to visible -> immediate refresh runs and resets backoff.
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      // t=20s: normal 10s cadence was restored by visibility refresh success.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('503 between 401 responses does not increment authExpiryStreak', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        makeFetchResponse({ success: false, authExpired: true, error: 'Unauthorized' }, 401),
+      )
+      .mockResolvedValueOnce(
+        makeFetchResponse({ success: false, authExpired: false, error: 'Unavailable' }, 503),
+      )
+      .mockResolvedValueOnce(
+        makeFetchResponse({ success: false, authExpired: true, error: 'Unauthorized' }, 401),
+      )
+      .mockResolvedValueOnce(
+        makeFetchResponse({ success: false, authExpired: true, error: 'Unauthorized' }, 401),
+      );
+
+    render(<RiderDashboardPage />);
+    await screen.findByTestId('terminal-view');
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    // Click #1 -> 503 (streak remains 1, no Session Expired).
+    await act(async () => { fireEvent.click(screen.getByTitle('Refresh')); });
+    await waitFor(() => expect(screen.getByTitle('Refresh')).toBeEnabled());
+    expect(screen.queryByText(/Session Expired/)).not.toBeInTheDocument();
+
+    // Click #2 -> 401 (streak reaches 2, still no Session Expired).
+    await act(async () => { fireEvent.click(screen.getByTitle('Refresh')); });
+    await waitFor(() => expect(screen.getByTitle('Refresh')).toBeEnabled());
+    expect(screen.queryByText(/Session Expired/)).not.toBeInTheDocument();
+
+    // Click #3 -> 401 (streak reaches 3 -> triggers Session Expired).
+    await act(async () => { fireEvent.click(screen.getByTitle('Refresh')); });
+    await waitFor(() => expect(screen.getByText(/Session Expired/)).toBeInTheDocument());
   });
 
   it('skips the 10s poll while the app is backgrounded', async () => {
@@ -859,10 +1065,10 @@ describe('RiderDashboardPage', () => {
     try {
       render(<RiderDashboardPage />);
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      const afterMount = mocks.getRiderDashboardData.mock.calls.length;
+      const afterMount = fetchMock.mock.calls.length;
 
       await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
-      expect(mocks.getRiderDashboardData.mock.calls.length).toBe(afterMount);
+      expect(fetchMock.mock.calls.length).toBe(afterMount);
     } finally {
       visibility.mockRestore();
       vi.useRealTimers();
@@ -881,7 +1087,7 @@ describe('RiderDashboardPage', () => {
     try {
       render(<RiderDashboardPage />);
       await screen.findByTestId('terminal-view');
-      await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled());
 
       await act(async () => { fireEvent.click(screen.getByText('History')); });
       await waitFor(() => expect(historyViewProps.current?.orders).toEqual(first));
@@ -907,12 +1113,14 @@ describe('RiderDashboardPage', () => {
   });
 
   it('forwards this week\'s earnings to TerminalView', async () => {
-    mocks.getRiderDashboardData.mockResolvedValue({
-      success: true,
-      stats: { ...defaultStats, weekEarnings: 2450, weekDeliveries: 18 },
-      activeOrders: [],
-      authExpired: false,
-    });
+    fetchMock.mockResolvedValue(
+      makeFetchResponse({
+        success: true,
+        stats: { ...defaultStats, weekEarnings: 2450, weekDeliveries: 18 },
+        activeOrders: [],
+        authExpired: false,
+      }),
+    );
 
     render(<RiderDashboardPage />);
     await screen.findByTestId('terminal-view');
@@ -941,7 +1149,7 @@ describe('RiderDashboardPage', () => {
 
     render(<RiderDashboardPage />);
     await screen.findByTestId('terminal-view');
-    await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
 
     const onDelivered = terminalViewProps.current?.onDelivered as (
       orderId: string,
@@ -966,14 +1174,16 @@ describe('RiderDashboardPage', () => {
 
   describe('profile lock banner (Ticket 11)', () => {
     it('keeps rider logged in and renders a non-dismissible lock banner when outstandingPenaltyDebt > 0', async () => {
-      mocks.getRiderDashboardData.mockResolvedValue({
-        success: true,
-        stats: { ...defaultStats, outstandingPenaltyDebt: 140 },
-        activeOrders: [],
-        pendingReturns: [],
-        penaltyNotice: null,
-        authExpired: false,
-      });
+      fetchMock.mockResolvedValue(
+        makeFetchResponse({
+          success: true,
+          stats: { ...defaultStats, outstandingPenaltyDebt: 140 },
+          activeOrders: [],
+          pendingReturns: [],
+          penaltyNotice: null,
+          authExpired: false,
+        }),
+      );
 
       render(<RiderDashboardPage />);
       const banner = await screen.findByTestId('profile-lock-banner');
@@ -988,14 +1198,16 @@ describe('RiderDashboardPage', () => {
 
     it('renders profile-lock-banner when a pending return exceeds RETURN_FORCE_CLOSE_MINUTES', async () => {
       const overdueIso = new Date(Date.now() - (RETURN_FORCE_CLOSE_MINUTES + 2) * 60_000).toISOString();
-      mocks.getRiderDashboardData.mockResolvedValue({
-        success: true,
-        stats: { ...defaultStats, outstandingPenaltyDebt: 0 },
-        activeOrders: [],
-        pendingReturns: [{ returnId: 'ret-1', orderId: 'ord-1', createdAt: overdueIso }],
-        penaltyNotice: null,
-        authExpired: false,
-      });
+      fetchMock.mockResolvedValue(
+        makeFetchResponse({
+          success: true,
+          stats: { ...defaultStats, outstandingPenaltyDebt: 0 },
+          activeOrders: [],
+          pendingReturns: [{ returnId: 'ret-1', orderId: 'ord-1', createdAt: overdueIso }],
+          penaltyNotice: null,
+          authExpired: false,
+        }),
+      );
 
       render(<RiderDashboardPage />);
       const banner = await screen.findByTestId('profile-lock-banner');
@@ -1004,18 +1216,20 @@ describe('RiderDashboardPage', () => {
 
     it('hides profile-lock-banner when unlocked (0 debt and pending return within SLA)', async () => {
       const freshIso = new Date(Date.now() - 60_000).toISOString();
-      mocks.getRiderDashboardData.mockResolvedValue({
-        success: true,
-        stats: { ...defaultStats, outstandingPenaltyDebt: 0 },
-        activeOrders: [],
-        pendingReturns: [{ returnId: 'ret-1', orderId: 'ord-1', createdAt: freshIso }],
-        penaltyNotice: null,
-        authExpired: false,
-      });
+      fetchMock.mockResolvedValue(
+        makeFetchResponse({
+          success: true,
+          stats: { ...defaultStats, outstandingPenaltyDebt: 0 },
+          activeOrders: [],
+          pendingReturns: [{ returnId: 'ret-1', orderId: 'ord-1', createdAt: freshIso }],
+          penaltyNotice: null,
+          authExpired: false,
+        }),
+      );
 
       render(<RiderDashboardPage />);
       await screen.findByTestId('terminal-view');
-      await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled());
       expect(screen.queryByTestId('profile-lock-banner')).not.toBeInTheDocument();
     });
   });

@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { createClient } from '@supabase/supabase-js';
 import { buildDeliveryCode } from '../../../lib/deliveryCode';
+import { encryptPickupOtp, generateOtpCode, hashPickupOtp } from '../../../lib/pickupOtp';
 import { e2eEnv } from './env';
 
 export const supabase = createClient(e2eEnv.supabaseUrl, e2eEnv.supabaseServiceKey, {
@@ -290,6 +291,25 @@ export async function seedOrder(input: SeedOrderInput): Promise<string> {
     }
   }
   return orderId;
+}
+
+/** Mint and insert an active 4-digit pickup code row for a seeded ready order. */
+export async function seedPickupCode(orderId: string): Promise<string> {
+  const restaurantId = await resolveRestaurantId();
+  const code = generateOtpCode(4);
+  const { error } = await supabase.from('order_pickup_codes').upsert(
+    {
+      order_id: orderId,
+      restaurant_id: restaurantId,
+      code_hash: hashPickupOtp(code, orderId),
+      code_enc: encryptPickupOtp(code),
+    },
+    { onConflict: 'order_id' },
+  );
+  if (error) {
+    throw new Error(`[e2e] Failed to seed pickup code: ${error.message}`);
+  }
+  return code;
 }
 
 export interface PayoutConfig {
