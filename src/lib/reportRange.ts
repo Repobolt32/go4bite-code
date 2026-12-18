@@ -147,3 +147,26 @@ export function formatReportRangeHeading(start: string, end: string): string {
   const endLabel = rangeHeadingFormatter.format(endDate);
   return `${startLabel} \u2013 ${endLabel}`;
 }
+
+/**
+ * Converts a validated IST calendar date string (YYYY-MM-DD) to a Date
+ * anchored at IST midnight (00:00:00+05:30). Returns undefined if invalid.
+ */
+export function istDateStringToDate(dateStr: string): Date | undefined {
+  if (parseCalendarDateUtcMs(dateStr) === null) {
+    return undefined;
+  }
+  const date = new Date(`${dateStr}T00:00:00+05:30`);
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
+/**
+ * Converts a Date instant to its IST calendar date string (YYYY-MM-DD).
+ * Returns empty string for invalid Date instances.
+ */
+export function dateToIstDateString(date: Date): string {
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  return getTodayIstDate(date);
+}

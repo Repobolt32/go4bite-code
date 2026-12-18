@@ -8,6 +8,8 @@ import {
   getIstDayBoundsUtc,
   enumerateReportDates,
   formatReportRangeHeading,
+  istDateStringToDate,
+  dateToIstDateString,
 } from '@/lib/reportRange';
 
 describe('reportRange', () => {
@@ -138,6 +140,21 @@ describe('reportRange', () => {
       expect(formatReportRangeHeading('2026-12-12', '2026-12-18')).toBe('12 Dec 2026 – 18 Dec 2026');
       expect(formatReportRangeHeading('2026-12-18', '2026-12-18')).toBe('18 Dec 2026');
       expect(formatReportRangeHeading('invalid', '2026-12-18')).toBe('');
+    });
+  });
+
+  describe('istDateStringToDate & dateToIstDateString', () => {
+    it('round-trips valid IST YYYY-MM-DD dates without timezone shift', () => {
+      const date = istDateStringToDate('2026-12-10');
+      expect(date).toBeInstanceOf(Date);
+      expect(date?.toISOString()).toBe('2026-12-09T18:30:00.000Z');
+      expect(dateToIstDateString(date!)).toBe('2026-12-10');
+    });
+
+    it('returns undefined / empty string for invalid inputs', () => {
+      expect(istDateStringToDate('2026-02-30')).toBeUndefined();
+      expect(istDateStringToDate('not-a-date')).toBeUndefined();
+      expect(dateToIstDateString(new Date('invalid'))).toBe('');
     });
   });
 });

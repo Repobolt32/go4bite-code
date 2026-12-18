@@ -2,9 +2,11 @@
 
 import { BarChart3, ShoppingBag, IndianRupee, TrendingUp, ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
-import { useState, useEffect } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DailyReport } from '@/app/actions/reportActions';
 import { getDailyReport } from '@/app/actions/reportActions';
+import ReportRangePicker from '@/components/admin/ReportRangePicker';
 import { formatReportRangeHeading } from '@/lib/reportRange';
 import { formatReportDate } from '@/lib/weekRange';
 
@@ -60,17 +62,54 @@ function SkeletonTable() {
 }
 
 export default function ReportsClient({ initialData, error }: ReportsClientProps) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+
+  const urlStart = searchParams?.get('start') ?? undefined;
+  const urlEnd = searchParams?.get('end') ?? undefined;
+  const searchKey = `${urlStart ?? ''}|${urlEnd ?? ''}`;
+
   const [data, setData] = useState<DailyReport | undefined>(initialData);
   const [loading, setLoading] = useState(!initialData && !error);
+  const [updating, setUpdating] = useState(false);
   const [errorMsg, setErrorMsg] = useState(error);
+
+  const requestIdRef = useRef(0);
+  const prevInitialRef = useRef({ initialData, error });
+  const prevSearchKeyRef = useRef(searchKey);
+  const lastPushedKeyRef = useRef<string | null>(null);
+
+  const fetchRange = useCallback(async (input?: { start?: string; end?: string }) => {
+    const reqId = ++requestIdRef.current;
+    setUpdating(true);
+    try {
+      const result = await getDailyReport(input);
+      if (requestIdRef.current !== reqId) return;
+      if (result.success) {
+        setData(result.data);
+        setErrorMsg(undefined);
+      } else {
+        setErrorMsg(result.error);
+      }
+    } catch (err) {
+      if (requestIdRef.current !== reqId) return;
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load reports');
+    } finally {
+      if (requestIdRef.current === reqId) {
+        setUpdating(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     if (initialData || error) return;
 
-    let cancelled = false;
+    const reqId = ++requestIdRef.current;
     setLoading(true);
-    getDailyReport().then((result) => {
-      if (cancelled) return;
+    const input = urlStart || urlEnd ? { start: urlStart, end: urlEnd } : undefined;
+    getDailyReport(input).then((result) => {
+      if (requestIdRef.current !== reqId) return;
       if (result.success) {
         setData(result.data);
       } else {
@@ -78,11 +117,47 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
       }
       setLoading(false);
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [initialData, error]);
+  useEffect(() => {
+    if (
+      prevInitialRef.current.initialData === initialData &&
+      prevInitialRef.current.error === error
+    ) {
+      return;
+    }
+    prevInitialRef.current = { initialData, error };
+    prevSearchKeyRef.current = searchKey;
+    lastPushedKeyRef.current = null;
+    requestIdRef.current += 1;
+    setData(initialData);
+    setErrorMsg(error);
+    setLoading(false);
+    setUpdating(false);
+  }, [initialData, error, searchKey]);
+
+  useEffect(() => {
+    if (prevSearchKeyRef.current === searchKey) return;
+    prevSearchKeyRef.current = searchKey;
+    if (lastPushedKeyRef.current === searchKey) {
+      lastPushedKeyRef.current = null;
+      return;
+    }
+    void fetchRange(urlStart || urlEnd ? { start: urlStart, end: urlEnd } : undefined);
+  }, [searchKey, urlStart, urlEnd, fetchRange]);
+
+  const handleRangeSelect = (range: { start: string; end: string }) => {
+    const params = new URLSearchParams(searchParams?.toString() ?? '');
+    params.set('start', range.start);
+    params.set('end', range.end);
+    const nextKey = `${range.start}|${range.end}`;
+    lastPushedKeyRef.current = nextKey;
+    prevSearchKeyRef.current = nextKey;
+    const basePath = pathname || '/admin/reports';
+    router.push(`${basePath}?${params.toString()}`, { scroll: false });
+    void fetchRange(range);
+  };
 
   if (loading) {
     return (
@@ -143,16 +218,23 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
               : 'Sales overview and order statistics'}
           </p>
         </div>
-        <Link
-          href="/admin/orders"
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-slate-500 hover:bg-slate-50 hover:text-slate-900 transition-all border border-slate-100 min-h-[44px]"
-        >
-          <ArrowLeft size={18} /> Back to Orders
-        </Link>
+        <div className="flex items-center flex-wrap gap-3">
+          <ReportRangePicker
+            start={data?.range?.start}
+            end={data?.range?.end}
+            onRangeSelect={handleRangeSelect}
+          />
+          <Link
+            href="/admin/orders"
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-slate-500 hover:bg-slate-50 hover:text-slate-900 transition-all border border-slate-100 min-h-[44px]"
+          >
+            <ArrowLeft size={18} /> Back to Orders
+          </Link>
+        </div>
       </div>
 
       {/* Summary Cards - Hick's Law: 4 max, progressive disclosure */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 transition-opacity ${updating ? 'opacity-60' : ''}`}>
         {/* Revenue - Von Restorff: largest, most prominent */}
         <div className="glass-card p-6 border-l-4 border-l-primary">
           <div className="flex items-center gap-3 mb-3">
