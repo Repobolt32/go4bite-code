@@ -41,7 +41,7 @@ import type { OwnerOrderRow } from '@/lib/ownerOrderColumns';
 import { envInt } from '@/lib/envNumber';
 import { executeRefund } from '@/lib/refundExecution';
 import { runRefundRecovery } from '@/lib/refundRecovery';
-import { notifyRidersOfOrder } from '@/lib/riderPush';
+import { scheduleRiderOrderPush } from '@/lib/riderPush';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { fetchTripRouteCached, tripRouteKey } from '@/lib/tripRouteCache';
 import { mintPickupCode } from '@/lib/pickupCode';
@@ -201,7 +201,7 @@ export async function acceptOrder(orderId: string) {
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
   revalidatePath(`/track/order/${orderId}`);
-  void notifyRidersOfOrder(orderId).catch((err) => logger.error('rider push failed:', err));
+  scheduleRiderOrderPush(orderId);
   return { success: true, data: updated };
 }
 
@@ -243,7 +243,7 @@ export async function markFoodReady(orderId: string) {
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
   revalidatePath(`/track/order/${orderId}`);
-  void notifyRidersOfOrder(orderId).catch((err) => logger.error('rider push failed:', err));
+  scheduleRiderOrderPush(orderId);
   return { success: true, data: updated };
 }
 

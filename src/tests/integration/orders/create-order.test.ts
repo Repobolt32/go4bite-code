@@ -21,6 +21,7 @@ vi.mock('@/lib/distanceRoutes', () => ({
 
 vi.mock('@/lib/riderPush', () => ({
   notifyRidersOfOrder: vi.fn(async () => undefined),
+  scheduleRiderOrderPush: vi.fn(),
 }));
 
 import { createOrder, quoteOrder, type OrderInput } from '@/app/actions/orderActions';

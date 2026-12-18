@@ -1,7 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: vi.fn() } }));
-vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }));
+vi.mock('@/lib/logger', () => ({ logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+
+const afterMock = vi.fn();
+vi.mock('next/server', () => ({
+  after: (...a: unknown[]) => afterMock(...(a as [])),
+}));
 
 const sendNotification = vi.fn(async () => undefined);
 vi.mock('web-push', () => ({
@@ -10,7 +15,7 @@ vi.mock('web-push', () => ({
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { logger } from '@/lib/logger';
-import { notifyRidersOfOrder } from '@/lib/riderPush';
+import { notifyRidersOfOrder, scheduleRiderOrderPush } from '@/lib/riderPush';
 import type { PushSubscriptionRow } from '@/types/push';
 
 const fromMock = vi.mocked(supabaseAdmin.from);
@@ -59,6 +64,11 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY = 'B-public';
   process.env.VAPID_PRIVATE_KEY = 'priv';
   fromMock.mockReset();
+  afterMock.mockReset();
+  vi.mocked(logger.log).mockClear();
+  vi.mocked(logger.warn).mockClear();
+  vi.mocked(logger.error).mockClear();
+  sendNotification.mockClear();
 });
 
 afterEach(() => {
@@ -156,5 +166,128 @@ describe('notifyRidersOfOrder', () => {
 
     await expect(notifyRidersOfOrder('o1')).resolves.toBeUndefined();
     expect(logger.error).toHaveBeenCalled();
+  });
+});
+
+describe('scheduleRiderOrderPush', () => {
+  it('registers the notify callback via after() when available', async () => {
+    const callbacks: Array<() => Promise<void> | void> = [];
+    afterMock.mockImplementation((cb: () => Promise<void> | void) => {
+      callbacks.push(cb);
+    });
+    const notifyMock = vi.fn(async () => undefined);
+
+    scheduleRiderOrderPush('o1', notifyMock);
+
+    expect(afterMock).toHaveBeenCalledTimes(1);
+    expect(notifyMock).not.toHaveBeenCalled();
+
+    await callbacks[0]();
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    expect(notifyMock).toHaveBeenCalledWith('o1');
+  });
+
+  it('falls back safely without throwing when after() throws outside request scope', async () => {
+    afterMock.mockImplementation(() => {
+      throw new Error('after was called outside a request scope');
+    });
+    const notifyMock = vi.fn(async () => undefined);
+
+    expect(() => scheduleRiderOrderPush('o2', notifyMock)).not.toThrow();
+    await vi.waitFor(() => expect(notifyMock).toHaveBeenCalledWith('o2'));
+  });
+
+  it('swallows and logs errors when the scheduled notify call rejects', async () => {
+    const callbacks: Array<() => Promise<void> | void> = [];
+    afterMock.mockImplementation((cb: () => Promise<void> | void) => {
+      callbacks.push(cb);
+    });
+    const notifyMock = vi.fn(async () => {
+      throw new Error('push failed');
+    });
+
+    scheduleRiderOrderPush('o3', notifyMock);
+    await expect(callbacks[0]()).resolves.toBeUndefined();
+    expect(logger.error).toHaveBeenCalled();
+  });
+});
+
+describe('riderPush payload & timing instrumentation', () => {
+  it('preserves native notification + data + high priority + channel + tag payload', async () => {
+    const orderQ = q({ data: { id: 'o1', payment_method: 'cod', total_amount: 685, distance_km: 3.95 } });
+    const subsQ = { select: vi.fn(async () => ({ data: [NATIVE_SUB], error: null })) };
+    fromMock.mockImplementation((table: string) => (table === 'orders' ? orderQ : subsQ));
+
+    const fcmRes = vi.fn(async () => ({ ok: true, status: 200 }));
+    vi.stubGlobal('fetch', fcmRes);
+
+    await notifyRidersOfOrder('o1');
+
+    const [, init] = fcmRes.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(String(init.body));
+    expect(body).toEqual({
+      message: {
+        token: 'fcm-token-abc',
+        notification: {
+          title: 'New order available',
+          body: 'New delivery nearby — 4.0 km, cash on delivery',
+        },
+        data: {
+          orderId: 'o1',
+          route: '/rider/dashboard',
+        },
+        android: {
+          priority: 'high',
+          notification: {
+            channel_id: 'default',
+            tag: 'order-o1',
+          },
+        },
+      },
+    });
+  });
+
+  it('logs structured timing for subscription load, OAuth token, and provider responses without leaking secrets', async () => {
+    const orderQ = q({ data: { id: 'o1', payment_method: 'cod', total_amount: 685, distance_km: 3.95 } });
+    const subsQ = { select: vi.fn(async () => ({ data: [NATIVE_SUB, WEB_SUB], error: null })) };
+    fromMock.mockImplementation((table: string) => (table === 'orders' ? orderQ : subsQ));
+
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200 })));
+    sendNotification.mockResolvedValueOnce({ statusCode: 201 } as unknown as never);
+
+    await notifyRidersOfOrder('o1');
+
+    const logCalls = vi.mocked(logger.log).mock.calls;
+    const serialized = JSON.stringify(logCalls);
+    expect(serialized).not.toContain(NATIVE_SUB.token);
+    expect(serialized).not.toContain(WEB_SUB.token);
+    expect(serialized).not.toContain('priv');
+    expect(serialized).not.toContain('BEGIN PRIVATE KEY');
+    expect(serialized).not.toContain('mock-access-token');
+
+    const fanoutLog = logCalls.find(([msg]) => String(msg).includes('fanout'));
+    expect(fanoutLog?.[1]).toEqual(
+      expect.objectContaining({
+        orderId: 'o1',
+        subsLoadMs: expect.any(Number),
+        subscriptionCount: 2,
+      }),
+    );
+
+    const oauthLog = logCalls.find(([msg]) => String(msg).includes('oauth'));
+    expect(oauthLog?.[1]).toEqual(
+      expect.objectContaining({
+        durationMs: expect.any(Number),
+      }),
+    );
+
+    const providerLogs = logCalls.filter(([msg]) => String(msg).includes('provider response'));
+    expect(providerLogs).toHaveLength(2);
+    expect(providerLogs.map(([, meta]) => meta)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ platform: 'native', status: 200, durationMs: expect.any(Number) }),
+        expect.objectContaining({ platform: 'web', status: 201, durationMs: expect.any(Number) }),
+      ]),
+    );
   });
 });

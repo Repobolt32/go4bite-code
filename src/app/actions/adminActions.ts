@@ -9,7 +9,7 @@ import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { initiateRefund } from '@/app/actions/ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
-import { notifyRidersOfOrder } from '@/lib/riderPush';
+import { scheduleRiderOrderPush } from '@/lib/riderPush';
 import { computeOrderCancellation, type CancelStage } from '@/lib/cancellation';
 import { loadCancellationFee } from '@/lib/orderSettings';
 import { closePickupCode } from '@/lib/pickupCode';
@@ -301,7 +301,7 @@ export async function updateOrderStatus(
   }
 
   if (status === 'preparing' || status === 'ready') {
-    void notifyRidersOfOrder(orderId).catch((err) => logger.error('rider push failed:', err));
+    scheduleRiderOrderPush(orderId);
   }
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');

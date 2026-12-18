@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 vi.mock('@/lib/riderPush', () => ({
   notifyRidersOfOrder: vi.fn(async () => undefined),
+  scheduleRiderOrderPush: vi.fn(),
 }));
 
 import { acceptOrder, markFoodReady } from '@/app/actions/ownerActions';

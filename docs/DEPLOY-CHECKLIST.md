@@ -34,8 +34,7 @@ notifications are the only APK advantage. To enable them:
 
 1. Create a Firebase project and add an Android app with package `com.resto.rider`.
 2. Download `google-services.json` into `android/app/` (never commit it).
-3. Set `FCM_PROJECT_ID`, `FCM_CLIENT_EMAIL`, `FCM_PRIVATE_KEY` in the clone's env
-   (and Vercel) for server-side sends.
+3. Set `FCM_PROJECT_ID`, `FCM_CLIENT_EMAIL`, `FCM_PRIVATE_KEY`, and `NEXT_PUBLIC_NATIVE_PUSH_ENABLED=true` in the **hosted Vercel build** (redeploy Vercel after changing `NEXT_PUBLIC_*`). Because the APK loads the hosted app via `CAPACITOR_SERVER_URL`, `NEXT_PUBLIC_NATIVE_PUSH_ENABLED` is inlined into the hosted Next.js bundle, not the APK. Leave `NEXT_PUBLIC_NATIVE_PUSH_ENABLED` unset until the shipped APK includes `google-services.json`.
 4. Build the APK; browser-only riders receive no background push, so the admin
    should keep the rider dashboard open or call the rider for new offers.
 

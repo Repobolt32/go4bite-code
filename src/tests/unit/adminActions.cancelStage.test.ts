@@ -47,6 +47,7 @@ vi.mock('next/cache', () => ({
 
 vi.mock('@/lib/riderPush', () => ({
   notifyRidersOfOrder: vi.fn().mockResolvedValue(undefined),
+  scheduleRiderOrderPush: vi.fn(),
 }));
 
 import { updateOrderStatus } from '@/app/actions/adminActions';
