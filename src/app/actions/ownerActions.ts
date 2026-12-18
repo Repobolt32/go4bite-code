@@ -19,7 +19,7 @@ import { randomUUID } from 'crypto';
 import { revalidatePath } from 'next/cache';
 import { priceTrip } from '@/lib/batchPricing';
 import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
-import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
+import { readOwnerOrders } from '@/lib/ownerOrdersRead';
 import { logger } from '@/lib/logger';
 import {
   CANCEL_FREE_WINDOW_SECONDS,
@@ -1514,38 +1514,7 @@ export async function getOrdersForOwner(
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
-  let queryBuilder = supabaseAdmin
-    .from('orders')
-    .select(OWNER_ORDER_COLUMNS)
-    .is('deleted_at', null)
-    .order('created_at', { ascending: false })
-    .limit(50);
-
-  if (statusFilter) {
-    queryBuilder = queryBuilder.eq('order_status', statusFilter);
-  }
-
-  if (updatedSince && Number.isFinite(Date.parse(updatedSince))) {
-    queryBuilder = queryBuilder.gte('updated_at', updatedSince);
-  }
-
-  // Owner-dashboard search (?q=): same filter the page applies to
-  // initialOrders, so the 15s poll no longer clobbers a filtered view.
-  const cleanQuery = sanitizeOrderSearchQuery(query);
-  if (cleanQuery) {
-    queryBuilder = queryBuilder.or(buildOrderSearchOrClause(cleanQuery));
-  }
-
-  const { data, error } = await queryBuilder;
-  if (error) return { success: false, error: error.message };
-
-  // Confirmed orders stay hidden until the shared release predicate says the
-  // customer's free-cancel window is over (issue #40).
-  const typedData = (data ?? []) as unknown as OwnerOrderRow[];
-  const rows = typedData.filter(
-    (order) => order.order_status !== 'confirmed' || isReleasedForOwner(order),
-  );
-  return { success: true, data: rows };
+  return readOwnerOrders({ statusFilter, query, updatedSince });
 }
 
 export async function getConfirmedOrders(): Promise<{

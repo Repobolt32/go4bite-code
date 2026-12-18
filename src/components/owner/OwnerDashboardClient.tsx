@@ -4,12 +4,12 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { listsEqualById, keyedMapsEqual } from '@/lib/listEquality';
 import { logger } from '@/lib/logger';
 import { useSearchParams } from 'next/navigation';
-import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, toggleOnlineStatus, getOrdersForOwner, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, bookForRapido, unbookRapido, getPendingReturnOrderIds } from '@/app/actions/ownerActions';
+import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, toggleOnlineStatus, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, bookForRapido, unbookRapido, getPendingReturnOrderIds } from '@/app/actions/ownerActions';
 import type { BatchRecommendationResult, LostBatchAlert } from '@/app/actions/ownerActions';
 import { AnimatePresence } from 'framer-motion';
 import type { OrderRecord } from '@/types/orders';
 import { toOrderRecord } from '@/types/orders';
-import { mergeOwnerOrders, resolveOrdersCursor } from '@/lib/ownerOrderColumns';
+import { mergeOwnerOrders, resolveOrdersCursor, type OwnerOrderRow } from '@/lib/ownerOrderColumns';
 import { emitDeliveryStatus, subscribeDeliveryStatus } from '@/lib/deliveryStatus';
 import { ChefHat, Truck, Bell, Undo2 } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -17,6 +17,38 @@ import { printReceipt, canPrint, PRINT_SKIPPED } from '@/lib/printing/client';
 import OrderCard from './OrderCard';
 import OnlineToggle from './OnlineToggle';
 import PlanUsageBanner from './PlanUsageBanner';
+
+const ORDERS_POLL_INTERVAL_MS = 15_000;
+const ORDERS_FETCH_TIMEOUT_MS = 10_000;
+const ORDERS_MAX_BACKOFF_MS = 120_000;
+
+async function fetchAdminOrders(options: {
+  query?: string;
+  since?: string;
+  controller?: AbortController;
+  timeoutMs?: number;
+}): Promise<OrderRecord[] | null> {
+  const params = new URLSearchParams();
+  if (options.query) params.set('q', options.query);
+  if (options.since) params.set('since', options.since);
+  const qs = params.toString();
+  const url = qs ? `/api/admin/orders?${qs}` : '/api/admin/orders';
+
+  const controller = options.controller ?? new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), options.timeoutMs ?? ORDERS_FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { success?: boolean; data?: OwnerOrderRow[] };
+    if (!body?.success || !Array.isArray(body.data)) return null;
+    return body.data.map(toOrderRecord);
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
 
 export default function OwnerDashboardClient({
   initialOrders,
@@ -58,6 +90,10 @@ export default function OwnerDashboardClient({
   const queryRef = useRef(searchQuery);
   const ordersRef = useRef<OrderRecord[]>(initialOrders);
   const cursorRef = useRef<string | undefined>(resolveOrdersCursor(initialOrders));
+  const refreshInFlightRef = useRef(false);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const refreshFailureStreakRef = useRef(0);
+  const refreshBackoffUntilRef = useRef(0);
   useEffect(() => {
     queryRef.current = searchQuery;
     cursorRef.current = resolveOrdersCursor(initialOrders);
@@ -111,14 +147,33 @@ export default function OwnerDashboardClient({
     }
   }, []);
 
-  const refreshOrders = useCallback(async () => {
+  const refreshOrders = useCallback(async (options?: { ignoreBackoff?: boolean }) => {
+    if (refreshInFlightRef.current) return;
+    if (!options?.ignoreBackoff && Date.now() < refreshBackoffUntilRef.current) return;
+    refreshInFlightRef.current = true;
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
+    const recordFailure = () => {
+      refreshFailureStreakRef.current += 1;
+      const delayMs = Math.min(
+        ORDERS_MAX_BACKOFF_MS,
+        ORDERS_POLL_INTERVAL_MS * 2 ** refreshFailureStreakRef.current,
+      );
+      refreshBackoffUntilRef.current = Date.now() + delayMs;
+    };
     try {
       const since = cursorRef.current;
-      const res = since
-        ? await getOrdersForOwner(undefined, queryRef.current || undefined, since)
-        : await getOrdersForOwner(undefined, queryRef.current || undefined);
-      if (!res.success || !res.data) return;
-      const freshOrders = res.data.map(toOrderRecord);
+      const freshOrders = await fetchAdminOrders({
+        query: queryRef.current || undefined,
+        since,
+        controller,
+      });
+      if (!freshOrders) {
+        recordFailure();
+        return;
+      }
+      refreshFailureStreakRef.current = 0;
+      refreshBackoffUntilRef.current = 0;
 
       let merged: OrderRecord[];
       if (since) {
@@ -156,7 +211,13 @@ export default function OwnerDashboardClient({
         return changed ? next : prev;
       });
     } catch (err) {
+      recordFailure();
       logger.error('[OwnerDashboardClient] order refresh failed:', err);
+    } finally {
+      if (refreshAbortRef.current === controller) {
+        refreshAbortRef.current = null;
+      }
+      refreshInFlightRef.current = false;
     }
   }, []);
 
@@ -177,11 +238,12 @@ export default function OwnerDashboardClient({
       if (!cancelled) await refreshRecommendations();
       if (!cancelled) await refreshLostBatchAlerts();
       if (!cancelled) await refreshPendingReturns();
-    }, 15000);
+    }, ORDERS_POLL_INTERVAL_MS);
 
     return () => {
       cancelled = true;
       clearInterval(pollInterval);
+      refreshAbortRef.current?.abort();
     };
   }, [refreshOrders, refreshRecommendations, refreshLostBatchAlerts, refreshPendingReturns]);
 
@@ -190,7 +252,7 @@ export default function OwnerDashboardClient({
   useEffect(() => {
     const onVisible = () => {
       if (document.hidden) return;
-      void refreshOrders();
+      void refreshOrders({ ignoreBackoff: true });
       refreshRecommendations();
       refreshLostBatchAlerts();
     };
@@ -354,10 +416,15 @@ export default function OwnerDashboardClient({
         if (result.data.riderName) {
           setCombinedNames((prev) => new Map(prev).set(orderBId, result.data.riderName));
         }
-        const res = await getOrdersForOwner(undefined, queryRef.current || undefined);
-        if (res.success && res.data) {
-          const next = res.data.map(toOrderRecord);
-          setOrders((prev) => (listsEqualById(prev, next) ? prev : next));
+        try {
+          const next = await fetchAdminOrders({
+            query: queryRef.current || undefined,
+          });
+          if (next) {
+            setOrders((prev) => (listsEqualById(prev, next) ? prev : next));
+          }
+        } catch (err) {
+          logger.error('[OwnerDashboardClient] post-combine order reload failed:', err);
         }
         await refreshRecommendations();
       } else {
@@ -380,10 +447,15 @@ export default function OwnerDashboardClient({
         if (result.data.riderName) {
           setCombinedNames((prev) => new Map(prev).set(orderBId, result.data.riderName));
         }
-        const res = await getOrdersForOwner(undefined, queryRef.current || undefined);
-        if (res.success && res.data) {
-          const next = res.data.map(toOrderRecord);
-          setOrders((prev) => (listsEqualById(prev, next) ? prev : next));
+        try {
+          const next = await fetchAdminOrders({
+            query: queryRef.current || undefined,
+          });
+          if (next) {
+            setOrders((prev) => (listsEqualById(prev, next) ? prev : next));
+          }
+        } catch (err) {
+          logger.error('[OwnerDashboardClient] post-merge order reload failed:', err);
         }
         await refreshRecommendations();
         await refreshLostBatchAlerts();
