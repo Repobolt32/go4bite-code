@@ -90,6 +90,34 @@ describe('withAbortTimeout', () => {
     }
   });
 
+  it('rejects with TimeoutError even when run rejects synchronously with AbortError on abort', async () => {
+    vi.useFakeTimers();
+    try {
+      let observedSignal: AbortSignal | undefined;
+      const pending = withAbortTimeout(
+        (signal) => {
+          observedSignal = signal;
+          return new Promise<string>((_resolve, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+              { once: true },
+            );
+          });
+        },
+        8_000,
+        'rider earnings history',
+      );
+
+      const expectation = expect(pending).rejects.toBeInstanceOf(TimeoutError);
+      await vi.advanceTimersByTimeAsync(8_000);
+      await expectation;
+      expect(observedSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('rejects immediately with AbortError when parentSignal is already aborted', async () => {
     const parent = new AbortController();
     parent.abort();

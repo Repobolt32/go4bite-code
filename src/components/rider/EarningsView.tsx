@@ -13,6 +13,7 @@ import type {
 import { getCurrentMonthRange, getCurrentWeekRange } from '@/lib/weekRange';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { formatPayoutDate, getNextPayoutDate, getPayoutWeekday } from '@/lib/payout';
+import { TimeoutError, withAbortTimeout } from '@/lib/withTimeout';
 import WeeklyChart, { type ChartBar } from './WeeklyChart';
 
 interface EarningsViewProps {
@@ -31,6 +32,16 @@ type PayoutStatus = 'unsettled' | 'settled' | 'partial' | 'owes';
 const THEME_KEY = 'rider-earnings-theme';
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const EARNINGS_REQUEST_TIMEOUT_MS = 10_000;
+
+function isAbortError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
 
 function formatCurrency(amount: number): string {
   return new Intl.NumberFormat('en-IN', {
@@ -161,30 +172,70 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
+    if (!riderId || !sessionToken) {
+      setData(null);
+      setError('Could not load earnings');
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
     setData(null);
 
-    getRiderEarningHistory(riderId, sessionToken)
-      .then((result) => {
-        if (cancelled) return;
-        if (!result.success) {
-          setError(result.error || 'Could not load earnings');
+    (async () => {
+      try {
+        const response = await withAbortTimeout(
+          (signal) =>
+            fetch(`/api/rider/earnings?riderId=${encodeURIComponent(riderId)}`, {
+              headers: { Authorization: `Bearer ${sessionToken}` },
+              cache: 'no-store',
+              signal,
+            }),
+          EARNINGS_REQUEST_TIMEOUT_MS,
+          'rider earnings history',
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+
+        let result: {
+          success?: boolean;
+          data?: RiderEarningsSummary;
+          error?: string;
+        } | null = null;
+        try {
+          result = (await response.json()) as {
+            success?: boolean;
+            data?: RiderEarningsSummary;
+            error?: string;
+          };
+        } catch {
+          result = null;
+        }
+        if (controller.signal.aborted) return;
+
+        if (!response.ok || !result?.success || !result.data) {
+          setError(result?.error || 'Could not load earnings');
           setLoading(false);
           return;
         }
+
         setData(result.data);
         setLoading(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setError('Could not load earnings');
+      } catch (err) {
+        if (controller.signal.aborted || isAbortError(err)) return;
+        if (err instanceof TimeoutError) {
+          setError('Earnings request timed out. Tap Retry to try again.');
+        } else {
+          setError('Could not load earnings');
+        }
         setLoading(false);
-      });
+      }
+    })();
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [riderId, sessionToken, reloadKey]);
 

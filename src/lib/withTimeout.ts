@@ -51,15 +51,15 @@ export function withAbortTimeout<T>(
   const stop = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       const err = new TimeoutError(label, ms);
-      controller.abort(err);
       reject(err);
+      controller.abort(err);
     }, ms);
 
     if (parentSignal) {
       onParentAbort = () => {
         const err = toAbortError(parentSignal.reason);
-        controller.abort(err);
         reject(err);
+        controller.abort(err);
       };
       parentSignal.addEventListener('abort', onParentAbort, { once: true });
     }

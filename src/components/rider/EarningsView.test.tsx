@@ -16,10 +16,38 @@ vi.mock('./WeeklyChart', () => ({
 }));
 
 const mocks = vi.hoisted(() => ({ getRiderEarningHistory: vi.fn() }));
+const fetchMock = vi.fn();
 
 vi.mock('@/app/actions/riderActions', () => ({
   getRiderEarningHistory: mocks.getRiderEarningHistory,
 }));
+
+function makeFetchResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as unknown as Response;
+}
+
+function makeAbortablePendingFetch(onSignal?: (signal: AbortSignal) => void) {
+  return (_url: unknown, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (signal) {
+        onSignal?.(signal);
+        if (signal.aborted) {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+          return;
+        }
+        signal.addEventListener(
+          'abort',
+          () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+          { once: true },
+        );
+      }
+    });
+}
 
 vi.mock('@/lib/payout', () => ({
   getPayoutWeekday: () => 4,
@@ -91,11 +119,15 @@ async function renderView(overrides: Partial<ComponentProps<typeof EarningsView>
 beforeEach(() => {
   vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
   window.localStorage.clear();
+  fetchMock.mockReset();
+  fetchMock.mockResolvedValue(makeFetchResponse({ success: true, data: baseData }));
+  vi.stubGlobal('fetch', fetchMock);
   mocks.getRiderEarningHistory.mockReset();
   mocks.getRiderEarningHistory.mockResolvedValue({ success: true, data: baseData });
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -109,7 +141,15 @@ describe('EarningsView', () => {
     expect(within(screen.getByTestId('kpi-order-amount')).getByText('₹125')).toBeInTheDocument();
     expect(screen.getByTestId('weekly-chart')).toHaveAttribute('data-bars', '6');
     expect(screen.getByTestId('weekly-chart').textContent).toContain('W3:214');
-    expect(mocks.getRiderEarningHistory).toHaveBeenCalledWith('rider-1', 'token-1');
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/rider/earnings?riderId=rider-1',
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer token-1' },
+        cache: 'no-store',
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(mocks.getRiderEarningHistory).not.toHaveBeenCalled();
   });
 
   it('switches to Week without refetching', async () => {
@@ -122,7 +162,7 @@ describe('EarningsView', () => {
     expect(screen.getByTestId('weekly-chart')).toHaveAttribute('data-bars', '7');
     expect(screen.getByTestId('weekly-chart').textContent).toContain('Mon:130');
     expect(screen.getByTestId('weekly-chart').textContent).toContain('Tue:84');
-    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('switches to Day and highlights today only', async () => {
@@ -165,7 +205,7 @@ describe('EarningsView', () => {
 
   it('shows cancelled-after-pickup pay as a line item and activity rows per period', async () => {
     vi.setSystemTime(new Date('2026-11-11T12:00:00+05:30'));
-    mocks.getRiderEarningHistory.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
@@ -201,7 +241,7 @@ describe('EarningsView', () => {
         outstandingPenaltyDebt: 0,
         unappliedPenaltyTotal: 0,
       },
-    });
+    }));
     await renderView();
 
     // Month (default): W2 ₹20 + W3 ₹40.
@@ -238,7 +278,7 @@ describe('EarningsView', () => {
   });
 
   it('shows the empty activity state and hides a zero penalty strip', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         weekDays: baseData.weekDays.map((day) => ({ date: day.date, ...zero })),
@@ -254,7 +294,7 @@ describe('EarningsView', () => {
         settlement: null,
         outstandingPenaltyDebt: 0,
       },
-    });
+    }));
     await renderView();
 
     expect(screen.getByTestId('activity-empty')).toBeInTheDocument();
@@ -280,7 +320,7 @@ describe('EarningsView', () => {
   });
 
   it('renders settlement notes and reads as settled when the amounts reconcile', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
@@ -292,7 +332,7 @@ describe('EarningsView', () => {
           debtAbsorbed: 0,
         },
       },
-    });
+    }));
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
@@ -309,7 +349,7 @@ describe('EarningsView', () => {
       penaltyTotal: 0,
       netTotal: day.deliveredEarnings + day.cancelledEarnings + day.otherEarnings,
     }));
-    mocks.getRiderEarningHistory.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
@@ -323,7 +363,7 @@ describe('EarningsView', () => {
           debtAbsorbed: 0,
         },
       },
-    });
+    }));
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
@@ -336,7 +376,7 @@ describe('EarningsView', () => {
   });
 
   it('shows carried debt absorbed by the settlement', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
@@ -353,7 +393,7 @@ describe('EarningsView', () => {
           debtAbsorbed: 44,
         },
       },
-    });
+    }));
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
@@ -364,7 +404,7 @@ describe('EarningsView', () => {
   });
 
   it('displays arithmetic that reconciles earnings, deductions, and cash paid', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
@@ -381,7 +421,7 @@ describe('EarningsView', () => {
           debtAbsorbed: 44,
         },
       },
-    });
+    }));
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
@@ -401,7 +441,7 @@ describe('EarningsView', () => {
         ? { ...day, deliveredEarnings: 44, netTotal: 44 }
         : day
     ));
-    mocks.getRiderEarningHistory.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
@@ -414,7 +454,7 @@ describe('EarningsView', () => {
           debtAbsorbed: 0,
         },
       },
-    });
+    }));
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
@@ -425,7 +465,7 @@ describe('EarningsView', () => {
   });
 
   it('keeps the owes state when settled exceeds net', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
@@ -437,7 +477,7 @@ describe('EarningsView', () => {
           debtAbsorbed: 0,
         },
       },
-    });
+    }));
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
@@ -448,14 +488,14 @@ describe('EarningsView', () => {
   });
 
   it('shows the carried debt as owed when no settlement row exists yet', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
         settlement: null,
         outstandingPenaltyDebt: 250,
       },
-    });
+    }));
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
@@ -468,7 +508,7 @@ describe('EarningsView', () => {
   });
 
   it('shows the carried debt after a zero-cash settled week instead of partial', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
@@ -481,7 +521,7 @@ describe('EarningsView', () => {
         },
         outstandingPenaltyDebt: 250,
       },
-    });
+    }));
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
@@ -492,7 +532,7 @@ describe('EarningsView', () => {
   });
 
   it('deducts unapplied penalties from the final payable in the payout card', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
@@ -509,7 +549,7 @@ describe('EarningsView', () => {
         outstandingPenaltyDebt: 0,
         unappliedPenaltyTotal: 1223,
       },
-    });
+    }));
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
@@ -520,7 +560,7 @@ describe('EarningsView', () => {
   });
 
   it('shows the settled state with the settlement date', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue({
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
       success: true,
       data: {
         ...baseData,
@@ -532,7 +572,7 @@ describe('EarningsView', () => {
           debtAbsorbed: 0,
         },
       },
-    });
+    }));
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
@@ -542,8 +582,8 @@ describe('EarningsView', () => {
     expect(screen.queryByTestId('payout-partial')).not.toBeInTheDocument();
   });
 
+  // 60s poll & visibilitychange stay on getRiderEarningHistory until Ticket #151 migrates them.
   it('picks up a new settlement when the app becomes visible again', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValueOnce({ success: true, data: baseData });
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Unsettled');
@@ -566,14 +606,13 @@ describe('EarningsView', () => {
       await Promise.resolve();
     });
 
-    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(2);
+    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
   });
 
   it('polls for a new settlement while the view stays open', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
-    mocks.getRiderEarningHistory.mockResolvedValueOnce({ success: true, data: baseData });
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Unsettled');
@@ -595,7 +634,7 @@ describe('EarningsView', () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
 
-    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(2);
+    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
   });
 
@@ -616,28 +655,30 @@ describe('EarningsView', () => {
   });
 
   it('shows a generic error, clears data, and retries', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValueOnce({ success: false, error: 'Could not load earnings' });
+    fetchMock.mockResolvedValueOnce(
+      makeFetchResponse({ success: false, error: 'Could not load earnings' }, 503),
+    );
     await renderView();
 
     expect(screen.getByTestId('earnings-error')).toHaveTextContent('Could not load earnings');
     expect(screen.queryByTestId('kpi-total-income')).not.toBeInTheDocument();
 
-    mocks.getRiderEarningHistory.mockResolvedValueOnce({ success: true, data: baseData });
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({ success: true, data: baseData }));
     await act(async () => { fireEvent.click(screen.getByTestId('earnings-retry')); });
 
     expect(screen.getByTestId('kpi-total-income')).toHaveTextContent('₹234');
-    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('shows a loading skeleton while fetching', async () => {
-    let resolve!: (value: unknown) => void;
-    mocks.getRiderEarningHistory.mockReturnValue(new Promise((res) => { resolve = res; }));
+    let resolve!: (value: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((res) => { resolve = res; }));
     await act(async () => { render(<EarningsView {...defaultProps} />); });
 
     expect(screen.getByTestId('earnings-loading')).toBeInTheDocument();
 
     await act(async () => {
-      resolve({ success: true, data: baseData });
+      resolve(makeFetchResponse({ success: true, data: baseData }));
       await Promise.resolve();
     });
     expect(screen.getByTestId('kpi-total-income')).toBeInTheDocument();
@@ -650,8 +691,131 @@ describe('EarningsView', () => {
       rerender(<EarningsView {...defaultProps} riderId="rider-2" />);
     });
 
-    expect(mocks.getRiderEarningHistory).toHaveBeenLastCalledWith('rider-2', 'token-1');
-    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/rider/earnings?riderId=rider-2',
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer token-1' },
+        cache: 'no-store',
+        signal: expect.any(AbortSignal),
+      }),
+    );
+  });
+
+  it('times out a hung initial fetch, aborts AbortSignal, clears loading, and recovers on Retry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+    const observedSignals: AbortSignal[] = [];
+    fetchMock
+      .mockImplementationOnce(makeAbortablePendingFetch((signal) => observedSignals.push(signal)))
+      .mockImplementationOnce((_url, init) => {
+        if (init?.signal) observedSignals.push(init.signal);
+        return Promise.resolve(makeFetchResponse({ success: true, data: baseData }));
+      });
+
+    await renderView();
+    expect(screen.getByTestId('earnings-loading')).toBeInTheDocument();
+    expect(observedSignals[0]?.aborted).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(observedSignals[0]?.aborted).toBe(true);
+    expect(screen.queryByTestId('earnings-loading')).not.toBeInTheDocument();
+    expect(screen.getByTestId('earnings-error')).toHaveTextContent(
+      'Earnings request timed out. Tap Retry to try again.',
+    );
+    expect(screen.getByTestId('earnings-retry')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('earnings-retry'));
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(observedSignals[1]?.aborted).toBe(false);
+    expect(screen.queryByTestId('earnings-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('kpi-total-income')).toHaveTextContent('₹234');
+  });
+
+  it('aborts in-flight initial fetch on unmount', async () => {
+    let observedSignal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce(
+      makeAbortablePendingFetch((signal) => {
+        observedSignal = signal;
+      }),
+    );
+
+    const { unmount } = await renderView();
+    expect(screen.getByTestId('earnings-loading')).toBeInTheDocument();
+    expect(observedSignal?.aborted).toBe(false);
+
+    unmount();
+    expect(observedSignal?.aborted).toBe(true);
+  });
+
+  it('aborts superseded initial fetch on prop change so stale responses cannot overwrite state', async () => {
+    let observedSignal: AbortSignal | undefined;
+    let resolveFirst!: (value: Response) => void;
+    fetchMock
+      .mockImplementationOnce((_url, init) => {
+        observedSignal = init?.signal;
+        return new Promise<Response>((resolve) => {
+          resolveFirst = resolve;
+        });
+      })
+      .mockResolvedValueOnce(
+        makeFetchResponse({
+          success: true,
+          data: {
+            ...baseData,
+            monthWeeks: [
+              { startDate: '2026-11-09', endDate: '2026-11-15', label: 'W1', ...zero, deliveredEarnings: 999, netTotal: 999, deliveries: 9 },
+            ],
+          },
+        }),
+      );
+
+    const { rerender } = await renderView();
+    expect(observedSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      rerender(<EarningsView {...defaultProps} riderId="rider-2" />);
+    });
+
+    expect(observedSignal?.aborted).toBe(true);
+    expect(within(screen.getByTestId('kpi-total-income')).getByText('₹999')).toBeInTheDocument();
+
+    // Late resolution of the superseded request must not overwrite rider-2's data.
+    await act(async () => {
+      resolveFirst(makeFetchResponse({ success: true, data: baseData }));
+      await Promise.resolve();
+    });
+    expect(within(screen.getByTestId('kpi-total-income')).getByText('₹999')).toBeInTheDocument();
+  });
+
+  it('fails closed with error instead of infinite loading when sessionToken or riderId is missing', async () => {
+    await renderView({ sessionToken: undefined });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('earnings-loading')).not.toBeInTheDocument();
+    expect(screen.getByTestId('earnings-error')).toHaveTextContent('Could not load earnings');
+    expect(screen.getByTestId('earnings-retry')).toBeInTheDocument();
+  });
+
+  it('shows fallback error on network failure and recovers on Retry', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('network down'));
+    await renderView();
+
+    expect(screen.queryByTestId('earnings-loading')).not.toBeInTheDocument();
+    expect(screen.getByTestId('earnings-error')).toHaveTextContent('Could not load earnings');
+    expect(screen.getByTestId('earnings-retry')).toBeInTheDocument();
+
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({ success: true, data: baseData }));
+    await act(async () => { fireEvent.click(screen.getByTestId('earnings-retry')); });
+
+    expect(screen.queryByTestId('earnings-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('kpi-total-income')).toHaveTextContent('₹234');
   });
 
   it('does not render the legacy today props', async () => {
