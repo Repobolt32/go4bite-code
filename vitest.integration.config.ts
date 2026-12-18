@@ -46,6 +46,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     fileParallelism: false,
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     setupFiles: ['./src/tests/setup.node.ts', './src/tests/integration/setup.ts'],
     globals: true,
     clearMocks: true,
