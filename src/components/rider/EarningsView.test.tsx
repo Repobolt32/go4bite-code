@@ -1200,4 +1200,55 @@ describe('EarningsView', () => {
     expect(observedPollSignal?.aborted).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
+
+  it('times out and aborts if Earnings response.json() hangs after headers arrive', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+    let observedSignal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce((_url, init) => {
+      observedSignal = init?.signal;
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => new Promise(() => {}),
+      } as unknown as Response);
+    });
+
+    await renderView();
+    expect(screen.getByTestId('earnings-loading')).toBeInTheDocument();
+    expect(observedSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(observedSignal?.aborted).toBe(true);
+    expect(screen.queryByTestId('earnings-loading')).not.toBeInTheDocument();
+    expect(screen.getByTestId('earnings-error')).toHaveTextContent(
+      'Earnings request timed out. Tap Retry to try again.',
+    );
+  });
+
+  it('preserves existing rendered data when sessionToken refreshes for the same rider', async () => {
+    let resolveRefresh!: (value: Response) => void;
+    fetchMock
+      .mockResolvedValueOnce(makeFetchResponse({ success: true, data: baseData }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRefresh = resolve; }));
+
+    const { rerender } = await renderView();
+    expect(within(screen.getByTestId('kpi-total-income')).getByText('₹234')).toBeInTheDocument();
+
+    await act(async () => {
+      rerender(<EarningsView {...defaultProps} sessionToken="token-2" />);
+    });
+
+    expect(screen.queryByTestId('earnings-loading')).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('kpi-total-income')).getByText('₹234')).toBeInTheDocument();
+
+    await act(async () => {
+      resolveRefresh(makeFetchResponse({ success: true, data: baseData }));
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });

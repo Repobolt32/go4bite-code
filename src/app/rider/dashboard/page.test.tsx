@@ -1535,4 +1535,95 @@ describe('RiderDashboardPage', () => {
       expect(screen.queryByTestId('profile-lock-banner')).not.toBeInTheDocument();
     });
   });
+
+  describe('Spec #146 review regressions (History hydration & body timeout)', () => {
+    it('shows loading when History is tapped during cached-token hydration and fetches once token arrives', async () => {
+      sessionStorage.setItem(
+        'rider_dash_cache',
+        JSON.stringify({
+          rider: { id: riderSession.id, name: 'Cached Rider', phone: riderSession.phone },
+          stats: defaultStats,
+          activeOrders: [],
+          savedAt: Date.now(),
+        }),
+      );
+
+      let resolveSession!: (val: unknown) => void;
+      mocks.getRiderSession.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSession = resolve;
+        }),
+      );
+
+      render(<RiderDashboardPage />);
+      expect(await screen.findByText(/Hi, Cached Rider/)).toBeInTheDocument();
+
+      await act(async () => {
+        fireEvent.click(screen.getByText('History'));
+      });
+      expect(historyViewProps.current?.loading).toBe(true);
+      expect(historyViewProps.current?.error).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveSession({ success: true, rider: riderSession, token: riderSession.token });
+        await Promise.resolve();
+      });
+
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(([url]) => String(url).includes('/api/rider/history')),
+        ).toBe(true),
+      );
+      await waitFor(() => expect(historyViewProps.current?.loading).toBe(false));
+    });
+
+    it('times out and aborts if History response.json() hangs after headers arrive', async () => {
+      vi.useFakeTimers();
+      try {
+        let historySignal: AbortSignal | undefined;
+        fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes('/api/rider/history')) {
+            historySignal = init?.signal;
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: () => new Promise(() => {}),
+            } as unknown as Response);
+          }
+          return Promise.resolve(
+            makeFetchResponse({
+              success: true,
+              stats: defaultStats,
+              activeOrders: [],
+              authExpired: false,
+            }),
+          );
+        });
+
+        render(<RiderDashboardPage />);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+
+        await act(async () => {
+          fireEvent.click(screen.getByText('History'));
+        });
+        expect(historySignal?.aborted).toBe(false);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(8_000);
+        });
+
+        expect(historySignal?.aborted).toBe(true);
+        expect(historyViewProps.current?.loading).toBe(false);
+        expect(historyViewProps.current?.error).toBe(
+          'History request timed out. Please try again.',
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });

@@ -221,27 +221,27 @@ export async function readRiderEarningsHistory(riderId: string): Promise<RiderEa
     ]);
 
   if (deliveredRes.error) {
-    logger.error('getRiderEarningHistory: delivered read failed', deliveredRes.error);
+    logger.error('readRiderEarningsHistory: delivered read failed', deliveredRes.error);
     return { success: false, error: 'Could not load earnings' };
   }
   if (returnsRes.error) {
-    logger.error('getRiderEarningHistory: returns read failed', returnsRes.error);
+    logger.error('readRiderEarningsHistory: returns read failed', returnsRes.error);
     return { success: false, error: 'Could not load earnings' };
   }
   if (cancelledRes.error) {
-    logger.error('getRiderEarningHistory: cancelled read failed', cancelledRes.error);
+    logger.error('readRiderEarningsHistory: cancelled read failed', cancelledRes.error);
     return { success: false, error: 'Could not load earnings' };
   }
   if (settlementRes.error) {
-    logger.error('getRiderEarningHistory: settlement read failed', settlementRes.error);
+    logger.error('readRiderEarningsHistory: settlement read failed', settlementRes.error);
     return { success: false, error: 'Could not load earnings' };
   }
   if (riderDebtRes.error) {
-    logger.error('getRiderEarningHistory: rider debt read failed', riderDebtRes.error);
+    logger.error('readRiderEarningsHistory: rider debt read failed', riderDebtRes.error);
     return { success: false, error: 'Could not load earnings' };
   }
   if (penaltiesRes.error) {
-    logger.error('getRiderEarningHistory: unapplied penalties read failed', penaltiesRes.error);
+    logger.error('readRiderEarningsHistory: unapplied penalties read failed', penaltiesRes.error);
     return { success: false, error: 'Could not load earnings' };
   }
 
@@ -268,7 +268,7 @@ export async function readRiderEarningsHistory(riderId: string): Promise<RiderEa
       .eq('penalty_applied_settlement_id', settlementRow.id);
 
     if (appliedPenaltiesError) {
-      logger.error('getRiderEarningHistory: applied penalties read failed', appliedPenaltiesError);
+      logger.error('readRiderEarningsHistory: applied penalties read failed', appliedPenaltiesError);
       return { success: false, error: 'Could not load earnings' };
     }
 

@@ -3,21 +3,10 @@
 import { motion } from 'framer-motion';
 import { Clock, User, MapPin, Route, Calendar, AlertCircle, RefreshCw } from 'lucide-react';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
-
-interface HistoryOrder {
-  id: string;
-  friendly_id: string | null;
-  customer_name: string | null;
-  delivery_address: string | null;
-  distance_km: number | null;
-  rider_earning: number | null;
-  delivered_at: string | null;
-  updated_at: string | null;
-  order_status: string | null;
-}
+import type { RiderHistoryRow } from '@/lib/riderHistoryRead';
 
 interface HistoryViewProps {
-  orders: HistoryOrder[];
+  orders: RiderHistoryRow[];
   loading: boolean;
   error?: string | null;
   onRetry?: () => void;

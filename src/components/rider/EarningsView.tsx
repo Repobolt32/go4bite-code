@@ -48,13 +48,32 @@ async function fetchRiderEarnings(
   sessionToken: string,
   signal: AbortSignal,
 ): Promise<FetchEarningsResult> {
-  const response = await withAbortTimeout(
-    (abortSignal) =>
-      fetch(`/api/rider/earnings?riderId=${encodeURIComponent(riderId)}`, {
-        headers: { Authorization: `Bearer ${sessionToken}` },
-        cache: 'no-store',
-        signal: abortSignal,
-      }),
+  const { response, result } = await withAbortTimeout(
+    async (abortSignal) => {
+      const resp = await fetch(
+        `/api/rider/earnings?riderId=${encodeURIComponent(riderId)}`,
+        {
+          headers: { Authorization: `Bearer ${sessionToken}` },
+          cache: 'no-store',
+          signal: abortSignal,
+        },
+      );
+      let json: {
+        success?: boolean;
+        data?: RiderEarningsSummary;
+        error?: string;
+      } | null = null;
+      try {
+        json = (await resp.json()) as {
+          success?: boolean;
+          data?: RiderEarningsSummary;
+          error?: string;
+        };
+      } catch {
+        json = null;
+      }
+      return { response: resp, result: json };
+    },
     EARNINGS_REQUEST_TIMEOUT_MS,
     'rider earnings history',
     signal,
@@ -63,22 +82,8 @@ async function fetchRiderEarnings(
     throw new DOMException('The operation was aborted.', 'AbortError');
   }
 
-  let result: {
-    success?: boolean;
-    data?: RiderEarningsSummary;
-    error?: string;
-  } | null = null;
-  try {
-    result = (await response.json()) as {
-      success?: boolean;
-      data?: RiderEarningsSummary;
-      error?: string;
-    };
-  } catch {
-    result = null;
-  }
-  if (signal.aborted) {
-    throw new DOMException('The operation was aborted.', 'AbortError');
+  if (response.status === 401) {
+    return { ok: false, error: 'Session expired. Please refresh or log in again.' };
   }
 
   if (!response.ok || !result?.success || !result.data) {
@@ -232,6 +237,7 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
   const nextPollAtRef = useRef(0);
   const dataRef = useRef<RiderEarningsSummary | null>(null);
   const errorRef = useRef<string | null>(null);
+  const loadedRiderIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -250,6 +256,7 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
       inFlightRef.current = false;
       consecutiveFailuresRef.current = 0;
       nextPollAtRef.current = 0;
+      loadedRiderIdRef.current = null;
       dataRef.current = null;
       errorRef.current = 'Could not load earnings';
       setData(null);
@@ -258,17 +265,23 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
       return;
     }
 
+    const preserveExistingData =
+      loadedRiderIdRef.current === riderId && dataRef.current !== null;
+
     activeControllerRef.current?.abort();
     const controller = new AbortController();
     activeControllerRef.current = controller;
     inFlightRef.current = true;
     consecutiveFailuresRef.current = 0;
     nextPollAtRef.current = 0;
-    dataRef.current = null;
     errorRef.current = null;
-    setLoading(true);
     setError(null);
-    setData(null);
+    if (!preserveExistingData) {
+      loadedRiderIdRef.current = null;
+      dataRef.current = null;
+      setLoading(true);
+      setData(null);
+    }
 
     (async () => {
       try {
@@ -278,14 +291,17 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
         }
 
         if (!result.ok) {
-          errorRef.current = result.error;
-          setError(result.error);
+          if (!preserveExistingData) {
+            errorRef.current = result.error;
+            setError(result.error);
+          }
           setLoading(false);
           return;
         }
 
         consecutiveFailuresRef.current = 0;
         nextPollAtRef.current = 0;
+        loadedRiderIdRef.current = riderId;
         dataRef.current = result.data;
         errorRef.current = null;
         setData(result.data);
@@ -293,11 +309,13 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
       } catch (err) {
         if (!isMountedRef.current || activeControllerRef.current !== controller) return;
         if (controller.signal.aborted || isAbortError(err)) return;
-        const message = err instanceof TimeoutError
-          ? 'Earnings request timed out. Tap Retry to try again.'
-          : 'Could not load earnings';
-        errorRef.current = message;
-        setError(message);
+        if (!preserveExistingData) {
+          const message = err instanceof TimeoutError
+            ? 'Earnings request timed out. Tap Retry to try again.'
+            : 'Could not load earnings';
+          errorRef.current = message;
+          setError(message);
+        }
         setLoading(false);
       } finally {
         if (activeControllerRef.current === controller) {
