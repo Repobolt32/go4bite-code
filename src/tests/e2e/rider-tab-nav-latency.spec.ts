@@ -35,7 +35,7 @@ test.describe('Rider tab navigation latency and retry recovery (Spec #146)', () 
       await riderPage.getByRole('button', { name: 'History' }).click();
       const historyResponse = await historyResponsePromise;
       expect(historyResponse.status()).toBe(200);
-      await expect(riderPage.getByText('Last 24 Hours')).toBeVisible();
+      await expect(riderPage.getByRole('heading', { name: 'Last 24 Hours' })).toBeVisible();
       const historyElapsedMs = Date.now() - historyStart;
       expect(historyElapsedMs).toBeLessThanOrEqual(5_000);
       await expect(riderPage.getByTestId('history-error')).toBeHidden();
@@ -118,7 +118,7 @@ test.describe('Rider tab navigation latency and retry recovery (Spec #146)', () 
       await expect(riderPage.getByText('No trips in the last 24 hours')).toBeHidden();
 
       await riderPage.getByTestId('history-retry').click();
-      await expect(riderPage.getByText('Last 24 Hours')).toBeVisible();
+      await expect(riderPage.getByRole('heading', { name: 'Last 24 Hours' })).toBeVisible();
       await expect(riderPage.getByTestId('history-error')).toBeHidden();
       expect(historyCalls).toBe(2);
 
