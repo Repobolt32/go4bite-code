@@ -112,12 +112,20 @@ vi.mock('@/components/rider/EarningsView', () => ({
 
 const historyViewProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 
-vi.mock('@/components/rider/HistoryView', () => ({
-  default: (props: Record<string, unknown>) => {
-    historyViewProps.current = props;
-    return <div data-testid="history-view">HistoryView Mock</div>;
-  },
-}));
+vi.mock('@/components/rider/HistoryView', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/rider/HistoryView')>();
+  const RealHistoryView = actual.default;
+  return {
+    default: (props: React.ComponentProps<typeof RealHistoryView>) => {
+      historyViewProps.current = props as unknown as Record<string, unknown>;
+      return (
+        <div data-testid="history-view">
+          <RealHistoryView {...props} />
+        </div>
+      );
+    },
+  };
+});
 
 const riderSession = {
   id: '00000000-0000-0000-0000-000000000001',
@@ -163,6 +171,14 @@ function makeAbortablePendingFetch() {
 }
 
 const fetchMock = vi.fn<typeof fetch>();
+
+function historyFetchCalls() {
+  return fetchMock.mock.calls.filter(([url]) => String(url).startsWith('/api/rider/history'));
+}
+
+function dashboardFetchCalls() {
+  return fetchMock.mock.calls.filter(([url]) => String(url).startsWith('/api/rider/dashboard'));
+}
 
 describe('RiderDashboardPage', () => {
   beforeEach(() => {
@@ -584,6 +600,7 @@ describe('RiderDashboardPage', () => {
       expect(mocks.getRiderStats).not.toHaveBeenCalled();
       expect(mocks.getRiderActiveOrders).not.toHaveBeenCalled();
       expect(mocks.getRider24HHistory).not.toHaveBeenCalled();
+      expect(historyFetchCalls()).toHaveLength(0);
     } finally { vi.useRealTimers(); }
   });
 
@@ -594,18 +611,30 @@ describe('RiderDashboardPage', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
       expect(mocks.getRider24HHistory).not.toHaveBeenCalled();
+      expect(historyFetchCalls()).toHaveLength(0);
     } finally { vi.useRealTimers(); }
   });
 
-  it('History tab click fetches history only (no full refresh)', async () => {
+  it('History tab click fetches /api/rider/history with bearer token only (no full refresh)', async () => {
     mocks.refreshRiderSessionToken.mockResolvedValue({ success: false });
     render(<RiderDashboardPage />);
     await screen.findByTestId('terminal-view');
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    const callsBefore = fetchMock.mock.calls.length;
+    await waitFor(() => expect(dashboardFetchCalls().length).toBeGreaterThan(0));
+    const dashBefore = dashboardFetchCalls().length;
+
     await act(async () => { fireEvent.click(screen.getByText('History')); });
-    await waitFor(() => expect(mocks.getRider24HHistory).toHaveBeenCalledTimes(1));
-    expect(fetchMock.mock.calls.length).toBe(callsBefore);
+    await waitFor(() => expect(historyFetchCalls()).toHaveLength(1));
+
+    expect(historyFetchCalls()[0]?.[0]).toBe(
+      `/api/rider/history?riderId=${encodeURIComponent(riderSession.id)}`,
+    );
+    expect(historyFetchCalls()[0]?.[1]).toMatchObject({
+      headers: { Authorization: `Bearer ${riderSession.token}` },
+      cache: 'no-store',
+    });
+    expect(historyFetchCalls()[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(mocks.getRider24HHistory).not.toHaveBeenCalled();
+    expect(dashboardFetchCalls().length).toBe(dashBefore);
     expect(screen.getByTestId('history-view')).toBeInTheDocument();
   });
 
@@ -614,9 +643,10 @@ describe('RiderDashboardPage', () => {
     await screen.findByTestId('terminal-view');
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     await act(async () => { fireEvent.click(screen.getByText('History')); });
+    await waitFor(() => expect(historyFetchCalls()).toHaveLength(1));
     await act(async () => { fireEvent.click(screen.getByText('Terminal')); });
     await act(async () => { fireEvent.click(screen.getByText('History')); });
-    await waitFor(() => expect(mocks.getRider24HHistory).toHaveBeenCalledTimes(1));
+    expect(historyFetchCalls()).toHaveLength(1);
   });
 
   it('RD-3: History refetches after 30s TTL expiry and manual Refresh forces fresh fetch', async () => {
@@ -625,17 +655,17 @@ describe('RiderDashboardPage', () => {
       render(<RiderDashboardPage />);
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       await act(async () => { fireEvent.click(screen.getByText('History')); });
-      expect(mocks.getRider24HHistory).toHaveBeenCalledTimes(1);
+      expect(historyFetchCalls()).toHaveLength(1);
 
       // After 30s TTL expiry, visiting history again refetches
       await act(async () => { await vi.advanceTimersByTimeAsync(30_001); });
       await act(async () => { fireEvent.click(screen.getByText('History')); });
-      expect(mocks.getRider24HHistory).toHaveBeenCalledTimes(2);
+      expect(historyFetchCalls()).toHaveLength(2);
 
       // Manual Refresh button while on History forces fresh fetch
       const refreshBtn = screen.getByTitle('Refresh');
       await act(async () => { fireEvent.click(refreshBtn); });
-      expect(mocks.getRider24HHistory).toHaveBeenCalledTimes(3);
+      expect(historyFetchCalls()).toHaveLength(3);
     } finally { vi.useRealTimers(); }
   });
 
@@ -1079,15 +1109,35 @@ describe('RiderDashboardPage', () => {
     const first = [{
       id: 'o1', friendly_id: 'F1', customer_name: 'A', delivery_address: 'Addr',
       distance_km: 2, rider_earning: 41, delivered_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(), order_status: 'delivered',
     }];
-    mocks.getRider24HHistory.mockResolvedValueOnce({ success: true, data: first });
+    let historyCallNum = 0;
+    let resolveSecond!: (value: Response) => void;
+    fetchMock.mockImplementation((url) => {
+      if (String(url).startsWith('/api/rider/history')) {
+        historyCallNum += 1;
+        if (historyCallNum === 1) {
+          return Promise.resolve(makeFetchResponse({ success: true, data: first }));
+        }
+        return new Promise<Response>((resolve) => { resolveSecond = resolve; });
+      }
+      return Promise.resolve(
+        makeFetchResponse({
+          success: true,
+          stats: defaultStats,
+          activeOrders: [],
+          pendingReturns: [],
+          penaltyNotice: null,
+          authExpired: false,
+        }),
+      );
+    });
 
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-    let resolveSecond!: (value: unknown) => void;
     try {
       render(<RiderDashboardPage />);
       await screen.findByTestId('terminal-view');
-      await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      await waitFor(() => expect(dashboardFetchCalls().length).toBeGreaterThan(0));
 
       await act(async () => { fireEvent.click(screen.getByText('History')); });
       await waitFor(() => expect(historyViewProps.current?.orders).toEqual(first));
@@ -1095,21 +1145,273 @@ describe('RiderDashboardPage', () => {
 
       // Expire the 30s TTL and leave the refetch hanging.
       nowSpy.mockReturnValue(1_031_000);
-      mocks.getRider24HHistory.mockReturnValueOnce(
-        new Promise((resolve) => { resolveSecond = resolve; }),
-      );
       await act(async () => { fireEvent.click(screen.getByText('Terminal')); });
       await act(async () => { fireEvent.click(screen.getByText('History')); });
-      await waitFor(() => expect(mocks.getRider24HHistory).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(historyFetchCalls()).toHaveLength(2));
 
       expect(historyViewProps.current?.orders).toEqual(first);
       expect(historyViewProps.current?.loading).toBe(false);
 
-      resolveSecond({ success: true, data: first });
+      resolveSecond(makeFetchResponse({ success: true, data: first }));
       await act(async () => { await Promise.resolve(); });
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  // ─── Abortable History + Error / Retry (Ticket #147) ──────────────
+  it('aborts hung history fetch after 8s timeout, shows history-error + Retry without empty state, and does not stamp 30s TTL', async () => {
+    let observedSignal: AbortSignal | undefined;
+    let historyCallNum = 0;
+    fetchMock.mockImplementation((url, init) => {
+      if (String(url).startsWith('/api/rider/history')) {
+        historyCallNum += 1;
+        if (historyCallNum === 1) {
+          observedSignal = init?.signal;
+          return makeAbortablePendingFetch()(url, init);
+        }
+        return Promise.resolve(makeFetchResponse({ success: true, data: [] }));
+      }
+      return Promise.resolve(
+        makeFetchResponse({
+          success: true,
+          stats: defaultStats,
+          activeOrders: [],
+          pendingReturns: [],
+          penaltyNotice: null,
+          authExpired: false,
+        }),
+      );
+    });
+
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    try {
+      render(<RiderDashboardPage />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      await act(async () => { fireEvent.click(screen.getByText('History')); });
+      expect(historyFetchCalls()).toHaveLength(1);
+      expect(observedSignal?.aborted).toBe(false);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+      expect(observedSignal?.aborted).toBe(true);
+      expect(screen.getByTestId('history-error')).toBeInTheDocument();
+      expect(screen.getByTestId('history-retry')).toBeInTheDocument();
+      expect(screen.queryByText('No trips in the last 24 hours')).not.toBeInTheDocument();
+
+      // Timeout must NOT stamp the 30s TTL — switching away and back immediately refetches.
+      await act(async () => { fireEvent.click(screen.getByText('Terminal')); });
+      await act(async () => { fireEvent.click(screen.getByText('History')); });
+      expect(historyFetchCalls()).toHaveLength(2);
+      expect(screen.queryByTestId('history-error')).not.toBeInTheDocument();
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('Retry button triggers fresh history fetch and clears error on success', async () => {
+    const trip = {
+      id: 'o-retry-1',
+      friendly_id: 'R101',
+      customer_name: 'Kiran',
+      delivery_address: '42 MG Road',
+      distance_km: 3.1,
+      rider_earning: 52,
+      delivered_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      order_status: 'delivered',
+    };
+    let historyCallNum = 0;
+    fetchMock.mockImplementation((url) => {
+      if (String(url).startsWith('/api/rider/history')) {
+        historyCallNum += 1;
+        if (historyCallNum === 1) {
+          return Promise.resolve(makeFetchResponse({ success: false, error: 'Unavailable' }, 503));
+        }
+        return Promise.resolve(makeFetchResponse({ success: true, data: [trip] }));
+      }
+      return Promise.resolve(
+        makeFetchResponse({
+          success: true,
+          stats: defaultStats,
+          activeOrders: [],
+          pendingReturns: [],
+          penaltyNotice: null,
+          authExpired: false,
+        }),
+      );
+    });
+
+    render(<RiderDashboardPage />);
+    await screen.findByTestId('terminal-view');
+    await waitFor(() => expect(dashboardFetchCalls().length).toBeGreaterThan(0));
+
+    await act(async () => { fireEvent.click(screen.getByText('History')); });
+    await screen.findByTestId('history-error');
+    expect(screen.queryByText('No trips in the last 24 hours')).not.toBeInTheDocument();
+
+    await act(async () => { fireEvent.click(screen.getByTestId('history-retry')); });
+    await waitFor(() => expect(screen.queryByTestId('history-error')).not.toBeInTheDocument());
+    expect(historyFetchCalls()).toHaveLength(2);
+    expect(screen.getByText('Kiran')).toBeInTheDocument();
+  });
+
+  it('keeps previously loaded history orders visible with error banner when a refetch fails', async () => {
+    const existingTrip = {
+      id: 'o-prev-1',
+      friendly_id: 'P100',
+      customer_name: 'Meera',
+      delivery_address: '15 Lake View',
+      distance_km: 1.8,
+      rider_earning: 35,
+      delivered_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      order_status: 'delivered',
+    };
+    let historyCallNum = 0;
+    fetchMock.mockImplementation((url) => {
+      if (String(url).startsWith('/api/rider/history')) {
+        historyCallNum += 1;
+        if (historyCallNum === 1) {
+          return Promise.resolve(makeFetchResponse({ success: true, data: [existingTrip] }));
+        }
+        return Promise.resolve(makeFetchResponse({ success: false, error: 'DB down' }, 503));
+      }
+      return Promise.resolve(
+        makeFetchResponse({
+          success: true,
+          stats: defaultStats,
+          activeOrders: [],
+          pendingReturns: [],
+          penaltyNotice: null,
+          authExpired: false,
+        }),
+      );
+    });
+
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(2_000_000);
+    try {
+      render(<RiderDashboardPage />);
+      await screen.findByTestId('terminal-view');
+      await waitFor(() => expect(dashboardFetchCalls().length).toBeGreaterThan(0));
+
+      await act(async () => { fireEvent.click(screen.getByText('History')); });
+      await screen.findByText('Meera');
+
+      nowSpy.mockReturnValue(2_031_000);
+      await act(async () => { fireEvent.click(screen.getByText('Terminal')); });
+      await act(async () => { fireEvent.click(screen.getByText('History')); });
+
+      await screen.findByTestId('history-error');
+      expect(screen.getByTestId('history-retry')).toBeInTheDocument();
+      expect(screen.getByText('Meera')).toBeInTheDocument();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('aborts in-flight history fetch on unmount and on logout', async () => {
+    let observedSignal: AbortSignal | undefined;
+    fetchMock.mockImplementation((url, init) => {
+      if (String(url).startsWith('/api/rider/history')) {
+        observedSignal = init?.signal;
+        return makeAbortablePendingFetch()(url, init);
+      }
+      return Promise.resolve(
+        makeFetchResponse({
+          success: true,
+          stats: defaultStats,
+          activeOrders: [],
+          pendingReturns: [],
+          penaltyNotice: null,
+          authExpired: false,
+        }),
+      );
+    });
+
+    const firstRender = render(<RiderDashboardPage />);
+    await screen.findByTestId('terminal-view');
+    await waitFor(() => expect(dashboardFetchCalls().length).toBeGreaterThan(0));
+
+    await act(async () => { fireEvent.click(screen.getByText('History')); });
+    await waitFor(() => expect(historyFetchCalls()).toHaveLength(1));
+    expect(observedSignal?.aborted).toBe(false);
+
+    firstRender.unmount();
+    expect(observedSignal?.aborted).toBe(true);
+
+    // Logout also aborts in-flight history fetch.
+    observedSignal = undefined;
+    render(<RiderDashboardPage />);
+    await screen.findByTestId('terminal-view');
+    await waitFor(() => expect(dashboardFetchCalls().length).toBeGreaterThan(1));
+
+    await act(async () => { fireEvent.click(screen.getByText('History')); });
+    await waitFor(() => expect(historyFetchCalls()).toHaveLength(2));
+    expect(observedSignal?.aborted).toBe(false);
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Logout' })); });
+    expect(observedSignal?.aborted).toBe(true);
+  });
+
+  it('forced refresh aborts previous in-flight history fetch and ignores its stale response', async () => {
+    const freshTrip = {
+      id: 'o-fresh-1',
+      friendly_id: 'F999',
+      customer_name: 'Fresh Customer',
+      delivery_address: '1 New St',
+      distance_km: 2.0,
+      rider_earning: 50,
+      delivered_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      order_status: 'delivered',
+    };
+    const signals: AbortSignal[] = [];
+    let historyCallNum = 0;
+
+    fetchMock.mockImplementation((url, init) => {
+      if (String(url).startsWith('/api/rider/history')) {
+        historyCallNum += 1;
+        if (init?.signal) signals.push(init.signal);
+        if (historyCallNum === 1) {
+          return makeAbortablePendingFetch()(url, init);
+        }
+        return Promise.resolve(makeFetchResponse({ success: true, data: [freshTrip] }));
+      }
+      return Promise.resolve(
+        makeFetchResponse({
+          success: true,
+          stats: defaultStats,
+          activeOrders: [],
+          pendingReturns: [],
+          penaltyNotice: null,
+          authExpired: false,
+        }),
+      );
+    });
+
+    render(<RiderDashboardPage />);
+    await screen.findByTestId('terminal-view');
+    await waitFor(() => expect(dashboardFetchCalls().length).toBeGreaterThan(0));
+
+    // Start first history fetch (stays pending).
+    await act(async () => { fireEvent.click(screen.getByText('History')); });
+    await waitFor(() => expect(historyFetchCalls()).toHaveLength(1));
+    expect(signals[0]?.aborted).toBe(false);
+
+    // Clicking History again within single-flight guard does NOT overlap.
+    await act(async () => { fireEvent.click(screen.getByText('History')); });
+    expect(historyFetchCalls()).toHaveLength(1);
+
+    // Forced Refresh preempts the in-flight history fetch and resolves with freshTrip.
+    await act(async () => { fireEvent.click(screen.getByTitle('Refresh')); });
+    await waitFor(() => expect(historyFetchCalls()).toHaveLength(2));
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+    await screen.findByText('Fresh Customer');
+    expect(screen.queryByTestId('history-error')).not.toBeInTheDocument();
   });
 
   it('forwards this week\'s earnings to TerminalView', async () => {
@@ -1231,6 +1533,97 @@ describe('RiderDashboardPage', () => {
       await screen.findByTestId('terminal-view');
       await waitFor(() => expect(fetchMock).toHaveBeenCalled());
       expect(screen.queryByTestId('profile-lock-banner')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('Spec #146 review regressions (History hydration & body timeout)', () => {
+    it('shows loading when History is tapped during cached-token hydration and fetches once token arrives', async () => {
+      sessionStorage.setItem(
+        'rider_dash_cache',
+        JSON.stringify({
+          rider: { id: riderSession.id, name: 'Cached Rider', phone: riderSession.phone },
+          stats: defaultStats,
+          activeOrders: [],
+          savedAt: Date.now(),
+        }),
+      );
+
+      let resolveSession!: (val: unknown) => void;
+      mocks.getRiderSession.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSession = resolve;
+        }),
+      );
+
+      render(<RiderDashboardPage />);
+      expect(await screen.findByText(/Hi, Cached Rider/)).toBeInTheDocument();
+
+      await act(async () => {
+        fireEvent.click(screen.getByText('History'));
+      });
+      expect(historyViewProps.current?.loading).toBe(true);
+      expect(historyViewProps.current?.error).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveSession({ success: true, rider: riderSession, token: riderSession.token });
+        await Promise.resolve();
+      });
+
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(([url]) => String(url).includes('/api/rider/history')),
+        ).toBe(true),
+      );
+      await waitFor(() => expect(historyViewProps.current?.loading).toBe(false));
+    });
+
+    it('times out and aborts if History response.json() hangs after headers arrive', async () => {
+      vi.useFakeTimers();
+      try {
+        let historySignal: AbortSignal | undefined;
+        fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes('/api/rider/history')) {
+            historySignal = init?.signal;
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: () => new Promise(() => {}),
+            } as unknown as Response);
+          }
+          return Promise.resolve(
+            makeFetchResponse({
+              success: true,
+              stats: defaultStats,
+              activeOrders: [],
+              authExpired: false,
+            }),
+          );
+        });
+
+        render(<RiderDashboardPage />);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+
+        await act(async () => {
+          fireEvent.click(screen.getByText('History'));
+        });
+        expect(historySignal?.aborted).toBe(false);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(8_000);
+        });
+
+        expect(historySignal?.aborted).toBe(true);
+        expect(historyViewProps.current?.loading).toBe(false);
+        expect(historyViewProps.current?.error).toBe(
+          'History request timed out. Please try again.',
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

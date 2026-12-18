@@ -8,7 +8,7 @@ import { resolveBatchGate, estimateOnlyMatrixFetch, type GatePair } from '@/lib/
 import { cookies } from 'next/headers';
 import { verifyRiderToken, signRiderSession, refreshRiderToken as _refreshRiderToken } from '@/lib/auth';
 
-import { calculateRiderPayout, computeSettlementBreakdown, type RiderPayoutConfig } from '@/lib/riderPayout';
+import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { getRestoCoordinates, isValidUUID, isValidLatLng } from '@/lib/validation';
 import { logger } from '@/lib/logger';
@@ -26,23 +26,42 @@ import {
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { withTimeout } from '@/lib/withTimeout';
 import { resolveRiderProfileLock, RIDER_PROFILE_LOCK_ERROR } from '@/lib/cancellation';
-import { getCurrentMonthRange, getCurrentWeekRange } from '@/lib/weekRange';
 import {
   RIDER_ACTIVE_ORDER_COLUMNS,
   RIDER_DB_TIMEOUT_MS,
   computeRiderStats,
   fetchActiveOrders,
   fetchPendingReturns,
-  fetchUnappliedPenalties,
-  istDateKey,
   readRiderDashboardData,
   sanitizeRiderActiveOrder,
   type RiderDashboardData,
   type RiderPendingReturn,
 } from '@/lib/riderDashboardRead';
+import { readRider24HHistory } from '@/lib/riderHistoryRead';
+import {
+  readRiderEarningsHistory,
+  type ActivityOrder,
+  type EarningsBucket,
+  type EarningsDay,
+  type EarningsWeek,
+  type PenaltyItem,
+  type RiderEarningsResponse,
+  type RiderEarningsSettlement,
+  type RiderEarningsSummary,
+} from '@/lib/riderEarningsRead';
 import type { OrderRecord } from '@/types/orders';
 
-export type { RiderPendingReturn };
+export type {
+  ActivityOrder,
+  EarningsBucket,
+  EarningsDay,
+  EarningsWeek,
+  PenaltyItem,
+  RiderEarningsResponse,
+  RiderEarningsSettlement,
+  RiderEarningsSummary,
+  RiderPendingReturn,
+};
 
 const OFFER_REJECT_COOLDOWN_SECONDS = 40;
 
@@ -1245,172 +1264,6 @@ export async function rejectOffer(sessionToken: string, orderId: string): Promis
   }
 }
 
-export interface EarningsBucket {
-  deliveredEarnings: number;
-  cancelledEarnings: number;
-  otherEarnings: number;
-  penaltyTotal: number;
-  netTotal: number;
-  deliveries: number;
-}
-
-export interface EarningsDay extends EarningsBucket {
-  date: string;
-}
-
-export interface EarningsWeek extends EarningsBucket {
-  startDate: string;
-  endDate: string;
-  label: string;
-}
-
-export interface PenaltyItem {
-  id: string;
-  orderId: string;
-  reference: string | null;
-  at: string;
-  amount: number;
-  reason: string | null;
-}
-
-export interface ActivityOrder {
-  orderId: string;
-  reference: string | null;
-  at: string;
-  amount: number;
-}
-
-export interface RiderEarningsSettlement {
-  settledAmount: number;
-  settledAt: string | null;
-  notes: string | null;
-  /** Penalties this settlement applied, including ones confirmed in earlier weeks. */
-  penaltiesApplied: number;
-  /** Carried debt this settlement absorbed before paying any cash (ADR-0002 D2). */
-  debtAbsorbed: number;
-}
-
-export interface RiderEarningsSummary {
-  weekDays: EarningsDay[];
-  monthWeeks: EarningsWeek[];
-  penalties: PenaltyItem[];
-  recentOrders: ActivityOrder[];
-  /** Cancelled-after-pickup orders whose frozen earning paid the rider. */
-  cancelledOrders: ActivityOrder[];
-  settlement: RiderEarningsSettlement | null;
-  /** riders.outstanding_penalty_debt — positive means the rider owes the owner. */
-  outstandingPenaltyDebt: number;
-  /** Every rider-wide penalty the next settlement will deduct (unapplied). */
-  unappliedPenaltyTotal: number;
-}
-
-export type RiderEarningsResponse =
-  | { success: true; data: RiderEarningsSummary }
-  | { success: false; error: string };
-
-interface RiderDeliveredRow {
-  id: string;
-  friendly_id: string | null;
-  rider_earning: number | null;
-  distance_km: number | null;
-  delivered_at: string | null;
-}
-
-interface RiderCancelledRow {
-  id: string;
-  friendly_id: string | null;
-  rider_earning: number | null;
-  updated_at: string;
-}
-
-interface RiderReturnRow {
-  id: string;
-  order_id: string;
-  status: string;
-  return_leg_earning: number | null;
-  penalty_amount: number | null;
-  penalty_reason: string | null;
-  confirmed_at: string | null;
-  orders: { friendly_id: string | null } | { friendly_id: string | null }[] | null;
-}
-
-function eachDate(startDate: string, endDate: string): string[] {
-  const dates: string[] = [];
-  const cursor = new Date(`${startDate}T00:00:00Z`);
-  const end = new Date(`${endDate}T00:00:00Z`);
-  while (cursor <= end) {
-    dates.push(cursor.toISOString().slice(0, 10));
-    cursor.setUTCDate(cursor.getUTCDate() + 1);
-  }
-  return dates;
-}
-
-function emptyEarningsBucket(): EarningsBucket {
-  return {
-    deliveredEarnings: 0,
-    cancelledEarnings: 0,
-    otherEarnings: 0,
-    penaltyTotal: 0,
-    netTotal: 0,
-    deliveries: 0,
-  };
-}
-
-function addBuckets(target: EarningsBucket, source: EarningsBucket): void {
-  target.deliveredEarnings += source.deliveredEarnings;
-  target.cancelledEarnings += source.cancelledEarnings;
-  target.otherEarnings += source.otherEarnings;
-  target.penaltyTotal += source.penaltyTotal;
-  target.netTotal += source.netTotal;
-  target.deliveries += source.deliveries;
-}
-
-interface EarningsDayRows {
-  delivered: RiderDeliveredRow[];
-  cancelled: RiderCancelledRow[];
-  returns: RiderReturnRow[];
-}
-
-function bucketForDay(rows: EarningsDayRows, payoutConfig: RiderPayoutConfig): EarningsBucket {
-  const breakdown = computeSettlementBreakdown(
-    rows.delivered,
-    rows.cancelled,
-    rows.returns,
-    payoutConfig,
-  );
-  return {
-    deliveredEarnings: breakdown.deliveredEarnings,
-    cancelledEarnings: breakdown.cancelledLegEarnings,
-    otherEarnings: breakdown.returnLegEarnings,
-    penaltyTotal: breakdown.penaltyTotal,
-    netTotal: breakdown.netTotal,
-    deliveries: rows.delivered.length,
-  };
-}
-
-interface ReturnsReadResult {
-  rows: RiderReturnRow[];
-  error: { message: string } | null;
-}
-
-async function fetchRiderReturns(riderId: string, windowStartIso: string): Promise<ReturnsReadResult> {
-  const { data, error } = await supabaseAdmin
-    .from('order_returns')
-    .select('id, order_id, status, return_leg_earning, penalty_amount, penalty_reason, confirmed_at, orders(friendly_id)')
-    .eq('rider_id', riderId)
-    .in('status', ['returned', 'force_closed'])
-    .gte('confirmed_at', windowStartIso)
-    .order('confirmed_at', { ascending: false });
-
-  if (error) return { rows: [], error };
-  return { rows: (data ?? []) as unknown as RiderReturnRow[], error: null };
-}
-
-function joinedFriendlyId(joined: RiderReturnRow['orders']): string | null {
-  if (Array.isArray(joined)) return joined[0]?.friendly_id ?? null;
-  return joined?.friendly_id ?? null;
-}
-
 export async function getRiderEarningHistory(
   riderId: string,
   sessionToken?: string,
@@ -1424,261 +1277,7 @@ export async function getRiderEarningHistory(
     return { success: false, error: 'Unauthorized: rider session does not match' };
   }
 
-  const { weekStart, weekEnd } = getCurrentWeekRange();
-  const { monthStart, monthEnd } = getCurrentMonthRange();
-  const windowStartDate = weekStart < monthStart ? weekStart : monthStart;
-  const windowStartIso = new Date(`${windowStartDate}T00:00:00+05:30`).toISOString();
-  const nowIso = new Date().toISOString();
-
-  const [deliveredRes, returnsRes, cancelledRes, settlementRes, riderDebtRes, penaltiesRes] = await Promise.all([
-    supabaseAdmin
-      .from('orders')
-      .select('id, friendly_id, rider_earning, distance_km, delivered_at')
-      .is('deleted_at', null)
-      .eq('rider_id', riderId)
-      .eq('order_status', 'delivered')
-      .gte('delivered_at', windowStartIso)
-      .order('delivered_at', { ascending: false }),
-    fetchRiderReturns(riderId, windowStartIso),
-    supabaseAdmin
-      .from('orders')
-      .select('id, friendly_id, rider_earning, updated_at')
-      .is('deleted_at', null)
-      .eq('rider_id', riderId)
-      .eq('order_status', 'cancelled')
-      .not('cancellation_stage', 'is', null)
-      .gte('updated_at', windowStartIso)
-      .lte('updated_at', nowIso),
-    supabaseAdmin
-      .from('rider_settlements')
-      .select('id, total_earnings, total_amount, settled_at, notes')
-      .eq('rider_id', riderId)
-      .eq('week_start', weekStart)
-      .maybeSingle(),
-    supabaseAdmin
-      .from('riders')
-      .select('outstanding_penalty_debt')
-      .eq('id', riderId)
-      .single(),
-    fetchUnappliedPenalties(riderId),
-  ]);
-
-  if (deliveredRes.error) {
-    logger.error('getRiderEarningHistory: delivered read failed', deliveredRes.error);
-    return { success: false, error: 'Could not load earnings' };
-  }
-  if (returnsRes.error) {
-    logger.error('getRiderEarningHistory: returns read failed', returnsRes.error);
-    return { success: false, error: 'Could not load earnings' };
-  }
-  if (cancelledRes.error) {
-    logger.error('getRiderEarningHistory: cancelled read failed', cancelledRes.error);
-    return { success: false, error: 'Could not load earnings' };
-  }
-  if (settlementRes.error) {
-    logger.error('getRiderEarningHistory: settlement read failed', settlementRes.error);
-    return { success: false, error: 'Could not load earnings' };
-  }
-  if (riderDebtRes.error) {
-    logger.error('getRiderEarningHistory: rider debt read failed', riderDebtRes.error);
-    return { success: false, error: 'Could not load earnings' };
-  }
-  if (penaltiesRes.error) {
-    logger.error('getRiderEarningHistory: unapplied penalties read failed', penaltiesRes.error);
-    return { success: false, error: 'Could not load earnings' };
-  }
-
-  const delivered = (deliveredRes.data ?? []) as unknown as RiderDeliveredRow[];
-  const cancelled = (cancelledRes.data ?? []) as unknown as RiderCancelledRow[];
-  const returns = returnsRes.rows;
-  const settlementRow = settlementRes.data as {
-    id: string;
-    total_earnings: number | null;
-    total_amount: number | null;
-    settled_at: string | null;
-    notes: string | null;
-  } | null;
-  const riderDebtRow = riderDebtRes.data as { outstanding_penalty_debt: number | null } | null;
-
-  // Penalties are applied by the settlement that deducted them, not by the
-  // week they were confirmed in (ADR-0002 D4). Read the applied markers so an
-  // older penalty deducted from this settlement is still visible.
-  let penaltiesApplied = 0;
-  if (settlementRow) {
-    const { data: appliedPenaltyRows, error: appliedPenaltiesError } = await supabaseAdmin
-      .from('order_returns')
-      .select('penalty_amount')
-      .eq('penalty_applied_settlement_id', settlementRow.id);
-
-    if (appliedPenaltiesError) {
-      logger.error('getRiderEarningHistory: applied penalties read failed', appliedPenaltiesError);
-      return { success: false, error: 'Could not load earnings' };
-    }
-
-    penaltiesApplied = (appliedPenaltyRows ?? []).reduce(
-      (sum: number, row: { penalty_amount: number | null }) =>
-        sum + Number(row.penalty_amount ?? 0),
-      0,
-    );
-  }
-
-  const payoutConfig = await getRiderPayoutConfig();
-
-  const deliveredByDate = new Map<string, RiderDeliveredRow[]>();
-  for (const row of delivered) {
-    if (!row.delivered_at) continue;
-    const key = istDateKey(row.delivered_at);
-    const list = deliveredByDate.get(key);
-    if (list) list.push(row);
-    else deliveredByDate.set(key, [row]);
-  }
-
-  const cancelledByDate = new Map<string, RiderCancelledRow[]>();
-  for (const row of cancelled) {
-    const key = istDateKey(row.updated_at);
-    const list = cancelledByDate.get(key);
-    if (list) list.push(row);
-    else cancelledByDate.set(key, [row]);
-  }
-
-  const returnsByDate = new Map<string, RiderReturnRow[]>();
-  for (const row of returns) {
-    if (!row.confirmed_at) continue;
-    const key = istDateKey(row.confirmed_at);
-    const list = returnsByDate.get(key);
-    if (list) list.push(row);
-    else returnsByDate.set(key, [row]);
-  }
-
-  const dayBuckets = new Map<string, EarningsBucket>();
-  for (const date of eachDate(windowStartDate, monthEnd)) {
-    dayBuckets.set(
-      date,
-      bucketForDay(
-        {
-          delivered: deliveredByDate.get(date) ?? [],
-          cancelled: cancelledByDate.get(date) ?? [],
-          returns: returnsByDate.get(date) ?? [],
-        },
-        payoutConfig,
-      ),
-    );
-  }
-
-  const weekDays: EarningsDay[] = eachDate(weekStart, weekEnd).map((date) => ({
-    date,
-    ...(dayBuckets.get(date) ?? emptyEarningsBucket()),
-  }));
-
-  const monthWeekMap = new Map<string, EarningsWeek>();
-  for (const date of eachDate(monthStart, monthEnd)) {
-    const day = new Date(`${date}T00:00:00Z`);
-    const dayOfWeek = day.getUTCDay();
-    const mondayOffset = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
-    const monday = new Date(day);
-    monday.setUTCDate(day.getUTCDate() - mondayOffset);
-    const weekKey = monday.toISOString().slice(0, 10);
-    const bucket = dayBuckets.get(date) ?? emptyEarningsBucket();
-    const existing = monthWeekMap.get(weekKey);
-
-    if (existing) {
-      existing.endDate = date;
-      addBuckets(existing, bucket);
-    } else {
-      monthWeekMap.set(weekKey, {
-        startDate: date,
-        endDate: date,
-        label: '',
-        ...bucket,
-      });
-    }
-  }
-
-  const monthWeeks: EarningsWeek[] = Array.from(monthWeekMap.values())
-    .sort((a, b) => a.startDate.localeCompare(b.startDate))
-    .map((week, index) => ({ ...week, label: `W${index + 1}` }));
-
-  const penalties: PenaltyItem[] = returns
-    .filter((row) => row.confirmed_at != null && Number(row.penalty_amount ?? 0) > 0)
-    .sort((a, b) => (b.confirmed_at ?? '').localeCompare(a.confirmed_at ?? ''))
-    .slice(0, 50)
-    .map((row) => ({
-      id: row.id,
-      orderId: row.order_id,
-      reference: joinedFriendlyId(row.orders),
-      at: row.confirmed_at as string,
-      amount: Number(row.penalty_amount ?? 0),
-      reason: row.penalty_reason,
-    }));
-
-  const recentOrders: ActivityOrder[] = delivered
-    .filter((row) => row.delivered_at != null)
-    .sort((a, b) => (b.delivered_at ?? '').localeCompare(a.delivered_at ?? ''))
-    .slice(0, 20)
-    .map((row) => ({
-      orderId: row.id,
-      reference: row.friendly_id,
-      at: row.delivered_at as string,
-      amount:
-        row.rider_earning ??
-        (row.distance_km != null ? calculateRiderPayout(row.distance_km, payoutConfig) : 0),
-    }));
-
-  // Cash paid never exceeds earnings minus applied penalties, so whatever the
-  // settlement could not pay out was carried debt absorbed from earlier weeks
-  // (ADR-0002 D2: cash = max(0, earnings - penalties - carried debt)).
-  const debtAbsorbed = settlementRow
-    ? Math.max(
-        0,
-        Math.round(
-          (Number(settlementRow.total_earnings ?? 0)
-            - penaltiesApplied
-            - Number(settlementRow.total_amount ?? 0)) * 100,
-        ) / 100,
-      )
-    : 0;
-
-  // Only paid cancelled legs are surfaced; an unpaid cancel must not look like
-  // an earning row. Bucket totals are untouched — a zero/null earning adds 0.
-  const cancelledOrders: ActivityOrder[] = cancelled
-    .filter((row) => Number(row.rider_earning ?? 0) > 0)
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-    .slice(0, 20)
-    .map((row) => ({
-      orderId: row.id,
-      reference: row.friendly_id,
-      at: row.updated_at,
-      amount: Number(row.rider_earning ?? 0),
-    }));
-
-  const settlement: RiderEarningsSettlement | null = settlementRow
-    ? {
-        settledAmount: Number(settlementRow.total_amount ?? 0),
-        settledAt: settlementRow.settled_at,
-        notes: settlementRow.notes,
-        penaltiesApplied,
-        debtAbsorbed,
-      }
-    : null;
-
-  const unappliedPenaltyTotal = penaltiesRes.rows.reduce(
-    (sum, row) => sum + Number(row.penalty_amount ?? 0),
-    0,
-  );
-
-  return {
-    success: true,
-    data: {
-      weekDays,
-      monthWeeks,
-      penalties,
-      recentOrders,
-      cancelledOrders,
-      settlement,
-      outstandingPenaltyDebt: Number(riderDebtRow?.outstanding_penalty_debt ?? 0),
-      unappliedPenaltyTotal,
-    },
-  };
+  return readRiderEarningsHistory(riderId);
 }
 
 export async function getRider24HHistory(sessionToken: string, riderId: string) {
@@ -1705,49 +1304,11 @@ async function loadRider24HHistory(sessionToken: string, riderId: string) {
     return { success: false, error: 'Unauthorized: rider session does not match', data: [] };
   }
 
-  const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
-
-  // History must agree with Earnings and settlement: a cancelled trip the
-  // rider was paid for is part of their money history, not a delivered-only
-  // feed. Unpaid cancellations stay out; cancelled rows use updated_at because
-  // cancelOrder clears delivered_at.
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select('id, friendly_id, customer_name, delivery_address, distance_km, rider_earning, delivered_at, updated_at, order_status')
-    .eq('rider_id', riderId)
-    .in('order_status', ['delivered', 'cancelled'])
-    .order('updated_at', { ascending: false })
-    .limit(50);
-
-  if (error) {
-    return { success: false, error: error.message, data: [] };
+  try {
+    const rows = await readRider24HHistory(riderId);
+    return { success: true, data: rows };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to fetch history';
+    return { success: false, error: message, data: [] };
   }
-
-  type RiderHistoryRow = {
-    id: string;
-    friendly_id: string | null;
-    customer_name: string | null;
-    delivery_address: string | null;
-    distance_km: number | null;
-    rider_earning: number | null;
-    delivered_at: string | null;
-    updated_at: string | null;
-    order_status: string | null;
-  };
-
-  const rows = ((data ?? []) as RiderHistoryRow[])
-    .filter((row) => {
-      if (row.order_status === 'cancelled') {
-        // Only paid cancellations belong in a money history.
-        if (!(Number(row.rider_earning ?? 0) > 0)) return false;
-        return typeof row.updated_at === 'string' && Date.parse(row.updated_at) >= cutoffMs;
-      }
-      return (
-        typeof row.delivered_at === 'string' &&
-        Date.parse(row.delivered_at) >= cutoffMs
-      );
-    })
-    .slice(0, 20);
-
-  return { success: true, data: rows };
 }
