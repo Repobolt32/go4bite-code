@@ -6,7 +6,7 @@ Read this first; update it at the end of each batch instead of re-deriving state
 ## Live state
 
 - Branch `fix/154-terminal-earnings` (branched from `main` at `26ba8a5`) with local fix for Spec `#154` / Ticket `#155` committed; `origin/main` pushed to `16c09e9` (`main` has local unpushed docs/CI commits).
-- Working tree: pre-existing uncommitted changes in `AGENTS.md`, `GEMINI.md`, `src/app/actions/trackActions.ts` (stray `to d` at line 144 breaking `tsc` and 10 `trackActions` unit suites), and untracked `gsizes.html` / `gtest.html`.
+- Working tree: clean on `fix/154-terminal-earnings` except `next dev` edits (`AGENTS.md`, `GEMINI.md`) and untracked root `gsizes.html` / `gtest.html`.
 - Stale worktrees: `git worktree prune` still pending; `.worktrees/review-gaps` has uncommitted changes and must not be removed.
 - Open PRs:
 
