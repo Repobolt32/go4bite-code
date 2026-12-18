@@ -5,7 +5,7 @@ Read this first; update it at the end of each batch instead of re-deriving state
 
 ## Live state
 
-- Branch `main` (ahead of `origin/main` at `16c09e9` with local agent/CI/docs commits, Spec `#154` / Ticket `#155`, Spec `#157` / Tickets `#158`–`#160` + `#150`, Spec `#146` agent slices `#147`/`#149`/`#151`, Spec `#126` / Tickets `#152`–`#153`, and `#109` refund fix from PR `#128`).
+- Branch `main` (ahead of `origin/main` at `16c09e9` with local agent/CI/docs commits, Spec `#154` / Ticket `#155`, Spec `#157` / Tickets `#158`–`#160` + `#150`, Spec `#146` agent slices `#147`/`#149`/`#151`, Spec `#126` / Tickets `#152`–`#153`, and `#109` refund fix from PR `#128`, and Spec `#132` / Tickets `#133`–`#138` merged from `feat/132-page-load-latency`).
 - Working tree: clean on `main` except `GEMINI.md` (`@CLAUDE.md` pointer) and untracked root `gsizes.html` / `gtest.html`.
 - Stale worktrees: `git worktree prune` still pending; `.worktrees/review-gaps` has uncommitted changes and must not be removed.
 - Open PRs:
@@ -25,8 +25,7 @@ Read this first; update it at the end of each batch instead of re-deriving state
 ## Ticket frontier
 
 - **Rider Terminal earnings (spec #154):** `#155` merged to `main` and verified (unit + hosted-DB integration + static/lint/typecheck/build + `rider-return-settlement.spec.ts`); `#156` (`ready-for-human` live deploy & verification) remains.
-- **Page load:** spec #132 (`bug`, `spec`, `ready-for-agent`); tickets #133–#139 are `ready-for-agent`:
-  #133 measurement harness → #134 admin layout reads → #135 owner dashboard reads → #136 parallel admin queries → #137 lazy settings forms → #138 web-vitals sink (PR #140) → #139 verification report.
+- **Page load (spec #132):** **#133–#138 merged to `main`** (`feat/132-page-load-latency`): `scripts/measure-page-load.mjs` (`npm run perf:measure`), `getAdminLayoutSnapshot`, `GET /api/admin/dashboard-snapshot` + `getOwnerDashboardSnapshot` + `PlanUsageBanner` snapshot wiring (preserving `#157` abortable GETs), parallelized `/admin/orders` reads after auth, `next/dynamic` lazy settings tab forms (`SettingsTabForms.tsx`), and sampled PII-free `POST /api/metric` sink; verified with `npm run verify:spec` (414 files / 3,848 tests, 0 lint/type errors, 19/19 static gates, `next build`), prod-mode Playwright E2E (4/4), and local prod before/after harness (`docs/plans/2026-12-18-spec-132-page-load-VERIFICATION-REPORT.md`). `#139` live-deploy verification against `go4bite.vercel.app` (and closing PRs #140–#143 / issues #132–#139) remains pending push/deploy.
 - **Rider APK nav latency (spec #146):** `#147`, `#149`, `#151` (plus earlier `#150`) merged to `main` (`fix/146-rider-apk-nav-latency`) and closed (`withAbortTimeout`, `GET /api/rider/history`, `GET /api/rider/earnings`, shared `riderGetAuth`, History + Earnings error/Retry UI, TTL fix, and single-flight + exponential backoff for Earnings polling); verified with `lint`, `typecheck`, `verify:static`, unit tests (`403/404` parallel + `orderFriendlyId` `10/10` standalone), `rider-dashboard-stats` integration, `next build`, and prod-build Playwright E2E (`rider-tab-nav-latency`, `rider-pickup-queue-latency`). `#148` device isolation (`ready-for-human` manual) remains.
 - **Pickup OTP / manual dispatch action-queue latency (spec #157):** **closed / merged to `main`** (`#157`, `#158`, `#159`, `#160`, plus `#150` overlap): owner order/advisories/pickup-code/rider-info reads + rider dashboard 10 s refresh moved off Server Action queue onto abortable GET routes; verified with `lint`, `typecheck`, `verify:static`, unit tests (`3,681/3,681` + standalone `orderFriendlyId`), `next build`, and prod-build Playwright E2E (`owner-dispatch-queue-latency`, `owner-panels-and-clean-dispatch`, `rider-pickup-queue-latency`).
 - **Other `ready-for-agent` leaves:** #110 rider new-order bell lag, #113 owner ratings panel, #82 E2E locator (PR #89 obsolete — target spec removed), #79–#81 credit-note slices under spec #56. (#109 refunds merged to `main` from PR #128 / `a4271c3`.)
@@ -41,7 +40,7 @@ Read this first; update it at the end of each batch instead of re-deriving state
    - Tree committed (agent config, CI env fix, docs); push of 3 commits still fails with connection reset.
    - Local baseline green: `verify:static`, `lint`, `typecheck`, unit 397 files / 3622 tests, integration 11 files / 51 tests, Playwright smoke 16/16 (4.1m).
    - GitHub Actions blocked by account billing ("recent account payments have failed or your spending limit needs to be increased") — 2s job failures on PR #142/#143 are from this, not the repo. Main integration job was also fixed by adding `SUPABASE_DB_URL` to its env (`a1a29f9`).
-2. Then choose VM/persistent run scope and merge policy; page-load PRs #141–#143 are open and need triage/review. Sources:
+2. Then choose VM/persistent run scope and merge policy; Spec `#132` (`#133`–`#138`) is merged locally to `main` (PRs `#140`–`#143` superseded once pushed, `#139` live-deploy check pending push/deploy). Sources:
    - `docs/handoffs/2026-12-17-issue-5-page-load-handoff.md`
    - `docs/research/2026-12-17-issues-5-6-page-load-bell-latency.md`
    - `docs/plans/2026-12-16-integration-regression-ports-TEST-PLAN.md` (pending integration/regression ports)
