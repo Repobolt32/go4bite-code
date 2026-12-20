@@ -786,6 +786,24 @@ export type Database = {
         ]
       }
       // hand-appended: regenerate with supabase gen types when local stack available
+      invoice_fy_counters: {
+        Row: {
+          invoice_fy: string
+          last_serial: number
+          updated_at: string
+        }
+        Insert: {
+          invoice_fy: string
+          last_serial?: number
+          updated_at?: string
+        }
+        Update: {
+          invoice_fy?: string
+          last_serial?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
       order_return_otps: {
         Row: {
           attempts: number
@@ -900,6 +918,9 @@ export type Database = {
           tax_amount: number
           tax_rate: number
           order_day: string | null
+          invoice_number: string | null
+          invoice_fy: string | null
+          invoice_issued_at: string | null
         }
         Insert: {
           accepted_at?: string | null
@@ -973,6 +994,9 @@ export type Database = {
           tax_amount?: number
           tax_rate?: number
           order_day?: string | null
+          invoice_number?: string | null
+          invoice_fy?: string | null
+          invoice_issued_at?: string | null
         }
         Update: {
           accepted_at?: string | null
@@ -1046,6 +1070,9 @@ export type Database = {
           tax_amount?: number
           tax_rate?: number
           order_day?: string | null
+          invoice_number?: string | null
+          invoice_fy?: string | null
+          invoice_issued_at?: string | null
         }
         Relationships: [
           {
@@ -1758,6 +1785,15 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      allocate_order_invoice_number: {
+        Args: {
+          p_order_id: string
+        }
+        Returns: {
+          invoice_number: string
+          invoice_fy: string
+        }[]
+      }
       enqueue_whatsapp_confirmation: {
         Args: {
           p_order_id: string

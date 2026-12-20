@@ -8,11 +8,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 // @ts-ignore CJS module outside src
 const { buildBill } = require('../../../electron/printer/bill.js');
 
-const db = vi.hoisted(() => ({ from: vi.fn() }));
+const db = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }));
 const authMocks = vi.hoisted(() => ({ verifyAdminSession: vi.fn() }));
 const credsMocks = vi.hoisted(() => ({ getDeploymentTenantId: vi.fn() }));
 
-vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: db.from } }));
+vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: db.from, rpc: db.rpc } }));
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: authMocks.verifyAdminSession }));
 vi.mock('@/lib/razorpayCredentials', () => ({ getDeploymentTenantId: credsMocks.getDeploymentTenantId }));
 vi.mock('@/lib/logger', () => ({
@@ -96,6 +96,10 @@ beforeEach(() => {
   authMocks.verifyAdminSession.mockReset().mockResolvedValue({ success: true });
   credsMocks.getDeploymentTenantId.mockReset().mockResolvedValue(TENANT);
   db.from.mockReset();
+  db.rpc.mockReset().mockResolvedValue({
+    data: [{ invoice_number: 'INV/26-27/0001', invoice_fy: '26-27' }],
+    error: null,
+  });
 });
 
 describe('A. Razorpay payment line', () => {
@@ -104,7 +108,7 @@ describe('A. Razorpay payment line', () => {
   });
 
   it('VC-2 captured online payment reads Paid Online', () => {
-    expect(paymentLines({ ...dto, paymentMethod: 'online', paymentStatus: 'paid' })).toEqual(['println:Paid Online']);
+    expect(paymentLines({ ...dto, paymentMethod: 'online', paymentStatus: 'paid' })).toEqual(['println:PAID', 'println:Paid Online']);
   });
 
   it('VC-3 unconfirmed online payment reads Payment Pending (core bug)', () => {
@@ -151,7 +155,7 @@ describe('A. Razorpay payment line', () => {
     mockTables({ ...orderRow, payment_status: 'paid' });
     const paidRes = await getOrderForPrint(ORDER_ID);
     expect(paidRes.success).toBe(true);
-    expect(paymentLines(paidRes.data)).toEqual(['println:Paid Online']);
+    expect(paymentLines(paidRes.data)).toEqual(['println:PAID', 'println:Paid Online']);
   });
 
   it('VC-9 no overstating artifacts', () => {

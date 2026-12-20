@@ -1,11 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-const db = vi.hoisted(() => ({ from: vi.fn() }));
+const db = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }));
 const authMocks = vi.hoisted(() => ({ verifyAdminSession: vi.fn() }));
 const credsMocks = vi.hoisted(() => ({ getDeploymentTenantId: vi.fn() }));
 const otpMocks = vi.hoisted(() => ({ decryptPickupOtp: vi.fn() }));
 
-vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: db.from } }));
+vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: db.from, rpc: db.rpc } }));
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: authMocks.verifyAdminSession }));
 vi.mock('@/lib/razorpayCredentials', () => ({ getDeploymentTenantId: credsMocks.getDeploymentTenantId }));
 vi.mock('@/lib/pickupOtp', () => ({ decryptPickupOtp: otpMocks.decryptPickupOtp }));
@@ -68,6 +68,10 @@ beforeEach(() => {
   credsMocks.getDeploymentTenantId.mockReset().mockResolvedValue(TENANT);
   otpMocks.decryptPickupOtp.mockReset().mockReturnValue('4829');
   db.from.mockReset();
+  db.rpc.mockReset().mockResolvedValue({
+    data: [{ invoice_number: 'INV/26-27/0001', invoice_fy: '26-27' }],
+    error: null,
+  });
 });
 
 describe('getOrderForPrint', () => {
@@ -237,5 +241,48 @@ describe('getOrderForPrint', () => {
     const res = await getOrderForPrint(ORDER_ID);
     expect(res.success).toBe(true);
     expect(res.data?.pickupCode).toBeUndefined();
+  });
+
+  it('allocates an invoice number on first tax-invoice bill print and reuses it on reprint', async () => {
+    mockTables(orderRow, profileRow);
+    const first = await getOrderForPrint(ORDER_ID, 'bill');
+    expect(first.success).toBe(true);
+    expect(first.data?.invoiceNo).toBe('INV/26-27/0001');
+    expect(db.rpc).toHaveBeenCalledWith('allocate_order_invoice_number', { p_order_id: ORDER_ID });
+
+    db.rpc.mockClear();
+    mockTables({ ...orderRow, invoice_number: 'INV/26-27/0001' } as never, profileRow);
+    const reprint = await getOrderForPrint(ORDER_ID, 'bill');
+    expect(reprint.success).toBe(true);
+    expect(reprint.data?.invoiceNo).toBe('INV/26-27/0001');
+    expect(db.rpc).not.toHaveBeenCalled();
+  });
+
+  it('never allocates or attaches an invoice number for KOT or when tax is disabled', async () => {
+    mockTables(orderRow, profileRow);
+    const kotRes = await getOrderForPrint(ORDER_ID, 'kot');
+    expect(kotRes.success).toBe(true);
+    expect(kotRes.data?.invoiceNo).toBeUndefined();
+    expect(db.rpc).not.toHaveBeenCalled();
+
+    mockTables(orderRow, { ...profileRow, tax_enabled: false });
+    const receiptRes = await getOrderForPrint(ORDER_ID, 'bill');
+    expect(receiptRes.success).toBe(true);
+    expect(receiptRes.data?.invoiceNo).toBeUndefined();
+    expect(db.rpc).not.toHaveBeenCalled();
+
+    mockTables({ ...orderRow, tax_amount: 0 } as never, profileRow);
+    const zeroTaxRes = await getOrderForPrint(ORDER_ID, 'bill');
+    expect(zeroTaxRes.success).toBe(true);
+    expect(zeroTaxRes.data?.invoiceNo).toBeUndefined();
+    expect(db.rpc).not.toHaveBeenCalled();
+  });
+
+  it('returns an error when invoice allocation fails', async () => {
+    mockTables(orderRow, profileRow);
+    db.rpc.mockResolvedValue({ data: null, error: { message: 'db error' } });
+    const res = await getOrderForPrint(ORDER_ID, 'bill');
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/invoice/i);
   });
 });

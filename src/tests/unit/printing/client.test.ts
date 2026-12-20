@@ -29,8 +29,21 @@ describe('printReceipt bridge', () => {
 
     const res = await printReceipt('bill', 'order-1');
     expect(res).toEqual({ ok: true });
+    expect(mocks.getOrderForPrint).toHaveBeenCalledWith('order-1', 'bill');
     expect(api.printReceipt).toHaveBeenCalledWith('bill', dto);
     expect(canPrint()).toBe(true);
+  });
+
+  it('passes kind=kot when printing a KOT', async () => {
+    const api = { printReceipt: vi.fn().mockResolvedValue({ ok: true }) };
+    // @ts-expect-error test injection
+    window.electronAPI = api;
+    mocks.getOrderForPrint.mockResolvedValue({ success: true, data: dto });
+
+    const res = await printReceipt('kot', 'order-1');
+    expect(res).toEqual({ ok: true });
+    expect(mocks.getOrderForPrint).toHaveBeenCalledWith('order-1', 'kot');
+    expect(api.printReceipt).toHaveBeenCalledWith('kot', dto);
   });
 
   it('surfaces DTO fetch failures', async () => {

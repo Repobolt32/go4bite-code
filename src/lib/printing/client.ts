@@ -1,6 +1,7 @@
 import { getOrderForPrint } from '@/app/actions/printActions';
+import type { PrintKind } from '@/types/print';
 
-export type PrintKind = 'kot' | 'bill';
+export type { PrintKind };
 
 export interface PrintResult {
   ok: boolean;
@@ -26,7 +27,7 @@ export async function printReceipt(kind: PrintKind, orderId: string): Promise<Pr
   const api = getPrintApi();
   if (!api) return { ok: false, error: PRINT_SKIPPED };
 
-  const dtoResult = await getOrderForPrint(orderId);
+  const dtoResult = await getOrderForPrint(orderId, kind);
   if (!dtoResult.success) {
     return { ok: false, error: dtoResult.error ?? 'Could not load order for printing' };
   }

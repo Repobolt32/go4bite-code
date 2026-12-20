@@ -53,6 +53,16 @@ const statusBadge = (status: string | null) => {
   return `px-3 py-1 rounded-full text-[9px] font-semibold uppercase tracking-wide border ${colors[status || 'confirmed'] || colors.confirmed}`;
 };
 
+function getPaymentBadge(paymentMethod: string | null | undefined, paymentStatus: string | null | undefined) {
+  if (paymentMethod === 'cod') {
+    return { label: 'COD', className: 'bg-amber-50 text-amber-700 border-amber-200' };
+  }
+  if (paymentStatus === 'paid') {
+    return { label: 'PAID', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+  }
+  return { label: 'UNPAID', className: 'bg-red-50 text-red-600 border-red-200' };
+}
+
 function OFDElapsedTimer({ startedAt, isRapido, overdueAfter = 60, remindPhone, orderId }: { startedAt: string | null; isRapido: boolean; overdueAfter?: number; remindPhone?: string | null; orderId?: string }) {
   const [elapsedMin, setElapsedMin] = useState(0);
 
@@ -125,6 +135,7 @@ function OrderCardInner({
   const riderOffline = riderOnline === false;
   const isBatchedTrip = !!order.batch_id;
   const isRapidoBooked = !!order.rapido_booked_at;
+  const paymentBadge = getPaymentBadge(order.payment_method, order.payment_status);
   // The server refuses batched-trip dispatch for offline riders (E4), so the
   // button is disabled up-front. Solo dispatch has no online check server-side,
   // so it stays enabled — the chip still warns.
@@ -154,13 +165,18 @@ function OrderCardInner({
     >
       <div className="flex flex-col gap-4">
         {/* Header */}
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div className="flex items-center gap-3">
-            <span className="text-primary/60 font-mono font-bold text-xs bg-primary/5 px-2 py-1 rounded-lg">
+        <div className="flex items-start justify-between flex-wrap gap-3">
+          <div className="flex items-center flex-wrap gap-2.5">
+            <span className="text-slate-900 font-mono font-extrabold text-sm bg-slate-100 px-2.5 py-1 rounded-lg tracking-tight">
               {formatFriendlyId(order.friendly_id, order.id)}
             </span>
             <span className={statusBadge(order.order_status)}>
               {order.order_status?.replace(/_/g, ' ')}
+            </span>
+            <span
+              className={`px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wide border ${paymentBadge.className}`}
+            >
+              {paymentBadge.label}
             </span>
             {order.order_status === 'out_for_delivery' && order.pickup_otp_verified_at && (
               <span
@@ -190,8 +206,24 @@ function OrderCardInner({
               <PrepTimer prepDeadline={order.prep_deadline} />
             )}
           </div>
-          <p className="text-sm font-semibold text-slate-800">{order.customer_name}</p>
-          <p className="text-[10px] font-bold text-slate-400">{order.customer_phone}</p>
+          <div className="flex items-center gap-4 ml-auto">
+            <div className="text-right">
+              <p className="text-sm font-semibold text-slate-800">{order.customer_name}</p>
+              {order.customer_phone && (
+                <a
+                  href={`tel:${order.customer_phone}`}
+                  className="text-[11px] font-bold text-slate-500 hover:text-primary transition-colors"
+                >
+                  {order.customer_phone}
+                </a>
+              )}
+            </div>
+            {order.total_amount != null && (
+              <span className="text-base font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
+                ₹{order.total_amount}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Items */}
@@ -208,12 +240,9 @@ function OrderCardInner({
           <MapPin size={12} />
           <span className="line-clamp-1">{order.delivery_address}</span>
           {order.rider_earning != null && order.rider_earning > 0 && (
-            <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-semibold uppercase tracking-wide whitespace-nowrap">
+            <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-semibold uppercase tracking-wide whitespace-nowrap ml-auto">
               Rider earns ₹{order.rider_earning}
             </span>
-          )}
-          {order.total_amount && (
-            <span className="font-semibold text-slate-800 ml-auto">INR {order.total_amount}</span>
           )}
         </div>
 

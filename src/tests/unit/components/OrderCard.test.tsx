@@ -663,4 +663,34 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
     expect(badge.textContent).toContain('…');
     expect(badge.textContent).not.toContain(reason);
   });
+
+  it('shows COD, PAID, and UNPAID header badges, clickable phone, and ₹ total', () => {
+    const codOrder = toOrderRecord(
+      createMockOrderRow({ payment_method: 'cod', payment_status: 'pending', total_amount: 450 })
+    );
+    const { unmount } = render(
+      <OrderCard order={codOrder} updating={false} {...baseHandlers} />
+    );
+    expect(screen.getByText('COD')).toBeInTheDocument();
+    expect(screen.getByText('₹450')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '9876543210' })).toHaveAttribute('href', 'tel:9876543210');
+    unmount();
+
+    const paidOrder = toOrderRecord(
+      createMockOrderRow({ payment_method: 'online', payment_status: 'paid', total_amount: 320 })
+    );
+    const { unmount: unmountPaid } = render(
+      <OrderCard order={paidOrder} updating={false} {...baseHandlers} />
+    );
+    expect(screen.getByText('PAID')).toBeInTheDocument();
+    expect(screen.getByText('₹320')).toBeInTheDocument();
+    unmountPaid();
+
+    const unpaidOrder = toOrderRecord(
+      createMockOrderRow({ payment_method: 'online', payment_status: 'pending', total_amount: 0 })
+    );
+    render(<OrderCard order={unpaidOrder} updating={false} {...baseHandlers} />);
+    expect(screen.getByText('UNPAID')).toBeInTheDocument();
+    expect(screen.getByText('₹0')).toBeInTheDocument();
+  });
 });

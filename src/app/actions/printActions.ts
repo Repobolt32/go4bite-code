@@ -7,7 +7,7 @@ import { isValidUUID } from '@/lib/validation';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { logger } from '@/lib/logger';
 import { decryptPickupOtp } from '@/lib/pickupOtp';
-import type { PrintDTO, PrintItem } from '@/types/print';
+import type { PrintDTO, PrintItem, PrintKind } from '@/types/print';
 
 function parseItems(raw: unknown): PrintItem[] {
   let arr: unknown = raw;
@@ -25,7 +25,7 @@ function parseItems(raw: unknown): PrintItem[] {
   });
 }
 
-export async function getOrderForPrint(orderId: string) {
+export async function getOrderForPrint(orderId: string, kind: PrintKind = 'bill') {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
@@ -36,7 +36,7 @@ export async function getOrderForPrint(orderId: string) {
   try {
     const { data: order, error } = await supabaseAdmin
       .from('orders')
-      .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, discount_amount, delivery_fee, payment_method, payment_status, order_status, created_at, tax_amount, tax_rate')
+      .select('id, friendly_id, invoice_number, customer_name, customer_phone, delivery_address, items, total_amount, discount_amount, delivery_fee, payment_method, payment_status, order_status, created_at, tax_amount, tax_rate')
       .eq('id', orderId)
       .maybeSingle();
 
@@ -71,6 +71,33 @@ export async function getOrderForPrint(orderId: string) {
     const items = parseItems(order.items);
     const itemsSubtotal = items.reduce((sum, it) => sum + it.price * it.quantity, 0);
 
+    const isTaxInvoice =
+      order.tax_amount != null
+        ? Number(order.tax_amount) > 0
+        : Boolean(profile?.tax_enabled);
+
+    let invoiceNo: string | undefined;
+    if (kind === 'bill' && isTaxInvoice) {
+      if (order.invoice_number) {
+        invoiceNo = order.invoice_number;
+      } else {
+        const { data: invData, error: invErr } = await supabaseAdmin.rpc(
+          'allocate_order_invoice_number',
+          { p_order_id: orderId },
+        );
+        if (invErr) {
+          logger.error('[getOrderForPrint] invoice allocation failed:', invErr);
+          return { success: false, error: 'Failed to allocate invoice number' };
+        }
+        const row = Array.isArray(invData) ? invData[0] : invData;
+        const allocated = (row as { invoice_number?: string } | null | undefined)?.invoice_number;
+        if (!allocated) {
+          return { success: false, error: 'Failed to allocate invoice number' };
+        }
+        invoiceNo = allocated;
+      }
+    }
+
     let pickupCode: string | undefined;
     if (order.order_status === 'preparing' || order.order_status === 'ready') {
       try {
@@ -92,6 +119,7 @@ export async function getOrderForPrint(orderId: string) {
 
     const dto: PrintDTO = {
       orderNo: formatFriendlyId(order.friendly_id, order.id),
+      invoiceNo,
       createdAt: order.created_at ?? '',
       customerName: order.customer_name ?? '',
       customerPhone: order.customer_phone ?? '',
