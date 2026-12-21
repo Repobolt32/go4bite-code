@@ -1,6 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { logger } from '@/lib/logger';
-import { calculateRiderPayout } from '@/lib/riderPayout';
+import { calculateTripPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { estimateRoadRoute } from '@/lib/batch';
 import { getGoogleMapsRouteData } from '@/lib/distanceRoutes';
@@ -16,6 +16,8 @@ interface BatchMember {
 
 interface SoloMetrics {
   earning: number | null;
+  basePay: number | null;
+  returnPay: number | null;
   durationSeconds: number | null;
   etaMinutes: number | null;
 }
@@ -51,17 +53,26 @@ async function soloMetrics(member: BatchMember): Promise<SoloMetrics> {
   }
 
   let earning: number | null = null;
+  let basePay: number | null = null;
+  let returnPay: number | null = null;
   if (Number.isFinite(distanceKm) && distanceKm > 0) {
     try {
-      earning = calculateRiderPayout(distanceKm, await getRiderPayoutConfig());
+      const payout = calculateTripPayout(distanceKm, await getRiderPayoutConfig());
+      earning = payout.total;
+      basePay = payout.basePay;
+      returnPay = payout.returnPay;
     } catch {
       earning = null;
+      basePay = null;
+      returnPay = null;
     }
   }
 
   const roundedDuration = durationSeconds === null ? null : Math.round(durationSeconds);
   return {
     earning,
+    basePay,
+    returnPay,
     durationSeconds: roundedDuration,
     etaMinutes: roundedDuration === null ? null : Math.max(1, Math.ceil(roundedDuration / 60)),
   };
@@ -109,6 +120,8 @@ export async function dissolveBatchForOrder(
       p_survivor_earning: solo?.earning ?? null,
       p_solo_duration_seconds: solo?.durationSeconds ?? null,
       p_solo_eta_minutes: solo?.etaMinutes ?? null,
+      p_survivor_base_pay: solo?.basePay ?? null,
+      p_survivor_return_pay: solo?.returnPay ?? null,
     });
 
     if (rpcError) {

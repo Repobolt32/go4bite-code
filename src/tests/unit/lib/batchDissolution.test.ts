@@ -62,7 +62,12 @@ describe('dissolveBatchForOrder', () => {
     vi.clearAllMocks();
     mocks.mockGetResto.mockResolvedValue({ lat: 24.79, lng: 85.01 });
     mocks.mockRoute.mockResolvedValue({ distanceKm: 3, durationSeconds: 600, polyline: null });
-    mocks.mockPayoutConfig.mockResolvedValue({ flatUpTo2Km: 20, perKmAbove2: 12 });
+    mocks.mockPayoutConfig.mockResolvedValue({
+      flatUpTo2Km: 20,
+      perKmAbove2: 12,
+      returnPayEnabled: false,
+      returnPayPerKm: 3,
+    });
     mocks.mockRpc.mockResolvedValue({ error: null });
   });
 
@@ -80,6 +85,33 @@ describe('dissolveBatchForOrder', () => {
       p_survivor_earning: 60,
       p_solo_duration_seconds: 600,
       p_solo_eta_minutes: 10,
+      p_survivor_base_pay: 60,
+      p_survivor_return_pay: 0,
+    });
+  });
+
+  it('restores solo base pay and return pay on the surviving stop when return pay is enabled', async () => {
+    mocks.mockPayoutConfig.mockResolvedValue({
+      flatUpTo2Km: 20,
+      perKmAbove2: 12,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+    });
+    arrangeMembers([
+      member({ id: ORDER_ID, order_status: 'cancelled', distance_km: 3.3 }),
+      member({ distance_km: 1.5, lat: 24.81, lng: 85.03 }),
+    ]);
+
+    const result = await dissolveBatchForOrder(ORDER_ID, BATCH_ID);
+
+    expect(result).toEqual({ success: true });
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dissolve_batch', {
+      p_order_id: ORDER_ID,
+      p_survivor_earning: 25,
+      p_solo_duration_seconds: 600,
+      p_solo_eta_minutes: 10,
+      p_survivor_base_pay: 20,
+      p_survivor_return_pay: 5,
     });
   });
 
@@ -99,6 +131,8 @@ describe('dissolveBatchForOrder', () => {
       p_survivor_earning: 20,
       p_solo_duration_seconds: Math.round(estimate.durationSeconds),
       p_solo_eta_minutes: Math.ceil(Math.round(estimate.durationSeconds) / 60),
+      p_survivor_base_pay: 20,
+      p_survivor_return_pay: 0,
     });
   });
 
@@ -137,6 +171,8 @@ describe('dissolveBatchForOrder', () => {
       p_survivor_earning: null,
       p_solo_duration_seconds: null,
       p_solo_eta_minutes: null,
+      p_survivor_base_pay: null,
+      p_survivor_return_pay: null,
     });
   });
 

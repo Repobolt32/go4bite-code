@@ -56,6 +56,7 @@ vi.mock('@/lib/distanceRoutes', () => ({
 }));
 
 import { getLostBatchAlerts, combineHeldPair } from '@/app/actions/ownerActions';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { clearTripRouteCaches, matrixLegKey } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
@@ -458,6 +459,43 @@ describe('combineHeldPair', () => {
       }),
     );
     expect(typeof result.data!.batchId).toBe('string');
+  });
+
+  it('passes last-stop-only return pay and breakdown fields to join_batch_held_pair when enabled', async () => {
+    vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+      flatUpTo2Km: 20,
+      perKmAbove2: 12,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+    });
+    // Swap distances so A (3.3 km) is farther -> stop 2, B (1.5 km) is nearer -> stop 1
+    const farA = { ...heldRowA, lat: 24.85, lng: 85.07, distance_km: 3.3, duration_seconds: 480 };
+    const nearB = { ...heldRowB, lat: 24.791, lng: 85.012, distance_km: 1.5, duration_seconds: 240 };
+    mocks.mockSingle
+      .mockResolvedValueOnce({ data: farA, error: null })
+      .mockResolvedValueOnce({ data: nearB, error: null })
+      .mockResolvedValueOnce({ data: activeRiderRow, error: null });
+    tripMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce({ distanceKm: 3.0, durationSeconds: 400, polyline: null });
+    mocks.mockRpc.mockResolvedValueOnce({ error: null });
+
+    const result = await combineHeldPair(ORDER_A_ID, ORDER_B_ID);
+    expect(result.success).toBe(true);
+
+    // Stop 1 (B, 1.5 km): base 20, return 0 -> 20; Stop 2 (A, 3.3 km): base 40, return 10 -> 50
+    expect(mocks.mockRpc).toHaveBeenCalledWith(
+      'join_batch_held_pair',
+      expect.objectContaining({
+        p_order_a_id: ORDER_B_ID,
+        p_order_b_id: ORDER_A_ID,
+        p_stop_order: [ORDER_B_ID, ORDER_A_ID],
+        p_earning_a: 20,
+        p_earning_b: 50,
+        p_base_pay_a: 20,
+        p_return_pay_a: 0,
+        p_base_pay_b: 40,
+        p_return_pay_b: 10,
+      }),
+    );
   });
 
   it('maps a raw join_batch_held_pair RPC error (owner-owner + startRiding races) to a human message', async () => {

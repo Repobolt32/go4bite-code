@@ -88,6 +88,7 @@ vi.mock('@/lib/batchDissolution', () => ({
 }));
 
 import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateAutoRejectMinutes, updateCancellationFee, updateMinOrderAmount, updateOperatingHours, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { revalidatePath } from 'next/cache';
 import { calculateRiderPayout, DEFAULT_RIDER_PAYOUT } from '@/lib/riderPayout';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
@@ -1841,6 +1842,45 @@ describe('ownerActions', () => {
       expect(mocks.mockUpdate).toHaveBeenCalledWith(
         expect.objectContaining({ duration_seconds: 1200 }),
         { count: 'exact' },
+      );
+    });
+
+    it('puts return pay only on stop 2 (after canonical stop ordering) when return pay is enabled', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        flatUpTo2Km: 20,
+        perKmAbove2: 12,
+        returnPayEnabled: true,
+        returnPayPerKm: 3,
+      });
+      const orderAFar = { ...orderARow, lat: 24.85, lng: 85.07, distance_km: 3.3 };
+      const orderBNear = { ...orderBRow, lat: 24.791, lng: 85.012, distance_km: 1.5 };
+      mocks.mockSingle
+        .mockResolvedValueOnce({ data: orderAFar, error: null })
+        .mockResolvedValueOnce({ data: orderBNear, error: null })
+        .mockResolvedValueOnce({ data: riderRow, error: null });
+      tripMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce({
+        ...tripRoute,
+        distanceKm: 3.0,
+        durationSeconds: 600,
+      });
+      mocks.mockRpc.mockResolvedValueOnce({ error: null });
+      mocks.mockIn.mockResolvedValueOnce({ error: null });
+
+      const result = await combineAndDispatch(ORDER_A_ID, ORDER_B_ID);
+      expect(result.success).toBe(true);
+      // B (1.5 km) is stop 1 -> base 20, return 0; A (3.3 km) is stop 2 -> base 40, return 10
+      expect(mocks.mockRpc).toHaveBeenCalledWith(
+        'join_batch',
+        expect.objectContaining({
+          p_order_a_id: ORDER_B_ID,
+          p_order_b_id: ORDER_A_ID,
+          p_earning_a: 20,
+          p_earning_b: 50,
+          p_base_pay_a: 20,
+          p_return_pay_a: 0,
+          p_base_pay_b: 40,
+          p_return_pay_b: 10,
+        }),
       );
     });
   });

@@ -4,7 +4,7 @@ import { findLostBatchPairs, type BatchableOrder, type LatLng } from '@/lib/batc
 import { priceTrip } from '@/lib/batchPricing';
 import { getRestoCoordinates } from '@/lib/validation';
 import { logger } from '@/lib/logger';
-import { calculateRiderPayout } from '@/lib/riderPayout';
+import { calculateTripPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 
 export interface BatchRecommendationResult {
@@ -323,6 +323,9 @@ export async function readLostBatchAlerts(
       const verdict = verdicts.get(p.key);
       if (!verdict || !verdict.feasible) continue;
       const riderId = riderByPairKey.get(p.key)!;
+      const firstIsA = verdict.firstIsA !== false;
+      const distFirst = firstIsA ? verdict.distA : verdict.distB;
+      const distSecond = firstIsA ? verdict.distB : verdict.distA;
       alerts.push({
         kind: 'merge',
         riderId,
@@ -330,9 +333,9 @@ export async function readLostBatchAlerts(
         orderAId: p.orderA.id,
         orderBId: p.orderB.id,
         tripKm: Math.round(verdict.tripKm * 100) / 100,
-        soloA: calculateRiderPayout(verdict.distA, payoutConfig),
-        soloB: calculateRiderPayout(verdict.distB, payoutConfig),
-        tripEarning: priceTrip(verdict.distA, verdict.distB, payoutConfig).tripEarning,
+        soloA: calculateTripPayout(verdict.distA, payoutConfig).total,
+        soloB: calculateTripPayout(verdict.distB, payoutConfig).total,
+        tripEarning: priceTrip(distFirst, distSecond, payoutConfig).tripEarning,
       });
     }
     return { success: true, data: alerts };

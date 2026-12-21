@@ -752,7 +752,15 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
       return { success: false, error: 'Combine blocked: stop-2 would miss its promise' };
     }
     const payoutConfig = await getRiderPayoutConfig();
-    const { feeA: feeFirst, feeB: feeSecond, tripDeadMiles: tripDead } = priceTrip(distFirstLeg, distSecondLeg, payoutConfig);
+    const {
+      feeA: feeFirst,
+      feeB: feeSecond,
+      basePayA: basePayFirst,
+      returnPayA: returnPayFirst,
+      basePayB: basePaySecond,
+      returnPayB: returnPaySecond,
+      tripDeadMiles: tripDead,
+    } = priceTrip(distFirstLeg, distSecondLeg, payoutConfig);
 
     // Split: fee(stop) + trip dead miles ride on the final stop (settlement
     // convention: 2nd stop carries no separate pickup pay).
@@ -775,6 +783,10 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
       p_promise_min_stop2: promiseMin,
       p_trip_dead_miles: tripDead,
       p_created_by: 'admin',
+      p_base_pay_a: basePayFirst,
+      p_return_pay_a: returnPayFirst,
+      p_base_pay_b: basePaySecond,
+      p_return_pay_b: returnPaySecond,
     });
 
     if (rpcError) return { success: false, error: batchRpcError('combineAndDispatch', rpcError.message) };
@@ -999,7 +1011,15 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
       return { success: false, error: 'Merge blocked: stop-2 would miss its promise' };
     }
     const payoutConfig = await getRiderPayoutConfig();
-    const { feeA: feeFirst, feeB: feeSecond, tripDeadMiles: tripDead } = priceTrip(distFirstLeg, distSecondLeg, payoutConfig);
+    const {
+      feeA: feeFirst,
+      feeB: feeSecond,
+      basePayA: basePayFirst,
+      returnPayA: returnPayFirst,
+      basePayB: basePaySecond,
+      returnPayB: returnPaySecond,
+      tripDeadMiles: tripDead,
+    } = priceTrip(distFirstLeg, distSecondLeg, payoutConfig);
     // Split: fee(stop) + trip dead miles ride on the final stop (settlement
     // convention: 2nd stop carries no separate pickup pay).
     const earningFirstStop = feeFirst;
@@ -1021,6 +1041,10 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
       p_promise_min_stop2: promiseMin,
       p_trip_dead_miles: tripDead,
       p_created_by: 'admin',
+      p_base_pay_a: basePayFirst,
+      p_return_pay_a: returnPayFirst,
+      p_base_pay_b: basePaySecond,
+      p_return_pay_b: returnPaySecond,
     });
 
     if (rpcError) return { success: false, error: batchRpcError('combineHeldPair', rpcError.message) };

@@ -1967,6 +1967,10 @@ export type Database = {
           p_stop_order: Json
           p_trip_dead_miles: number
           p_trip_km: number
+          p_base_pay_a?: number | null
+          p_return_pay_a?: number | null
+          p_base_pay_b?: number | null
+          p_return_pay_b?: number | null
         }
         Returns: undefined
       }
@@ -1983,6 +1987,10 @@ export type Database = {
           p_stop_order: Json
           p_trip_dead_miles: number
           p_trip_km: number
+          p_base_pay_a?: number | null
+          p_return_pay_a?: number | null
+          p_base_pay_b?: number | null
+          p_return_pay_b?: number | null
         }
         Returns: undefined
       }
@@ -1992,6 +2000,8 @@ export type Database = {
           p_survivor_earning?: number | null
           p_solo_duration_seconds?: number | null
           p_solo_eta_minutes?: number | null
+          p_survivor_base_pay?: number | null
+          p_survivor_return_pay?: number | null
         }
         Returns: undefined
       }
