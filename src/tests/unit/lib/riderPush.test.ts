@@ -290,4 +290,68 @@ describe('riderPush payload & timing instrumentation', () => {
       ]),
     );
   });
+
+  it('selects rider_earning and includes stored total in native and web push body without breakdown labels', async () => {
+    const orderQ = q({
+      data: {
+        id: 'o-paid',
+        payment_method: 'online',
+        total_amount: 420,
+        distance_km: 4.0,
+        rider_earning: 56,
+      },
+    });
+    const subsQ = { select: vi.fn(async () => ({ data: [NATIVE_SUB, WEB_SUB], error: null })) };
+    fromMock.mockImplementation((table: string) => (table === 'orders' ? orderQ : subsQ));
+
+    const fcmRes = vi.fn(async () => ({ ok: true, status: 200 }));
+    vi.stubGlobal('fetch', fcmRes);
+
+    await notifyRidersOfOrder('o-paid');
+
+    expect(orderQ.select).toHaveBeenCalledWith(expect.stringContaining('rider_earning'));
+
+    const [, fcmInit] = fcmRes.mock.calls[0] as [string, RequestInit];
+    const fcmBody = JSON.parse(String(fcmInit.body));
+    expect(fcmBody.message.notification.body).toBe('New delivery nearby — 4.0 km · ₹56');
+    expect(fcmBody.message.notification.body).not.toMatch(/base|return|peak|bonus|window|rate/i);
+
+    const [, webPayloadRaw] = sendNotification.mock.calls[0] as unknown as [unknown, string];
+    const webPayload = JSON.parse(webPayloadRaw);
+    expect(webPayload.body).toBe('New delivery nearby — 4.0 km · ₹56');
+  });
+
+  it('includes stored total alongside cod or missing distance, and omits it when rider_earning is null', async () => {
+    const fcmRes = vi.fn(async () => ({ ok: true, status: 200 }));
+    vi.stubGlobal('fetch', fcmRes);
+
+    // COD + distance + stored rider_earning
+    const codOrderQ = q({
+      data: { id: 'o-cod', payment_method: 'cod', total_amount: 300, distance_km: 3.95, rider_earning: 72 },
+    });
+    fromMock.mockImplementation((table: string) => (table === 'orders' ? codOrderQ : { select: vi.fn(async () => ({ data: [NATIVE_SUB], error: null })) }));
+    await notifyRidersOfOrder('o-cod');
+    expect(JSON.parse(String((fcmRes.mock.calls[0] as [string, RequestInit])[1].body)).message.notification.body)
+      .toBe('New delivery nearby — 4.0 km, cash on delivery · ₹72');
+
+    // Missing distance + stored rider_earning
+    fcmRes.mockClear();
+    const noDistOrderQ = q({
+      data: { id: 'o-nodist', payment_method: 'online', total_amount: 300, distance_km: null, rider_earning: 56 },
+    });
+    fromMock.mockImplementation((table: string) => (table === 'orders' ? noDistOrderQ : { select: vi.fn(async () => ({ data: [NATIVE_SUB], error: null })) }));
+    await notifyRidersOfOrder('o-nodist');
+    expect(JSON.parse(String((fcmRes.mock.calls[0] as [string, RequestInit])[1].body)).message.notification.body)
+      .toBe('New delivery nearby · ₹56');
+
+    // Explicit null rider_earning omits total
+    fcmRes.mockClear();
+    const nullEarningQ = q({
+      data: { id: 'o-null', payment_method: 'online', total_amount: 300, distance_km: 4.0, rider_earning: null },
+    });
+    fromMock.mockImplementation((table: string) => (table === 'orders' ? nullEarningQ : { select: vi.fn(async () => ({ data: [NATIVE_SUB], error: null })) }));
+    await notifyRidersOfOrder('o-null');
+    expect(JSON.parse(String((fcmRes.mock.calls[0] as [string, RequestInit])[1].body)).message.notification.body)
+      .toBe('New delivery nearby — 4.0 km');
+  });
 });

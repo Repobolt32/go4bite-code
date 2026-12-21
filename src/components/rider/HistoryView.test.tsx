@@ -196,4 +196,68 @@ describe('HistoryView', () => {
     expect(screen.queryByTestId('history-error')).not.toBeInTheDocument();
     expect(screen.queryByText('Last 24 Hours')).not.toBeInTheDocument();
   });
+
+  it('displays stored rider_earning as one price with no breakdown wording', () => {
+    const nowIso = new Date().toISOString();
+    const { container } = render(
+      <HistoryView
+        orders={[
+          {
+            id: 'order-trip-1',
+            friendly_id: '3001',
+            customer_name: 'Asha',
+            delivery_address: '10 MG Road',
+            distance_km: 3.0,
+            rider_earning: 84,
+            delivered_at: nowIso,
+            updated_at: nowIso,
+            order_status: 'delivered',
+          },
+        ]}
+        loading={false}
+        payoutConfig={{ flatUpTo2Km: 20, perKmAbove2: 12 }}
+      />,
+    );
+
+    expect(screen.getByText('₹84')).toBeInTheDocument();
+    expect(screen.queryByText('₹36')).not.toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/\b(base pay|return pay|peak pay|bonus|peak window|rate)\b/i);
+  });
+
+  it('falls back to distance recomputation only when rider_earning is null', () => {
+    const nowIso = new Date().toISOString();
+    render(
+      <HistoryView
+        orders={[
+          {
+            id: 'order-null-1',
+            friendly_id: '3002',
+            customer_name: 'Meera',
+            delivery_address: '12 Park Ave',
+            distance_km: 3.0,
+            rider_earning: null,
+            delivered_at: nowIso,
+            updated_at: nowIso,
+            order_status: 'delivered',
+          },
+          {
+            id: 'order-zero-1',
+            friendly_id: '3003',
+            customer_name: 'Kiran',
+            delivery_address: '14 Lake Rd',
+            distance_km: 3.0,
+            rider_earning: 0,
+            delivered_at: nowIso,
+            updated_at: nowIso,
+            order_status: 'delivered',
+          },
+        ]}
+        loading={false}
+        payoutConfig={{ flatUpTo2Km: 25, perKmAbove2: 15 }}
+      />,
+    );
+
+    expect(screen.getByText('₹45')).toBeInTheDocument();
+    expect(screen.getByText('₹0')).toBeInTheDocument();
+  });
 });

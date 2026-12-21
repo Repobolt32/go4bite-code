@@ -2484,6 +2484,45 @@ describe('riderActions', () => {
 
       expect(result).toEqual({ success: false, error: 'Could not load earnings' });
     });
+
+    it('uses stored rider_earning totals and falls back to distance recomputation only when null', async () => {
+      vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+      mocks.mockFrom
+        .mockReturnValueOnce(historyChain({
+          data: [
+            {
+              id: 'd-stored',
+              friendly_id: 'D1',
+              rider_earning: 84,
+              distance_km: 3,
+              delivered_at: '2026-11-09T04:00:00.000Z',
+            },
+            {
+              id: 'd-null',
+              friendly_id: 'D2',
+              rider_earning: null,
+              distance_km: 3,
+              delivered_at: '2026-11-09T03:00:00.000Z',
+            },
+          ],
+        }))
+        .mockReturnValueOnce(returnsChain({ data: [] }))
+        .mockReturnValueOnce(cancelledChain({ data: [] }))
+        .mockReturnValueOnce(settlementChain({ data: null }))
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }));
+
+      const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
+      expect(result.success).toBe(true);
+      const data = result.data!;
+
+      // d-stored uses 84 (not recomputed 36); d-null falls back to 36 (3 km * 12)
+      expect(data.weekDays[0].deliveredEarnings).toBe(120);
+      expect(data.recentOrders).toEqual([
+        expect.objectContaining({ orderId: 'd-stored', amount: 84 }),
+        expect.objectContaining({ orderId: 'd-null', amount: 36 }),
+      ]);
+    });
   });
 
   // ─── getRiderActiveOrder ──────────────────────────────────────────
@@ -2826,6 +2865,102 @@ describe('riderActions', () => {
       expect(result.success).toBe(true);
       expect(result.data).toHaveLength(1);
       expect(result.data![0].id).toBe('22220000-2222-2222-2222-222222222222');
+    });
+
+    it('selects and returns stored rider_earning on solo and batchable offers without breakdown fields', async () => {
+      let selectedCols = '';
+      const selectSpy = (data: unknown) => {
+        const chain: { is: () => typeof chain; in: () => { order: () => Promise<{ data: unknown; error: null }> } } = {
+          is: () => chain,
+          in: () => ({ order: () => Promise.resolve({ data, error: null }) }),
+        };
+        return {
+          select: (cols: string) => {
+            selectedCols = cols;
+            return chain;
+          },
+        };
+      };
+
+      const candidates = [
+        {
+          id: '33330000-3333-3333-3333-333333333333',
+          order_status: 'ready',
+          rider_id: null,
+          lat: 24.795,
+          lng: 85.06,
+          distance_km: 4.0,
+          duration_seconds: 500,
+          prep_deadline: '2099-01-01T00:00:00.000Z',
+          created_at: new Date().toISOString(),
+          rapido_booked_at: null,
+          rider_earning: 56,
+          rider_base_pay: 48,
+          rider_return_pay: 8,
+          rider_peak_pay: 0,
+        },
+        {
+          id: '44440000-4444-4444-4444-444444444444',
+          order_status: 'preparing',
+          rider_id: null,
+          lat: 24.796,
+          lng: 85.05,
+          distance_km: 3.0,
+          duration_seconds: 400,
+          prep_deadline: '2099-01-01T00:00:00.000Z',
+          created_at: new Date().toISOString(),
+          rapido_booked_at: null,
+          rider_earning: null,
+        },
+      ];
+
+      // 0 active orders path
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) })
+        .mockReturnValueOnce(selectSpy(candidates))
+        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+
+      const soloRes = await getOffersForRider('valid_token');
+
+      expect(selectedCols).toContain('rider_earning');
+      expect(soloRes.success).toBe(true);
+      expect(soloRes.data).toHaveLength(2);
+      expect(soloRes.data![0].rider_earning).toBe(56);
+      expect(soloRes.data![0]).not.toHaveProperty('rider_base_pay');
+      expect(soloRes.data![0]).not.toHaveProperty('rider_return_pay');
+      expect(soloRes.data![0]).not.toHaveProperty('rider_peak_pay');
+      expect(soloRes.data![1].rider_earning).toBeNull();
+
+      // 1 active (batchable) path
+      const active = [{
+        id: 'active-offer-1',
+        order_status: 'preparing',
+        lat: 24.793,
+        lng: 85.02,
+        distance_km: 3.0,
+        duration_seconds: 500,
+        prep_deadline: '2099-01-01T00:00:00.000Z',
+      }];
+      const resto = { lat: 24.79, lng: 85.01 };
+      const first = { lat: 24.793, lng: 85.02 };
+      const secondPt = { lat: 24.795, lng: 85.06 };
+      const m = new Map<string, { distanceKm: number; durationSeconds: number }>();
+      m.set(matrixLegKey(resto, first), { distanceKm: 1.0, durationSeconds: Math.round(1.0 / 22 * 3600) });
+      m.set(matrixLegKey(first, secondPt), { distanceKm: 1.5, durationSeconds: Math.round(1.5 / 22 * 3600) });
+      m.set(matrixLegKey(resto, secondPt), { distanceKm: 2.0, durationSeconds: Math.round(2.0 / 22 * 3600) });
+      distanceMocks.getGoogleMapsRouteMatrixData.mockResolvedValueOnce(m);
+
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) })
+        .mockReturnValueOnce(selectSpy([candidates[0]]))
+        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+
+      const batchRes = await getOffersForRider('valid_token');
+      expect(batchRes.success).toBe(true);
+      expect(batchRes.data).toHaveLength(1);
+      expect(batchRes.data![0].rider_earning).toBe(56);
     });
   });
 

@@ -287,4 +287,45 @@ describe('DeliveryConfirmationModal', () => {
       expect(screen.queryByLabelText(/customer delivery code/i)).not.toBeInTheDocument();
     });
   });
+
+  describe('stored trip payout display (#177)', () => {
+    it('displays stored rider_earning total as one price with no breakdown wording', () => {
+      const { container } = render(
+        <DeliveryConfirmationModal
+          order={{ ...mockOrder, distance_km: 3.0, rider_earning: 84 }}
+          isOpen={true}
+          onClose={vi.fn()}
+          onConfirm={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByText('₹84')).toBeInTheDocument();
+      expect(screen.queryByText('₹36')).not.toBeInTheDocument();
+      expect(container.textContent).not.toMatch(/\b(base pay|return pay|peak pay|bonus|peak window|rate)\b/i);
+    });
+
+    it('falls back to distance recomputation only when rider_earning is null', () => {
+      const { rerender } = render(
+        <DeliveryConfirmationModal
+          order={{ ...mockOrder, distance_km: 3.0, rider_earning: null }}
+          isOpen={true}
+          onClose={vi.fn()}
+          onConfirm={vi.fn()}
+          payoutConfig={{ flatUpTo2Km: 25, perKmAbove2: 15 }}
+        />,
+      );
+      expect(screen.getByText('₹45')).toBeInTheDocument();
+
+      rerender(
+        <DeliveryConfirmationModal
+          order={{ ...mockOrder, distance_km: null, rider_earning: null }}
+          isOpen={true}
+          onClose={vi.fn()}
+          onConfirm={vi.fn()}
+          payoutConfig={{ flatUpTo2Km: 25, perKmAbove2: 15 }}
+        />,
+      );
+      expect(screen.getByText('₹0')).toBeInTheDocument();
+    });
+  });
 });

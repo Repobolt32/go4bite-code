@@ -1251,4 +1251,22 @@ describe('EarningsView', () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it('displays stored trip payout totals across overview and payout tabs with no breakdown wording', async () => {
+    const { container } = await renderView();
+
+    expect(within(screen.getByTestId('kpi-total-income')).getByText('₹234')).toBeInTheDocument();
+    expect(within(screen.getByTestId('kpi-order-amount')).getByText('₹125')).toBeInTheDocument();
+    expect(within(screen.getByTestId('recent-activity')).getByText('+₹45')).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/\b(base pay|return pay|peak pay|bonus|peak window|rate)\b/i);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('tab-payout'));
+    });
+
+    const card = screen.getByTestId('payout-card');
+    expect(within(card).getByTestId('payout-earned')).toHaveTextContent('₹214');
+    expect(within(card).getByTestId('final-payable')).toHaveTextContent('₹64');
+    expect(card.textContent).not.toMatch(/\b(base pay|return pay|peak pay|bonus|peak window|rate)\b/i);
+  });
 });

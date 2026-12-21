@@ -211,6 +211,88 @@ describe('OrderBroadcast', () => {
     expect(screen.queryByText(/Delivery.*135/)).not.toBeInTheDocument();
   });
 
+  it('displays stored rider_earning total as one price with no breakdown labels even when distance recomputation differs', async () => {
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [{
+        ...offer,
+        id: 'order-trip-total',
+        distance_km: 3.0,
+        rider_earning: 84,
+        customer_name: 'Asha Verma',
+      } as unknown as never],
+    });
+
+    await act(async () => {
+      render(
+        <OrderBroadcast
+          isOnline={true}
+          riderId="rider-1"
+          sessionToken="token-123"
+          hasActiveOrder={false}
+          payoutConfig={{ flatUpTo2Km: 20, perKmAbove2: 12 }}
+        />,
+      );
+    });
+
+    const card = screen.getByTestId('broadcast-offer');
+    expect(card).toHaveTextContent('₹84');
+    expect(card).not.toHaveTextContent('₹36');
+    expect(card.textContent).not.toMatch(/base|return|peak|bonus|window|rate/i);
+  });
+
+  it('falls back to distance recomputation only when rider_earning is null, preserving explicit 0', async () => {
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [{
+        ...offer,
+        id: 'order-null-earning',
+        distance_km: 3.0,
+        rider_earning: null,
+        customer_name: 'Null Earning User',
+      } as unknown as never],
+    });
+
+    const { unmount } = await act(async () =>
+      render(
+        <OrderBroadcast
+          isOnline={true}
+          riderId="rider-1"
+          sessionToken="token-123"
+          hasActiveOrder={false}
+          payoutConfig={{ flatUpTo2Km: 25, perKmAbove2: 15 }}
+        />,
+      ),
+    );
+    expect(screen.getByTestId('broadcast-offer')).toHaveTextContent('₹45');
+    unmount();
+
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [{
+        ...offer,
+        id: 'order-zero-earning',
+        distance_km: 3.0,
+        rider_earning: 0,
+        customer_name: 'Zero Earning User',
+      } as unknown as never],
+    });
+
+    await act(async () => {
+      render(
+        <OrderBroadcast
+          isOnline={true}
+          riderId="rider-1"
+          sessionToken="token-123"
+          hasActiveOrder={false}
+          payoutConfig={{ flatUpTo2Km: 25, perKmAbove2: 15 }}
+        />,
+      );
+    });
+    expect(screen.getByTestId('broadcast-offer')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('broadcast-offer')).not.toHaveTextContent('₹45');
+  });
+
   it('should check for offers on 30s interval tick', async () => {
     vi.useFakeTimers();
     vi.mocked(getOffersForRider).mockResolvedValue({ success: true, data: [] });

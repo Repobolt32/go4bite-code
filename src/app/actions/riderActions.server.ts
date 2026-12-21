@@ -1100,7 +1100,7 @@ export async function getOffersForRider(
 
     const { data: candidatesRaw, error: candErr } = await supabaseAdmin
       .from('orders')
-      .select('id, lat, lng, distance_km, duration_seconds, prep_deadline, order_status, created_at, rapido_booked_at')
+      .select('id, lat, lng, distance_km, duration_seconds, prep_deadline, order_status, created_at, rapido_booked_at, rider_earning')
       .is('rider_id', null)
       .is('rapido_booked_at', null)
       .in('order_status', ['preparing', 'ready'])
@@ -1124,6 +1124,7 @@ export async function getOffersForRider(
       if (order.distance_km !== undefined) proj.distance_km = order.distance_km;
       if (order.duration_seconds !== undefined) proj.duration_seconds = order.duration_seconds;
       if (order.pickup_area !== undefined) proj.pickup_area = order.pickup_area;
+      if (order.rider_earning !== undefined) proj.rider_earning = order.rider_earning;
       return proj;
     };
 

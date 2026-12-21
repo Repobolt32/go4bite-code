@@ -49,15 +49,27 @@ async function getFcmAccessToken(): Promise<string> {
   return fcmTokenCache.value;
 }
 
+function parseStoredEarning(raw: number | string | null | undefined): number | null {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 function buildContent(order: {
   id: string;
   payment_method: string | null;
   distance_km: number | null;
+  rider_earning?: number | string | null;
 }): OrderPushContent {
   const parts: string[] = [];
   if (typeof order.distance_km === 'number') parts.push(`${order.distance_km.toFixed(1)} km`);
   if (order.payment_method === 'cod') parts.push('cash on delivery');
-  const body = parts.length > 0 ? `New delivery nearby — ${parts.join(', ')}` : 'New delivery nearby';
+  const baseBody = parts.length > 0 ? `New delivery nearby — ${parts.join(', ')}` : 'New delivery nearby';
+  const earning = parseStoredEarning(order.rider_earning);
+  const body = earning != null ? `${baseBody} · ₹${earning}` : baseBody;
   return { orderId: order.id, title: 'New order available', body };
 }
 
@@ -99,12 +111,19 @@ export async function notifyRidersOfOrder(orderId: string): Promise<void> {
   try {
     const { data: order } = await supabaseAdmin
       .from('orders')
-      .select('id, payment_method, total_amount, distance_km')
+      .select('id, payment_method, total_amount, distance_km, rider_earning')
       .eq('id', orderId)
       .maybeSingle();
     if (!order) return;
 
-    const content = buildContent(order as { id: string; payment_method: string | null; distance_km: number | null });
+    const content = buildContent(
+      order as {
+        id: string;
+        payment_method: string | null;
+        distance_km: number | null;
+        rider_earning?: number | string | null;
+      },
+    );
     const subsStart = Date.now();
     const { data: subs, error } = await supabaseAdmin.from('push_subscriptions').select('*');
     const subsLoadMs = Date.now() - subsStart;

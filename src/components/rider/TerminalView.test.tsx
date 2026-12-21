@@ -757,4 +757,65 @@ describe('TerminalView', () => {
     expect(screen.getByTestId('return-help-message-order-def')).toHaveTextContent('Call on arrival');
     expect(screen.queryByTestId('return-total-order-def')).not.toBeInTheDocument();
   });
+
+  // ─── Stored trip payout display (#177) ────────────────────────────
+  it('displays stored rider_earning on active order card with no breakdown wording', () => {
+    const { container } = render(
+      <TerminalView
+        riderId="rider-1"
+        sessionToken="tok"
+        isOnline={true}
+        geoError={null}
+        stats={defaultStats}
+        activeOrder={{
+          ...mockActiveOrder,
+          distance_km: 3.0,
+          rider_earning: 84,
+        }}
+        actionLoading={false}
+        onToggleOnline={vi.fn()}
+        onStartRiding={vi.fn()}
+        onDelivered={vi.fn()}
+        onAcceptBroadcast={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('₹84')).toBeInTheDocument();
+    expect(screen.queryByText('₹40')).not.toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/\b(base pay|return pay|peak pay|bonus|peak window|rate)\b/i);
+  });
+
+  it('falls back to distance recomputation on active card and batch total only when rider_earning is null', () => {
+    const { unmount } = render(
+      <TerminalView
+        riderId="rider-1"
+        sessionToken="tok"
+        isOnline={true}
+        geoError={null}
+        stats={defaultStats}
+        activeOrder={{
+          ...mockActiveOrder,
+          distance_km: 3.0,
+          rider_earning: null,
+        }}
+        actionLoading={false}
+        onToggleOnline={vi.fn()}
+        onStartRiding={vi.fn()}
+        onDelivered={vi.fn()}
+        onAcceptBroadcast={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('₹40')).toBeInTheDocument();
+    unmount();
+
+    renderTerminal([
+      { ...batchStopA, distance_km: 3.0, rider_earning: 60 },
+      { ...batchStopB, distance_km: 3.0, rider_earning: null as unknown as number },
+    ]);
+
+    expect(screen.getByText('Combined by restaurant · 1 trip total ₹100')).toBeInTheDocument();
+    expect(screen.getByText('₹60')).toBeInTheDocument();
+    expect(screen.getByText('₹40')).toBeInTheDocument();
+  });
 });

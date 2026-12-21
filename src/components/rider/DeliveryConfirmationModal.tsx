@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { X, CheckCircle, AlertTriangle, ShieldCheck } from 'lucide-react';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
+import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
 
 interface ActiveOrder {
   id: string;
@@ -20,6 +21,7 @@ interface DeliveryConfirmationModalProps {
   isOpen: boolean;
   onClose: () => void;
   onConfirm: (deliveryCode?: string) => Promise<{ success: boolean; error?: string }>;
+  payoutConfig?: RiderPayoutConfig;
 }
 
 const DELIVERY_CODE_LENGTH = 4;
@@ -36,6 +38,7 @@ export default function DeliveryConfirmationModal({
   isOpen,
   onClose,
   onConfirm,
+  payoutConfig = DEFAULT_RIDER_PAYOUT,
 }: DeliveryConfirmationModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -137,6 +140,9 @@ export default function DeliveryConfirmationModal({
   };
 
   const orderNum = order ? formatFriendlyId(order.friendly_id, order.id) : '';
+  const earning =
+    order.rider_earning ??
+    (order.distance_km != null ? calculateRiderPayout(order.distance_km, payoutConfig) : 0);
 
   return (
     <div className="fixed inset-0 bg-black/85 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -198,7 +204,7 @@ export default function DeliveryConfirmationModal({
             </div>
             <div className="flex justify-between items-center text-xs pt-1">
               <span className="text-[#9C9C9C] font-medium">Rider Earning</span>
-              <span className="text-[#3AB757] text-sm font-black">₹{order.rider_earning ?? 0}</span>
+              <span className="text-[#3AB757] text-sm font-black">₹{earning}</span>
             </div>
           </div>
 
