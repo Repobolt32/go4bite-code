@@ -186,13 +186,7 @@ Do not execute T3 until the owner names the fixture in writing.
 - T1 cleans up its own rows.
 - If T3 runs on the live fixture, the settlement row and marker changes are **not** auto-reverted. A rollback requires an explicit, owner-approved SQL transaction (delete settlement, clear markers, restore debt). Decide before running.
 
-## 9. Skill route (ask-matt)
-
-- This is a suspected defect in shipped behaviour → **`/diagnosing-bugs`** on-ramp.
-- Its first requirement is a tight feedback loop that already goes red on this bug. Use the owner/rider preview arithmetic as the loop (component tests), then the DB integration test for the engine.
-- Do not jump to `/implement` or edit UI until the red loop exists.
-
-## 10. Phase 1 loop candidate (diagnosing-bugs)
+## 9. Phase 1 loop candidate (diagnosing-bugs)
 
 ### Existing coverage (read-only finding)
 
