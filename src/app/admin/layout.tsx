@@ -438,7 +438,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   };
 
   return (
-    <div className="flex min-h-screen bg-[#F8F9FA] text-slate-800">
+    <div className="flex min-h-screen bg-orders-page-bg text-order-ink">
       {/* Mobile Sidebar Overlay */}
       <AnimatePresence>
         {isSidebarOpen && (

@@ -80,14 +80,18 @@ export default function PickupCodePanel({ orderId, orderStatus }: PickupCodePane
 
   return (
     <div
-      className="mt-4 p-4 bg-blue-50 border border-blue-200 rounded-2xl"
+      className="px-3 py-2 bg-order-surface border border-order-outline-border rounded-xl min-w-0"
       data-testid="pickup-code-panel"
     >
-      <p className="text-xs font-semibold text-blue-700 uppercase tracking-wider mb-1">
-        Pickup Code
-      </p>
-      <p className="text-3xl font-bold tracking-[0.3em] text-blue-900">{code}</p>
-      <p className="text-xs text-blue-600 mt-2">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-[11px] font-semibold text-order-muted uppercase tracking-wider">
+          Pickup Code
+        </span>
+        <span className="text-sm font-mono font-extrabold tracking-wider text-order-ink tabular-nums">
+          {code}
+        </span>
+      </div>
+      <p className="text-[10px] text-order-muted mt-0.5 leading-snug">
         Show this code to the rider. The rider enters it in the app to confirm pickup.
       </p>
     </div>

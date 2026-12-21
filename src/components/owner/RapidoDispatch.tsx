@@ -90,7 +90,7 @@ export default function RapidoDispatch({
         onClick={() => setOpen(true)}
         aria-expanded={false}
         aria-label="Open Rapido WhatsApp tools"
-        className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-700 text-[9px] font-semibold uppercase tracking-wide transition-colors"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-order-rapido-border bg-order-rapido-bg hover:brightness-95 text-order-rapido-text text-xs font-semibold transition-colors"
       >
         <Bike size={13} className="shrink-0" />
         Rapido
@@ -99,9 +99,9 @@ export default function RapidoDispatch({
   }
 
   return (
-    <div className="rounded-2xl border border-orange-200 bg-orange-50 p-4 space-y-3">
-      <div className="flex items-center justify-between">
-        <p className="text-[11px] font-semibold text-orange-800 flex items-center gap-1.5">
+    <div className="w-full rounded-xl border border-order-rapido-border bg-order-rapido-bg p-3.5 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[11px] font-semibold text-order-rapido-text flex items-center gap-1.5">
           <Bike size={13} className="shrink-0" />
           Rapido WhatsApp tools — display only
         </p>
@@ -109,7 +109,7 @@ export default function RapidoDispatch({
           type="button"
           onClick={() => setOpen(false)}
           aria-label="Close Rapido tools"
-          className="text-orange-400 hover:text-orange-600"
+          className="text-order-rapido-text/70 hover:text-order-rapido-text"
         >
           <X size={14} />
         </button>

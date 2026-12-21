@@ -18,6 +18,7 @@ export const OWNER_ORDER_COLUMN_LIST = [
   'deleted_at',
   'customer_name',
   'customer_phone',
+  'customer_help_message',
   'delivery_address',
   'items',
   'total_amount',
