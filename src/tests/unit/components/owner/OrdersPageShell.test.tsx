@@ -316,4 +316,43 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
 
     await waitFor(() => expect(screen.getByText('Page Two User')).toBeInTheDocument());
   });
+
+  it('uses responsive 3-column grids without opacity-70 on Dispatched Orders and styles OnlineToggle ON with online-active token', () => {
+    const current = makeLiveOrder({
+      id: '00000000-0000-4000-8000-000000000021',
+      customer_name: 'Current Grid',
+      order_status: 'preparing',
+    });
+    const dispatched = makeLiveOrder({
+      id: '00000000-0000-4000-8000-000000000022',
+      customer_name: 'Dispatched Grid',
+      order_status: 'out_for_delivery',
+    });
+
+    render(
+      <OwnerDashboardClient
+        initialOrders={[current, dispatched]}
+        initialOnlineStatus={true}
+        initialCancelledData={makeCancelledPage()}
+      />,
+    );
+
+    const currentSection = document.getElementById('current-orders-section') as HTMLElement;
+    const currentGrid = currentSection.querySelector('.grid') as HTMLElement;
+    expect(currentGrid).toBeInTheDocument();
+    expect(currentGrid.className).toContain('grid-cols-1');
+    expect(currentGrid.className).toContain('md:grid-cols-2');
+    expect(currentGrid.className).toContain('xl:grid-cols-3');
+
+    const dispatchedSection = document.getElementById('dispatched-orders-section') as HTMLElement;
+    const dispatchedGrid = dispatchedSection.querySelector('.grid') as HTMLElement;
+    expect(dispatchedGrid).toBeInTheDocument();
+    expect(dispatchedGrid.className).toContain('grid-cols-1');
+    expect(dispatchedGrid.className).toContain('md:grid-cols-2');
+    expect(dispatchedGrid.className).toContain('xl:grid-cols-3');
+    expect(dispatchedGrid.className).not.toContain('opacity-70');
+
+    const toggle = screen.getByTestId('online-toggle');
+    expect(toggle.className).toContain('bg-online-active');
+  });
 });

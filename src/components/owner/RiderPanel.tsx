@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Bike, User } from 'lucide-react';
+import { AlertTriangle, Bike, User } from 'lucide-react';
 
 const RIDER_FETCH_TIMEOUT_MS = 10_000;
 
@@ -11,14 +11,24 @@ interface RiderPanelProps {
   riderId: string | null;
   riderPhone: string | null;
   onPresence?: (isOnline: boolean | null) => void;
+  variant?: 'default' | 'strip';
+  isBatchedTrip?: boolean;
 }
 
-export default function RiderPanel({ orderStatus, riderId: initialRiderId, riderPhone: initialRiderPhone, onPresence }: RiderPanelProps) {
+export default function RiderPanel({
+  orderStatus,
+  riderId: initialRiderId,
+  riderPhone: initialRiderPhone,
+  onPresence,
+  variant = 'default',
+  isBatchedTrip = false,
+}: RiderPanelProps) {
   const [riderId, setRiderId] = useState<string | null>(initialRiderId);
   const [riderPhone, setRiderPhone] = useState<string | null>(initialRiderPhone);
   const [riderName, setRiderName] = useState<string | null>(null);
   // null = unknown (fail open: no chip, actions enabled)
   const [riderOnline, setRiderOnline] = useState<boolean | null>(null);
+  const [expanded, setExpanded] = useState(false);
 
   // Ref so the fetch callback never re-subscribes on parent re-renders.
   const presenceRef = useRef(onPresence);
@@ -79,6 +89,83 @@ export default function RiderPanel({ orderStatus, riderId: initialRiderId, rider
       setRiderPhone(initialRiderPhone);
     }
   }, [initialRiderId, initialRiderPhone, riderId, riderPhone]);
+
+  if (variant === 'strip') {
+    if (!riderId) {
+      return (
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            aria-expanded={expanded}
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-order-strip-unassigned text-white text-xs font-semibold text-left transition-opacity hover:opacity-95"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <AlertTriangle size={15} className="shrink-0" />
+              <span className="truncate">Rider: Not Assigned (Tap to Assign)</span>
+            </span>
+          </button>
+          {expanded && (
+            <div className="rounded-xl border border-order-danger-border bg-order-panel-bg px-3 py-2 text-[11px] text-order-ink">
+              Riders accept broadcast offers in the rider app. Use Manual dispatch or Book Rapido below if needed.
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const displayName = riderName || 'Rider';
+    const displayPhone = riderPhone || 'assigned';
+    return (
+      <div className="space-y-1.5">
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          aria-expanded={expanded}
+          className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-order-strip-assigned text-white text-xs font-semibold text-left transition-opacity hover:opacity-95"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <Bike size={15} className="shrink-0" />
+            <span className="truncate">
+              Rider Assigned: {displayName} ({displayPhone})
+            </span>
+          </span>
+          <span className="flex items-center gap-1.5 shrink-0">
+            {riderOnline === false && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold uppercase">
+                Offline
+              </span>
+            )}
+            <span className="text-[11px] font-medium text-white/90 underline underline-offset-2">
+              Tap to view
+            </span>
+          </span>
+        </button>
+        {expanded && (
+          <div className="rounded-xl border border-slate-200/80 bg-order-panel-bg px-3 py-2 text-xs text-order-ink space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold">{displayName}</span>
+              {riderPhone ? (
+                <a
+                  href={`tel:${riderPhone}`}
+                  className="font-semibold text-order-cta hover:underline"
+                >
+                  {riderPhone}
+                </a>
+              ) : (
+                <span className="text-order-muted">Phone unavailable</span>
+              )}
+            </div>
+            {riderOnline === false && (
+              <p className="text-[11px] font-semibold text-amber-800">
+                {isBatchedTrip ? 'Rider offline — trip won’t dispatch' : 'Rider offline'}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   if (!riderId && orderStatus === 'preparing') {
     return (

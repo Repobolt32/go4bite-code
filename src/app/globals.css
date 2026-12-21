@@ -48,6 +48,35 @@
 
   --font-display: var(--font-jakarta), sans-serif;
   --font-body: var(--font-jakarta), sans-serif;
+
+  /* Order-card & dashboard reference tokens */
+  --color-orders-page-bg: #F8FAF9;
+  --color-order-surface: #FFFFFF;
+  --color-order-panel-bg: #F8F9FB;
+  --color-order-band-unassigned: #D64847;
+  --color-order-band-assigned: #338B59;
+  --color-order-band-dispatched: #2563EB;
+  --color-order-band-cancelled: #CB6B6C;
+  --color-order-pill-unassigned-bg: #F8D6D5;
+  --color-order-pill-unassigned-text: #8E1316;
+  --color-order-pill-assigned-bg: #C7E8D5;
+  --color-order-pill-assigned-text: #0F4426;
+  --color-order-pill-dispatched-bg: #DBEAFE;
+  --color-order-pill-dispatched-text: #1E3A8A;
+  --color-order-strip-unassigned: #E04241;
+  --color-order-strip-assigned: #348C5A;
+  --color-order-cta: #FD7817;
+  --color-order-cta-hover: #E5680D;
+  --color-order-outline-border: #CBCBD3;
+  --color-order-danger-border: #E5B0B1;
+  --color-order-danger-text: #8B1B29;
+  --color-order-rapido-bg: #FBF4EC;
+  --color-order-rapido-text: #B04113;
+  --color-order-rapido-border: #F2D6B8;
+  --color-sidebar-active: #E61D49;
+  --color-online-active: #01C74E;
+  --color-order-ink: #161C28;
+  --color-order-muted: #6B7280;
 }
 
 :root {
@@ -169,15 +198,14 @@ body {
 }
 
 .glass-card {
-  background: var(--color-surface);
-  border-radius: var(--radius-card);
+  background: var(--color-order-surface, var(--color-surface));
+  border-radius: 1rem;
   box-shadow: var(--shadow-elev-2);
-  transition: box-shadow 0.2s ease-out, transform 0.2s ease-out;
+  transition: box-shadow 0.2s ease-out;
 }
 
 .glass-card:hover {
   box-shadow: var(--shadow-elev-3);
-  transform: translateY(-2px) !important;
 }
 
 /* Tap feedback for POS action buttons (consumed in Task 3) */

@@ -224,14 +224,13 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
     expect(override).toBeEnabled();
     expect(override).toHaveAccessibleName('Override');
     expect(override.className).toContain('flex-1');
-    expect(override.className).toContain('bg-amber-500');
-    expect(override.className).toContain('py-2.5');
+    expect(override.className).toContain('bg-order-cta');
 
     const delivered = screen.getByRole('button', { name: 'Delivered', exact: true });
     expect(delivered).toBeDisabled();
     expect(delivered).toHaveAccessibleName('Delivered');
-    expect(delivered.className).not.toContain('bg-green-500');
-    expect(delivered.className).toContain('bg-white');
+    expect(delivered.className).not.toContain('bg-order-cta');
+    expect(delivered.className).toContain('bg-order-surface');
     expect(delivered.className).toContain('text-slate-400');
     expect(delivered.className).not.toContain('flex-1');
   });
@@ -251,7 +250,7 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
 
     const delivered = screen.getByRole('button', { name: 'Delivered', exact: true });
     expect(delivered).toBeEnabled();
-    expect(delivered.className).toContain('bg-green-500');
+    expect(delivered.className).toContain('bg-order-cta');
     expect(delivered.className).toContain('flex-1');
     expect(screen.queryByRole('button', { name: 'Override', exact: true })).not.toBeInTheDocument();
   });
@@ -664,7 +663,7 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
     expect(badge.textContent).not.toContain(reason);
   });
 
-  it('shows COD, PAID, and UNPAID header badges, clickable phone, and ₹ total', () => {
+  it('shows COD, Paid, and Unpaid header labels, clickable phone, and ₹ total', () => {
     const codOrder = toOrderRecord(
       createMockOrderRow({ payment_method: 'cod', payment_status: 'pending', total_amount: 450 })
     );
@@ -672,7 +671,7 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
       <OrderCard order={codOrder} updating={false} {...baseHandlers} />
     );
     expect(screen.getByText('COD')).toBeInTheDocument();
-    expect(screen.getByText('₹450')).toBeInTheDocument();
+    expect(screen.getAllByText('₹450').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByRole('link', { name: '9876543210' })).toHaveAttribute('href', 'tel:9876543210');
     unmount();
 
@@ -682,7 +681,7 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
     const { unmount: unmountPaid } = render(
       <OrderCard order={paidOrder} updating={false} {...baseHandlers} />
     );
-    expect(screen.getByText('PAID')).toBeInTheDocument();
+    expect(screen.getByText('Paid')).toBeInTheDocument();
     expect(screen.getByText('₹320')).toBeInTheDocument();
     unmountPaid();
 
@@ -690,7 +689,7 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
       createMockOrderRow({ payment_method: 'online', payment_status: 'pending', total_amount: 0 })
     );
     render(<OrderCard order={unpaidOrder} updating={false} {...baseHandlers} />);
-    expect(screen.getByText('UNPAID')).toBeInTheDocument();
+    expect(screen.getByText('Unpaid')).toBeInTheDocument();
     expect(screen.getByText('₹0')).toBeInTheDocument();
   });
 });
