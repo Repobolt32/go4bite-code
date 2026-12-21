@@ -80,6 +80,8 @@ export async function acquireStorefrontBaseline(): Promise<() => Promise<void>> 
       max_delivery_radius: 50,
       delivery_flat_upto_2_km: TEST_DELIVERY_FLAT_UP_TO_2_KM,
       delivery_per_km_above_2: TEST_DELIVERY_PER_KM_ABOVE_2,
+      return_pay_enabled: false,
+      return_pay_per_km: 3,
       updated_at: new Date().toISOString(),
     });
   if (appUpsertError) {

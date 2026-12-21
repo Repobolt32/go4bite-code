@@ -155,6 +155,8 @@ export interface SeedOrderInput {
   lng?: number | null;
   riderId?: string | null;
   riderEarning?: number | null;
+  riderBasePay?: number | null;
+  riderReturnPay?: number | null;
   createdAt?: string;
   updatedAt?: string;
   paidAt?: string | null;
@@ -196,6 +198,8 @@ export async function seedOrder(input: SeedOrderInput): Promise<string> {
     order_status: input.orderStatus,
     rider_id: input.riderId ?? null,
     rider_earning: input.riderEarning ?? null,
+    rider_base_pay: input.riderBasePay ?? null,
+    rider_return_pay: input.riderReturnPay ?? null,
     delivery_code_required: input.withDeliveryCode ? false : (input.deliveryCodeRequired ?? false),
     created_at: input.createdAt ?? nowIso,
     updated_at: input.updatedAt ?? nowIso,
@@ -257,6 +261,8 @@ export interface IntegrationOrderRow {
   refunded_amount: number | null;
   rider_id: string | null;
   rider_earning: number | null;
+  rider_base_pay: number | null;
+  rider_return_pay: number | null;
   total_amount: number;
   delivery_fee: number | null;
   discount_amount: number | null;

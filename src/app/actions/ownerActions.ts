@@ -46,7 +46,7 @@ import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { fetchTripRouteCached, tripRouteKey } from '@/lib/tripRouteCache';
 import { mintPickupCode } from '@/lib/pickupCode';
 import { dissolveBatchForOrder } from '@/lib/batchDissolution';
-import { calculateRiderPayout } from '@/lib/riderPayout';
+import { calculateTripPayout } from '@/lib/riderPayout';
 import {
   readOwnerDashboardSnapshot,
   type OwnerDashboardSnapshotData,
@@ -472,7 +472,7 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
   const storedEarning = Number(order.rider_earning ?? 0);
   const deliveryEarning = storedEarning > 0
     ? storedEarning
-    : (order.distance_km != null ? calculateRiderPayout(order.distance_km, payoutConfig) : null);
+    : (order.distance_km != null ? calculateTripPayout(order.distance_km, payoutConfig).total : null);
   if (deliveryEarning == null) {
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }

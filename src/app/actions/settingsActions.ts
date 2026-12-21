@@ -8,6 +8,7 @@ import { logger } from '@/lib/logger';
 import { getClientIp } from '@/lib/clientIp';
 import { rateLimit } from '@/lib/rateLimit';
 import { validateDeliveryFeeConfig } from '@/lib/deliveryFee';
+import { validateReturnPayConfig } from '@/lib/riderPayout';
 
 export async function getAppSettings() {
   // BUG-002: public-by-design read (anonymous checkout needs delivery_enabled +
@@ -40,6 +41,8 @@ export async function updateAppSettings(updates: {
   rating_display_threshold?: number;
   delivery_flat_upto_2_km?: number;
   delivery_per_km_above_2?: number;
+  return_pay_enabled?: boolean;
+  return_pay_per_km?: number;
 }) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
@@ -71,6 +74,17 @@ export async function updateAppSettings(updates: {
       perKmAbove2: updates.delivery_per_km_above_2 as number,
     });
     if (feeError) return { success: false, error: feeError };
+  }
+
+  if (updates.return_pay_enabled !== undefined && typeof updates.return_pay_enabled !== 'boolean') {
+    return { success: false, error: 'Return pay toggle must be enabled or disabled.' };
+  }
+  if (updates.return_pay_per_km !== undefined) {
+    const returnPayError = validateReturnPayConfig({
+      returnPayEnabled: updates.return_pay_enabled ?? false,
+      returnPayPerKm: updates.return_pay_per_km,
+    });
+    if (returnPayError) return { success: false, error: returnPayError };
   }
 
   const { error } = await supabaseAdmin

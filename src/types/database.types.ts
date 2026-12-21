@@ -226,6 +226,8 @@ export type Database = {
           rating_display_threshold: number
           resto_lat: number | null
           resto_lng: number | null
+          return_pay_enabled: boolean
+          return_pay_per_km: number
           rider_pay_per_km: number
           rider_pay_up_to_2_km: number
           rider_pay_up_to_3_5_km: number
@@ -245,6 +247,8 @@ export type Database = {
           rating_display_threshold?: number
           resto_lat?: number | null
           resto_lng?: number | null
+          return_pay_enabled?: boolean
+          return_pay_per_km?: number
           rider_pay_per_km?: number
           rider_pay_up_to_2_km?: number
           rider_pay_up_to_3_5_km?: number
@@ -264,6 +268,8 @@ export type Database = {
           rating_display_threshold?: number
           resto_lat?: number | null
           resto_lng?: number | null
+          return_pay_enabled?: boolean
+          return_pay_per_km?: number
           rider_pay_per_km?: number
           rider_pay_up_to_2_km?: number
           rider_pay_up_to_3_5_km?: number
@@ -883,7 +889,9 @@ export type Database = {
           razorpay_payment_id: string | null
           restaurant_id: string | null
           rider_accepted_at: string | null
+          rider_base_pay: number | null
           rider_earning: number | null
+          rider_return_pay: number | null
           rider_id: string | null
           rider_phone: string | null
           rider_started_at: string | null
@@ -959,7 +967,9 @@ export type Database = {
           razorpay_payment_id?: string | null
           restaurant_id?: string | null
           rider_accepted_at?: string | null
+          rider_base_pay?: number | null
           rider_earning?: number | null
+          rider_return_pay?: number | null
           rider_id?: string | null
           rider_phone?: string | null
           rider_started_at?: string | null
@@ -1035,7 +1045,9 @@ export type Database = {
           razorpay_payment_id?: string | null
           restaurant_id?: string | null
           rider_accepted_at?: string | null
+          rider_base_pay?: number | null
           rider_earning?: number | null
+          rider_return_pay?: number | null
           rider_id?: string | null
           rider_phone?: string | null
           rider_started_at?: string | null

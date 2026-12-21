@@ -15,7 +15,13 @@ import { RazorpayPaymentCallback, VerifyPaymentResult } from '@/types/payment';
 import { getGoogleMapsRouteData, getGoogleMapsRouteDataForAddress } from '@/lib/distanceRoutes';
 import { fetchLegRouteCached, legRouteKey } from '@/lib/tripRouteCache';
 import { calculateDeliveryFee, deliveryFeeConfigFromRow } from '@/lib/deliveryFee';
-import { calculateRiderPayout } from '@/lib/riderPayout';
+import {
+  calculateRiderPayout,
+  calculateTripPayout,
+  payoutConfigFromRow,
+  stripReturnPayOnCancel,
+  type TripPayoutBreakdown,
+} from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { verifyCustomerSession, signCustomerSession } from '@/lib/auth';
 import { closePickupCode } from '@/lib/pickupCode';
@@ -158,6 +164,7 @@ type ComputedOrderPricing =
       serverTotal: number;
       deliveryFee: number;
       preDiscountDeliveryFee: number;
+      riderTripPayout: TripPayoutBreakdown;
       distanceKm: number;
       durationSeconds: number;
       routePolyline: string | null;
@@ -200,7 +207,11 @@ async function computeOrderPricing(
     supabaseAdmin.from('menu_items').select('id, price, name').eq('is_available', true).in('id', menuItemIds),
     supabaseAdmin.from('offers').select('*').eq('active', true),
     supabaseAdmin.from('restaurant_settings').select('min_order_amount, open_time, close_time').eq('id', 1).single(),
-    supabaseAdmin.from('app_settings').select('delivery_enabled, max_delivery_radius, delivery_flat_upto_2_km, delivery_per_km_above_2').eq('id', 'global').single(),
+    supabaseAdmin
+      .from('app_settings')
+      .select('delivery_enabled, max_delivery_radius, delivery_flat_upto_2_km, delivery_per_km_above_2, return_pay_enabled, return_pay_per_km')
+      .eq('id', 'global')
+      .single(),
     profilePromise,
   ]);
 
@@ -281,6 +292,7 @@ async function computeOrderPricing(
   // Check app-level serviceability settings (delivery toggle + radius)
   const { data: appSettings } = appSettingsRes;
   const feeConfig = appSettings ? deliveryFeeConfigFromRow(appSettings) : undefined;
+  const payoutConfig = payoutConfigFromRow(appSettings as Record<string, unknown> | null);
 
   if (appSettings && appSettings.delivery_enabled === false) {
     logger.warn('[createOrder] FAILURE: Delivery is disabled in app_settings');
@@ -334,6 +346,7 @@ async function computeOrderPricing(
   }
 
   const preDiscountDeliveryFee = calculateDeliveryFee(distanceKm, feeConfig);
+  const riderTripPayout = calculateTripPayout(distanceKm, payoutConfig);
 
   // Enforce max delivery radius
   if (appSettings?.max_delivery_radius && distanceKm > appSettings.max_delivery_radius) {
@@ -362,6 +375,7 @@ async function computeOrderPricing(
     serverTotal: finalTotal,
     deliveryFee,
     preDiscountDeliveryFee,
+    riderTripPayout,
     distanceKm,
     durationSeconds,
     routePolyline,
@@ -593,7 +607,9 @@ export async function createOrder(input: OrderInput) {
       duration_seconds: pricing.durationSeconds,
       discount_amount: pricing.discountAmount,
       delivery_fee: pricing.deliveryFee,
-      rider_earning: pricing.preDiscountDeliveryFee,
+      rider_earning: pricing.riderTripPayout.total,
+      rider_base_pay: pricing.riderTripPayout.basePay,
+      rider_return_pay: pricing.riderTripPayout.returnPay,
       applied_offers: pricing.appliedOffers.length > 0 ? pricing.appliedOffers : null,
       idempotency_key: input.idempotency_key?.trim() || null,
       restaurant_id: restaurantId,
@@ -1139,7 +1155,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
 
     const { data: order, error: fetchError } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, paid_at, rider_id, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
+      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, paid_at, rider_id, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate, rider_earning, rider_base_pay, rider_return_pay')
       .eq('id', orderId)
       .single();
 
@@ -1254,6 +1270,15 @@ export async function cancelOrder(orderId: string, reason?: string) {
       // a late capture must inherit exactly this refund, never fall back to 0.
       cancellation_refund_amount: refundAmount,
     };
+    if (stage === 3) {
+      Object.assign(
+        updatePayload,
+        stripReturnPayOnCancel({
+          rider_base_pay: (order as { rider_base_pay?: number | null }).rider_base_pay ?? null,
+          rider_earning: (order as { rider_earning?: number | null }).rider_earning ?? null,
+        }),
+      );
+    }
     // BUG-4/BUG-5: one atomic decision for the money state, folded into the
     // primary write. `requires_refund` only when a refund is actually owed
     // (refundAmount > 0) — a ₹0-entitlement order stays in its current

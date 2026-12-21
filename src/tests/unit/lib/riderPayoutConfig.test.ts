@@ -27,21 +27,47 @@ describe('getRiderPayoutConfig', () => {
     mocks.mockEq.mockReturnValue({ maybeSingle: mocks.mockMaybeSingle });
   });
 
-  it('reads the unified columns from app_settings id=global', async () => {
+  it('reads the unified and return pay columns from app_settings id=global', async () => {
     mocks.mockMaybeSingle.mockResolvedValue({
-      data: { delivery_flat_upto_2_km: 25, delivery_per_km_above_2: 15 },
+      data: {
+        delivery_flat_upto_2_km: 25,
+        delivery_per_km_above_2: 15,
+        return_pay_enabled: true,
+        return_pay_per_km: 5,
+      },
       error: null,
     });
 
     await expect(getRiderPayoutConfig()).resolves.toEqual({
       flatUpTo2Km: 25,
       perKmAbove2: 15,
+      returnPayEnabled: true,
+      returnPayPerKm: 5,
     });
     expect(mocks.mockFrom).toHaveBeenCalledWith('app_settings');
     expect(mocks.mockSelect).toHaveBeenCalledWith(
-      'delivery_flat_upto_2_km, delivery_per_km_above_2',
+      'delivery_flat_upto_2_km, delivery_per_km_above_2, return_pay_enabled, return_pay_per_km',
     );
     expect(mocks.mockEq).toHaveBeenCalledWith('id', 'global');
+  });
+
+  it('falls back safely to return pay off when return pay rate is invalid', async () => {
+    mocks.mockMaybeSingle.mockResolvedValue({
+      data: {
+        delivery_flat_upto_2_km: 25,
+        delivery_per_km_above_2: 15,
+        return_pay_enabled: true,
+        return_pay_per_km: 0,
+      },
+      error: null,
+    });
+
+    await expect(getRiderPayoutConfig()).resolves.toEqual({
+      flatUpTo2Km: 25,
+      perKmAbove2: 15,
+      returnPayEnabled: false,
+      returnPayPerKm: 3,
+    });
   });
 
   it('falls back to defaults on a read error', async () => {

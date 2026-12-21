@@ -5,7 +5,7 @@ import { verifyAdminSession } from '@/lib/auth';
 import { revalidatePath } from 'next/cache';
 import { isValidUUID, isValidMenuItemId } from '@/lib/validation';
 import { logger } from '@/lib/logger';
-import { calculateRiderPayout } from '@/lib/riderPayout';
+import { calculateRiderPayout, stripReturnPayOnCancel } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { initiateRefund } from '@/app/actions/ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
@@ -77,7 +77,7 @@ export async function updateOrderStatus(
 
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('order_status, payment_status, payment_method, batch_id, rider_id, created_at, paid_at, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, tax_amount, tax_rate')
+    .select('order_status, payment_status, payment_method, batch_id, rider_id, created_at, paid_at, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, tax_amount, tax_rate, rider_earning, rider_base_pay, rider_return_pay')
     .eq('id', orderId)
     .single();
 
@@ -119,6 +119,8 @@ export async function updateOrderStatus(
     payment_status?: string;
     cancellation_stage?: number;
     cancellation_refund_amount?: number;
+    rider_earning?: number;
+    rider_return_pay?: number;
     pickup_otp_verified_at?: string;
     manual_dispatch?: boolean;
     manual_dispatch_note?: string;
@@ -196,6 +198,15 @@ export async function updateOrderStatus(
     refundAmount = cancellation.refundAmount;
     updateData.cancellation_stage = cancelStage;
     updateData.cancellation_refund_amount = refundAmount;
+    if (cancelStage === 3) {
+      Object.assign(
+        updateData,
+        stripReturnPayOnCancel({
+          rider_base_pay: (order as { rider_base_pay?: number | null }).rider_base_pay ?? null,
+          rider_earning: (order as { rider_earning?: number | null }).rider_earning ?? null,
+        }),
+      );
+    }
   }
 
   // BUG-014 race: guard the write with the status we validated against so a

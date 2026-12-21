@@ -34,8 +34,14 @@ describe('DeliverySettingsForm', () => {
     expect(screen.getByLabelText('Closes at')).toHaveValue('22:00');
     expect(screen.getByLabelText('Flat charge up to 2 km (₹)')).toHaveValue(20);
     expect(screen.getByLabelText('Per-km rate above 2 km (₹/km)')).toHaveValue(12);
-    expect(screen.getByTestId('delivery-rate-preview')).toHaveTextContent('Customer pays ₹20 · Rider earns ₹20');
-    expect(screen.getByTestId('delivery-rate-preview')).toHaveTextContent('Customer pays ₹40 · Rider earns ₹40');
+    expect(screen.getByLabelText('Enable return pay')).not.toBeChecked();
+    expect(screen.getByLabelText('Return pay rate (₹/km)')).toHaveValue(3);
+    expect(screen.getByTestId('delivery-rate-preview')).toHaveTextContent(
+      'Customer pays ₹20 · Rider earns ₹20 (Base ₹20 + Return ₹0)',
+    );
+    expect(screen.getByTestId('delivery-rate-preview')).toHaveTextContent(
+      'Customer pays ₹40 · Rider earns ₹40 (Base ₹40 + Return ₹0)',
+    );
   });
 
   it('updates live preview as rates change and rejects 2 * rate < flat without calling the server', async () => {
@@ -65,15 +71,71 @@ describe('DeliverySettingsForm', () => {
     await waitFor(() => expect(mocks.updateAppSettings).toHaveBeenCalledWith({
       delivery_flat_upto_2_km: 30,
       delivery_per_km_above_2: 20,
+      return_pay_enabled: false,
+      return_pay_per_km: 3,
     }));
     expect(mocks.updateOperatingHours).toHaveBeenCalledWith('09:00', '22:00');
     expect(mocks.push).toHaveBeenCalledWith(expect.stringMatching(/saved/i), 'success');
   });
 
-  it('blocks saving and shows a load error when settings cannot be read', async () => {
+  it('toggles return pay, updates live preview breakdown, and persists return pay settings', async () => {
+    mocks.getAppSettings.mockResolvedValue({
+      success: true,
+      data: {
+        delivery_flat_upto_2_km: 20,
+        delivery_per_km_above_2: 12,
+        return_pay_enabled: false,
+        return_pay_per_km: 3,
+      },
+    });
+    mocks.updateAppSettings.mockResolvedValue({ success: true });
+    mocks.updateOperatingHours.mockResolvedValue({ success: true });
+
+    render(<DeliverySettingsForm />);
+    const toggle = await screen.findByLabelText('Enable return pay');
+    await waitFor(() => expect(toggle).not.toBeChecked());
+
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByLabelText('Return pay rate (₹/km)'), { target: { value: '4' } });
+
+    expect(screen.getByTestId('delivery-rate-preview')).toHaveTextContent(
+      'Customer pays ₹20 · Rider earns ₹28 (Base ₹20 + Return ₹8)',
+    );
+    expect(screen.getByTestId('delivery-rate-preview')).toHaveTextContent(
+      'Customer pays ₹40 · Rider earns ₹53 (Base ₹40 + Return ₹13)',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
+    await waitFor(() =>
+      expect(mocks.updateAppSettings).toHaveBeenCalledWith({
+        delivery_flat_upto_2_km: 20,
+        delivery_per_km_above_2: 12,
+        return_pay_enabled: true,
+        return_pay_per_km: 4,
+      }),
+    );
+  });
+
+  it('rejects invalid return pay rate without calling the server', async () => {
+    render(<DeliverySettingsForm />);
+    const returnRate = await screen.findByLabelText('Return pay rate (₹/km)');
+    await waitFor(() => expect(returnRate).toHaveValue(3));
+
+    fireEvent.change(returnRate, { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(/whole number between ₹1 and ₹1,000/i),
+    );
+    expect(mocks.updateAppSettings).not.toHaveBeenCalled();
+  });
+
+  it('blocks saving and disables return pay controls when settings cannot be read', async () => {
     mocks.getAppSettings.mockResolvedValue({ success: false, error: 'Database unreachable' });
     render(<DeliverySettingsForm />);
     expect(await screen.findByRole('alert')).toHaveTextContent(/could not load current delivery settings/i);
+    expect(screen.getByLabelText('Enable return pay')).toBeDisabled();
+    expect(screen.getByLabelText('Return pay rate (₹/km)')).toBeDisabled();
     const save = screen.getByRole('button', { name: /save delivery settings/i });
     expect(save).toBeDisabled();
     fireEvent.click(save);

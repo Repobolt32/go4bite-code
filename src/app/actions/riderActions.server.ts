@@ -8,7 +8,7 @@ import { resolveBatchGate, estimateOnlyMatrixFetch, type GatePair } from '@/lib/
 import { cookies } from 'next/headers';
 import { verifyRiderToken, signRiderSession, refreshRiderToken as _refreshRiderToken } from '@/lib/auth';
 
-import { calculateRiderPayout } from '@/lib/riderPayout';
+import { calculateTripPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { getRestoCoordinates, isValidUUID, isValidLatLng } from '@/lib/validation';
 import { logger } from '@/lib/logger';
@@ -326,14 +326,14 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   if (order.distance_km != null && order.duration_seconds != null) {
     distanceKm = order.distance_km;
     durationSeconds = order.duration_seconds;
-    if (earning === null) earning = calculateRiderPayout(distanceKm, payoutConfig);
+    if (earning === null) earning = calculateTripPayout(distanceKm, payoutConfig).total;
   } else if (order.lat != null && order.lng != null) {
     // BUG-060: estimate, never a blocking Google call.
     const { lat: restoLat, lng: restoLng } = getRestoCoordinates();
     const est = estimateRoadRoute({ lat: restoLat, lng: restoLng }, { lat: order.lat, lng: order.lng });
     distanceKm = est.distanceKm;
     durationSeconds = est.durationSeconds;
-    if (earning === null) earning = calculateRiderPayout(distanceKm, payoutConfig);
+    if (earning === null) earning = calculateTripPayout(distanceKm, payoutConfig).total;
   }
 
   if (earning === null) {
@@ -782,7 +782,7 @@ export async function markOrderAsDeliveredRider(
   const storedEarning = Number(order?.rider_earning ?? 0);
   const deliveryEarning = storedEarning > 0
     ? storedEarning
-    : (order?.distance_km != null ? calculateRiderPayout(order.distance_km, payoutConfig) : null);
+    : (order?.distance_km != null ? calculateTripPayout(order.distance_km, payoutConfig).total : null);
   if (deliveryEarning == null) {
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }

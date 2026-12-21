@@ -35,6 +35,7 @@ vi.mock('@/lib/auth', () => ({
 
 import { getAppSettings, updateAppSettings } from '@/app/actions/settingsActions';
 import { verifyAdminSession } from '@/lib/auth';
+import { revalidatePath, revalidateTag } from 'next/cache';
 
 describe('settingsActions', () => {
   beforeEach(() => {
@@ -169,6 +170,46 @@ describe('settingsActions', () => {
       });
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/at least ₹10\/km/i);
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('saves return_pay_enabled and return_pay_per_km and revalidates cache tags and paths', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      const result = await updateAppSettings({
+        return_pay_enabled: true,
+        return_pay_per_km: 5,
+      });
+      expect(result.success).toBe(true);
+      expect(mocks.mockUpdate.mock.calls[0][0]).toMatchObject({
+        return_pay_enabled: true,
+        return_pay_per_km: 5,
+      });
+      expect(revalidateTag).toHaveBeenCalledWith('delivery-fee', { expire: 0 });
+      expect(revalidateTag).toHaveBeenCalledWith('settings', { expire: 0 });
+      expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
+    });
+
+    it('rejects invalid return_pay_per_km before any DB write', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      for (const bad of [0, -3, 3.5, 1001, Number.NaN]) {
+        const result = await updateAppSettings({
+          return_pay_enabled: true,
+          return_pay_per_km: bad,
+        });
+        expect(result.success).toBe(false);
+        expect(result.error).toMatch(/whole number between ₹1 and ₹1,000/i);
+      }
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('rejects non-boolean return_pay_enabled before any DB write', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      const result = await updateAppSettings({
+        return_pay_enabled: 'yes' as unknown as boolean,
+      });
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/return pay toggle/i);
       expect(mocks.mockUpdate).not.toHaveBeenCalled();
     });
   });

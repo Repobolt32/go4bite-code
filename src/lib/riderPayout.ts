@@ -6,15 +6,98 @@ import {
   type DeliveryFeeConfig,
 } from '@/lib/deliveryFee';
 
-export type RiderPayoutConfig = DeliveryFeeConfig;
+export const DEFAULT_RETURN_PAY_ENABLED = false;
+export const DEFAULT_RETURN_PAY_PER_KM = 3;
+const MAX_RETURN_PAY_PER_KM = 1000;
 
-export const DEFAULT_RIDER_PAYOUT: RiderPayoutConfig = DEFAULT_DELIVERY_FEE_CONFIG;
+export interface RiderPayoutConfig extends DeliveryFeeConfig {
+  returnPayEnabled: boolean;
+  returnPayPerKm: number;
+}
 
+export const DEFAULT_RIDER_PAYOUT: RiderPayoutConfig = {
+  ...DEFAULT_DELIVERY_FEE_CONFIG,
+  returnPayEnabled: DEFAULT_RETURN_PAY_ENABLED,
+  returnPayPerKm: DEFAULT_RETURN_PAY_PER_KM,
+};
+
+export interface TripPayoutBreakdown {
+  basePay: number;
+  returnPay: number;
+  peakPay: number;
+  total: number;
+}
+
+function assertValidDistance(distanceKm: number): void {
+  if (typeof distanceKm !== 'number' || !Number.isFinite(distanceKm) || distanceKm < 0) {
+    throw new RangeError(`Invalid delivery distance: ${distanceKm}. Distance must be a non-negative finite number.`);
+  }
+}
+
+/**
+ * Base pay for a single delivery leg (flat up to 2 km, per-km above 2 km).
+ * Return leg pay for cancelled-after-pickup food handback uses this directly
+ * and must never include return pay or peak pay.
+ */
 export function calculateRiderPayout(
+  distanceKm: number,
+  config: DeliveryFeeConfig = DEFAULT_RIDER_PAYOUT,
+): number {
+  return calculateDeliveryFee(distanceKm, config);
+}
+
+/**
+ * Return pay for the symmetric return distance from the final drop point back
+ * to the restaurant. Applies at every distance with nearest-rupee rounding.
+ */
+export function calculateReturnPay(
   distanceKm: number,
   config: RiderPayoutConfig = DEFAULT_RIDER_PAYOUT,
 ): number {
-  return calculateDeliveryFee(distanceKm, config);
+  assertValidDistance(distanceKm);
+  if (!config.returnPayEnabled) return 0;
+  return Math.round(distanceKm * config.returnPayPerKm);
+}
+
+/**
+ * Solo trip payout breakdown frozen at placement: base pay + return pay + peak pay (0 in #178).
+ */
+export function calculateTripPayout(
+  distanceKm: number,
+  config: RiderPayoutConfig = DEFAULT_RIDER_PAYOUT,
+): TripPayoutBreakdown {
+  const basePay = calculateRiderPayout(distanceKm, config);
+  const returnPay = calculateReturnPay(distanceKm, config);
+  const peakPay = 0;
+  return {
+    basePay,
+    returnPay,
+    peakPay,
+    total: basePay + returnPay + peakPay,
+  };
+}
+
+/**
+ * Strip return pay on stage-3 post-pickup cancellation so the order pays base
+ * pay only. Legacy orders without breakdown treat stored rider_earning as base pay.
+ */
+export function stripReturnPayOnCancel(order: {
+  rider_base_pay?: number | null;
+  rider_earning?: number | null;
+}): { rider_return_pay: number; rider_earning?: number } {
+  if (order.rider_base_pay != null) {
+    return {
+      rider_return_pay: 0,
+      rider_earning: Number(order.rider_base_pay),
+    };
+  }
+  if (order.rider_earning != null) {
+    return {
+      rider_return_pay: 0,
+      rider_earning: Number(order.rider_earning),
+    };
+  }
+  return { rider_return_pay: 0 };
 }
 
 export interface SettlementReturnRow { status?: string | null; return_leg_earning?: number | null; penalty_amount?: number | null; }
@@ -33,7 +116,7 @@ export function computeSettlementBreakdown(
   delivered: Array<{ rider_earning?: number | null; distance_km?: number | null }>,
   cancelledAfterPickup: Array<{ rider_earning?: number | null }> = [],
   returns: SettlementReturnRow[] = [],
-  payoutConfig: RiderPayoutConfig = DEFAULT_RIDER_PAYOUT,
+  payoutConfig: DeliveryFeeConfig = DEFAULT_RIDER_PAYOUT,
 ): SettlementBreakdown {
   let deliveredEarnings = 0;
   for (const o of delivered) {
@@ -76,6 +159,71 @@ export function hasSettlementActivity(
   return unappliedPenalties.some((p) => Number(p.penalty_amount ?? 0) > 0);
 }
 
-export const validateRiderPayoutConfig = validateDeliveryFeeConfig;
+export function validateReturnPayConfig(
+  config: Pick<RiderPayoutConfig, 'returnPayEnabled' | 'returnPayPerKm'>,
+): string | null {
+  if (typeof config.returnPayEnabled !== 'boolean') {
+    return 'Return pay toggle must be enabled or disabled.';
+  }
+  if (
+    !Number.isInteger(config.returnPayPerKm) ||
+    config.returnPayPerKm < 1 ||
+    config.returnPayPerKm > MAX_RETURN_PAY_PER_KM
+  ) {
+    return 'Return pay rate must be a whole number between ₹1 and ₹1,000/km.';
+  }
+  return null;
+}
 
-export const payoutConfigFromRow = deliveryFeeConfigFromRow;
+export function validateRiderPayoutConfig(config: RiderPayoutConfig): string | null {
+  return validateDeliveryFeeConfig(config) ?? validateReturnPayConfig(config);
+}
+
+export function payoutConfigFromRow(
+  row: Record<string, unknown> | null | undefined,
+): RiderPayoutConfig {
+  const feeConfig = deliveryFeeConfigFromRow(row);
+  if (!row) {
+    return {
+      ...feeConfig,
+      returnPayEnabled: DEFAULT_RETURN_PAY_ENABLED,
+      returnPayPerKm: DEFAULT_RETURN_PAY_PER_KM,
+    };
+  }
+
+  const rawEnabled = row.return_pay_enabled;
+  const rawRate = row.return_pay_per_km;
+
+  if (rawEnabled !== undefined && rawEnabled !== null && typeof rawEnabled !== 'boolean') {
+    return {
+      ...feeConfig,
+      returnPayEnabled: DEFAULT_RETURN_PAY_ENABLED,
+      returnPayPerKm: DEFAULT_RETURN_PAY_PER_KM,
+    };
+  }
+
+  const enabled = rawEnabled === true;
+
+  if (rawRate === undefined || rawRate === null || rawRate === '') {
+    return {
+      ...feeConfig,
+      returnPayEnabled: false,
+      returnPayPerKm: DEFAULT_RETURN_PAY_PER_KM,
+    };
+  }
+
+  const parsedRate = typeof rawRate === 'boolean' ? Number.NaN : Number(rawRate);
+  if (!Number.isInteger(parsedRate) || parsedRate < 1 || parsedRate > MAX_RETURN_PAY_PER_KM) {
+    return {
+      ...feeConfig,
+      returnPayEnabled: DEFAULT_RETURN_PAY_ENABLED,
+      returnPayPerKm: DEFAULT_RETURN_PAY_PER_KM,
+    };
+  }
+
+  return {
+    ...feeConfig,
+    returnPayEnabled: enabled,
+    returnPayPerKm: parsedRate,
+  };
+}
