@@ -6,12 +6,22 @@ const mocks = vi.hoisted(() => ({
   redirect: vi.fn(),
   from: vi.fn(),
   ownerClient: vi.fn(() => null),
+  readCancelledOrders: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: mocks.verifyAdminSession }));
 vi.mock('next/navigation', () => ({ redirect: mocks.redirect }));
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: mocks.from } }));
 vi.mock('@/components/owner/OwnerDashboardClient', () => ({ default: mocks.ownerClient }));
+vi.mock('@/lib/cancelledOrdersRead', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/cancelledOrdersRead')>(
+    '@/lib/cancelledOrdersRead',
+  );
+  return {
+    ...actual,
+    readCancelledOrders: mocks.readCancelledOrders,
+  };
+});
 
 import AdminOrdersPage from '@/app/admin/orders/page';
 import { OWNER_ORDER_COLUMNS } from '@/lib/ownerOrderColumns';
@@ -79,6 +89,12 @@ function capturedProps() {
   return mocks.ownerClient.mock.calls[0][0] as {
     initialOrders: Array<{ id: string; items: unknown }>;
     initialOnlineStatus: boolean;
+    initialCancelledData?: {
+      orders: Array<{ id: string }>;
+      linkedOrder: { id: string } | null;
+      highlightedId: string | null;
+      query: string;
+    };
   };
 }
 
@@ -91,6 +107,18 @@ describe('/admin/orders page data loader', () => {
       throw new RedirectError(href);
     });
     mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+    mocks.readCancelledOrders.mockResolvedValue({
+      success: true,
+      data: {
+        orders: [],
+        linkedOrder: null,
+        highlightedId: null,
+        returns: {},
+        query: '',
+        page: 1,
+        nextPage: null,
+      },
+    });
   });
 
   afterEach(() => {
@@ -299,5 +327,76 @@ describe('/admin/orders page data loader', () => {
     expect(errorSpy).toHaveBeenCalledWith('Search error:', { message: 'search failed' });
     expect(capturedProps().initialOrders).toEqual([]);
     expect(capturedProps().initialOnlineStatus).toBe(true);
+  });
+
+  it('SSR-loads initial cancelled page and deep-link params concurrently and passes initialCancelledData', async () => {
+    const cancelledPayload = {
+      orders: [{ id: 'cancel-1' }],
+      linkedOrder: { id: 'cancel-old' },
+      highlightedId: 'cancel-old',
+      returns: {},
+      query: 'Asha',
+      page: 1,
+      nextPage: null,
+    };
+    mocks.readCancelledOrders.mockResolvedValueOnce({
+      success: true,
+      data: cancelledPayload,
+    });
+    mocks.from.mockImplementation((table: string) => {
+      const result =
+        table === 'orders'
+          ? { data: [], error: null }
+          : { data: { delivery_enabled: true }, error: null };
+      return createQueryRecorder(result).builder;
+    });
+
+    const page = await AdminOrdersPage({
+      searchParams: Promise.resolve({
+        q: 'Asha',
+        view: 'cancelled',
+        order: 'G4B-005',
+        orderId: 'cancel-old',
+        page: '1',
+      }),
+    });
+    render(page);
+
+    expect(mocks.readCancelledOrders).toHaveBeenCalledWith({
+      query: 'Asha',
+      page: '1',
+      order: 'G4B-005',
+      orderId: 'cancel-old',
+    });
+    expect(capturedProps().initialCancelledData).toEqual(cancelledPayload);
+  });
+
+  it('falls back to an empty cancelled page when readCancelledOrders fails', async () => {
+    mocks.readCancelledOrders.mockResolvedValueOnce({
+      success: false,
+      error: 'Could not load cancelled orders',
+    });
+    mocks.from.mockImplementation((table: string) => {
+      const result =
+        table === 'orders'
+          ? { data: [], error: null }
+          : { data: { delivery_enabled: true }, error: null };
+      return createQueryRecorder(result).builder;
+    });
+
+    const page = await AdminOrdersPage({
+      searchParams: Promise.resolve({ q: 'Asha' }),
+    });
+    render(page);
+
+    expect(capturedProps().initialCancelledData).toEqual({
+      orders: [],
+      linkedOrder: null,
+      highlightedId: null,
+      returns: {},
+      query: 'Asha',
+      page: 1,
+      nextPage: null,
+    });
   });
 });

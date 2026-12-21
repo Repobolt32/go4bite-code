@@ -1,55 +1,9 @@
-import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { toOrderRecord, type OrderRecord, type OrderRow } from '@/types/orders';
-import CancelledOrdersClient from '@/components/admin/CancelledOrdersClient';
+import { redirect } from 'next/navigation';
 import { requireAdminSession } from '@/lib/adminGuard';
 
 export const dynamic = 'force-dynamic';
 
-/** Only the columns the cancelled-order cards and their filters render. */
-export const CANCELLED_ORDER_COLUMNS =
-  'id, friendly_id, order_status, cancelled_by, cancel_reason, customer_help_message, created_at, total_amount, items, customer_name, customer_phone, delivery_address, payment_method, payment_status, refund_status, cancellation_stage, cancellation_refund_amount, refunded_amount, deleted_at';
-
-export async function getCancelledOrdersPageData(): Promise<{
-  orders: OrderRecord[];
-  returnMap: Record<string, { order_id: string; status: string; handed_back_at: string | null }>;
-}> {
-  const [cancelledOrdersRes, returnStatus] = await Promise.all([
-    supabaseAdmin
-      .from('orders')
-      .select(CANCELLED_ORDER_COLUMNS)
-      .eq('order_status', 'cancelled')
-      .is('deleted_at', null)
-      .order('created_at', { ascending: false })
-      .limit(100),
-    supabaseAdmin.from('order_returns').select('order_id, status, handed_back_at'),
-  ]);
-
-  if (cancelledOrdersRes.error) {
-    console.error('Error fetching cancelled orders:', cancelledOrdersRes.error);
-  }
-
-  if (returnStatus.error) {
-    console.error('Error fetching return statuses:', returnStatus.error);
-  }
-
-  const normalizedOrders = (cancelledOrdersRes.data || []).map((order) =>
-    toOrderRecord(order as unknown as OrderRow)
-  );
-  const returnMap = Object.fromEntries(
-    ((returnStatus.data as Array<{ order_id: string; status: string; handed_back_at: string | null }> | null) ?? []).map((r) => [r.order_id, r])
-  );
-
-  return { orders: normalizedOrders, returnMap };
-}
-
 export default async function AdminCancelledOrdersPage() {
   await requireAdminSession();
-
-  const { orders, returnMap } = await getCancelledOrdersPageData();
-
-  return (
-    <div className="space-y-8">
-      <CancelledOrdersClient initialOrders={orders} returnMap={returnMap} />
-    </div>
-  );
+  redirect('/admin/orders?view=cancelled');
 }

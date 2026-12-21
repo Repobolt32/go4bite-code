@@ -170,14 +170,14 @@ describe('PendingReturns — Food Returns section + kitchen wiring', () => {
     await act(async () => { await Promise.resolve(); });
 
     expect(await screen.findByText(/Food Returns/i)).toBeInTheDocument();
-    expect(screen.getByText(/Kitchen/i)).toBeInTheDocument();
+    expect(screen.getByText(/Current Orders/i)).toBeInTheDocument();
 
-    // Exactly 2 ReturnControls: one in Kitchen section, one in Food Returns section.
+    // Exactly 2 ReturnControls: one in Current Orders section, one in Food Returns section.
     expect(screen.getAllByText('Confirm food returned')).toHaveLength(2);
 
-    const kitchenSection = screen.getByText(/Kitchen/i).closest('section') as HTMLElement;
+    const currentOrdersSection = screen.getByText(/Current Orders/i).closest('section') as HTMLElement;
     const foodReturnsSection = screen.getByText(/Food Returns/i).closest('section') as HTMLElement;
-    expect(within(kitchenSection).getByText('Confirm food returned')).toBeInTheDocument();
+    expect(within(currentOrdersSection).getByText('Confirm food returned')).toBeInTheDocument();
     expect(within(foodReturnsSection).getByText('Confirm food returned')).toBeInTheDocument();
   });
 
@@ -206,13 +206,13 @@ describe('PendingReturns — Food Returns section + kitchen wiring', () => {
     // attempts rendered
     expect(screen.getByText(/Wrong attempts: 1/)).toBeInTheDocument();
 
-    // Kitchen cards without showReturnOtp must not render the code heading — only Food Returns should.
-    // OrderC is in Kitchen without hasPendingReturn, so its card has no Return Code at all.
-    const kitchenSection = screen.getByText(/Kitchen/i).closest('section') as HTMLElement;
-    // Kitchen cards (orderC) should not contain 123456 in this DOM snapshot if only pendingReturn card renders it
-    // But Food Returns section also contains 123456 — verify scoped: Food Returns has the code, Kitchen does not.
+    // Current Orders cards without showReturnOtp must not render the code heading — only Food Returns should.
+    // OrderC is in Current Orders without hasPendingReturn, so its card has no Return Code at all.
+    const currentOrdersSection = screen.getByText(/Current Orders/i).closest('section') as HTMLElement;
+    // Current Orders cards (orderC) should not contain 123456 in this DOM snapshot if only pendingReturn card renders it
+    // But Food Returns section also contains 123456 — verify scoped: Food Returns has the code, Current Orders does not.
     const foodReturnsSection = screen.getByText(/Food Returns/i).closest('section') as HTMLElement;
     expect(within(foodReturnsSection).getByText('123456')).toBeInTheDocument();
-    expect(within(kitchenSection).queryByText('123456')).not.toBeInTheDocument();
+    expect(within(currentOrdersSection).queryByText('123456')).not.toBeInTheDocument();
   });
 });

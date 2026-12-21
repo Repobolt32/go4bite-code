@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server';
 const hoisted = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
   readOwnerOrders: vi.fn(),
+  readCancelledOrders: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -12,6 +13,10 @@ vi.mock('@/lib/auth', () => ({
 
 vi.mock('@/lib/ownerOrdersRead', () => ({
   readOwnerOrders: hoisted.readOwnerOrders,
+}));
+
+vi.mock('@/lib/cancelledOrdersRead', () => ({
+  readCancelledOrders: hoisted.readCancelledOrders,
 }));
 
 import { GET } from '@/app/api/admin/orders/route';
@@ -28,6 +33,18 @@ describe('GET /api/admin/orders', () => {
     vi.clearAllMocks();
     hoisted.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
     hoisted.readOwnerOrders.mockResolvedValue({ success: true, data: [] });
+    hoisted.readCancelledOrders.mockResolvedValue({
+      success: true,
+      data: {
+        orders: [],
+        linkedOrder: null,
+        highlightedId: null,
+        returns: {},
+        query: '',
+        page: 1,
+        nextPage: null,
+      },
+    });
   });
 
   it('returns 401 JSON without querying orders when admin session is missing or invalid', async () => {
@@ -93,5 +110,45 @@ describe('GET /api/admin/orders', () => {
     expect(res.status).toBe(500);
     const body = (await res.json()) as { success: boolean; error: string };
     expect(body).toEqual({ success: false, error: 'Failed to load orders' });
+  });
+
+  it('routes ?view=cancelled to readCancelledOrders with q, page, order, orderId, today', async () => {
+    const cancelledPayload = {
+      orders: [{ id: 'cancel-1', friendly_id: 'G4B-42' }],
+      linkedOrder: null,
+      highlightedId: 'cancel-1',
+      returns: {},
+      query: 'Asha',
+      page: 2,
+      nextPage: null,
+    };
+    hoisted.readCancelledOrders.mockResolvedValueOnce({ success: true, data: cancelledPayload });
+
+    const res = await GET(
+      makeRequest('view=cancelled&q=Asha&page=2&order=G4B-42&orderId=cancel-1&today=1'),
+    );
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ success: true, data: cancelledPayload });
+    expect(hoisted.readOwnerOrders).not.toHaveBeenCalled();
+    expect(hoisted.readCancelledOrders).toHaveBeenCalledWith({
+      query: 'Asha',
+      page: '2',
+      order: 'G4B-42',
+      orderId: 'cancel-1',
+      today: true,
+    });
+  });
+
+  it('returns 500 without leaking DB internals when readCancelledOrders fails', async () => {
+    hoisted.readCancelledOrders.mockResolvedValueOnce({
+      success: false,
+      error: 'Could not load cancelled orders',
+    });
+
+    const res = await GET(makeRequest('view=cancelled'));
+
+    expect(res.status).toBe(500);
+    await expect(res.json()).resolves.toEqual({ success: false, error: 'Failed to load orders' });
   });
 });
