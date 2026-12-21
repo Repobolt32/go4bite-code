@@ -212,5 +212,48 @@ describe('settingsActions', () => {
       expect(result.error).toMatch(/return pay toggle/i);
       expect(mocks.mockUpdate).not.toHaveBeenCalled();
     });
+
+    it('saves valid peak pay settings and revalidates tags and paths', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      const result = await updateAppSettings({
+        peak_pay_enabled: true,
+        peak_pay_start: '19:00',
+        peak_pay_end: '22:00',
+        peak_pay_amount: 15,
+      });
+      expect(result.success).toBe(true);
+      expect(mocks.mockUpdate.mock.calls[0][0]).toMatchObject({
+        peak_pay_enabled: true,
+        peak_pay_start: '19:00',
+        peak_pay_end: '22:00',
+        peak_pay_amount: 15,
+      });
+      expect(revalidateTag).toHaveBeenCalledWith('delivery-fee', { expire: 0 });
+      expect(revalidateTag).toHaveBeenCalledWith('settings', { expire: 0 });
+      expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
+    });
+
+    it('rejects invalid peak pay windows and amounts before any DB write', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      const invalidPayloads = [
+        { peak_pay_enabled: true, peak_pay_start: null, peak_pay_end: '22:00', peak_pay_amount: 15 },
+        { peak_pay_enabled: true, peak_pay_start: '19:00', peak_pay_end: null, peak_pay_amount: 15 },
+        { peak_pay_enabled: true, peak_pay_start: null, peak_pay_end: null, peak_pay_amount: 15 },
+        { peak_pay_enabled: true, peak_pay_start: '22:00', peak_pay_end: '19:00', peak_pay_amount: 15 },
+        { peak_pay_enabled: true, peak_pay_start: '19:00', peak_pay_end: '19:00', peak_pay_amount: 15 },
+        { peak_pay_enabled: true, peak_pay_start: '19:00', peak_pay_end: '24:00', peak_pay_amount: 15 },
+        { peak_pay_enabled: true, peak_pay_start: '19:00', peak_pay_end: '22:00', peak_pay_amount: 0 },
+        { peak_pay_enabled: true, peak_pay_start: '19:00', peak_pay_end: '22:00', peak_pay_amount: 1001 },
+        { peak_pay_enabled: true, peak_pay_start: '19:00', peak_pay_end: '22:00', peak_pay_amount: 12.5 },
+        { peak_pay_enabled: 'yes' as unknown as boolean },
+      ];
+      for (const payload of invalidPayloads) {
+        const result = await updateAppSettings(payload);
+        expect(result.success).toBe(false);
+        expect(result.error).toBeTruthy();
+      }
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
   });
 });

@@ -326,14 +326,22 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   if (order.distance_km != null && order.duration_seconds != null) {
     distanceKm = order.distance_km;
     durationSeconds = order.duration_seconds;
-    if (earning === null) earning = calculateTripPayout(distanceKm, payoutConfig).total;
+    if (earning === null) {
+      earning = calculateTripPayout(distanceKm, payoutConfig, {
+        placedAt: order.created_at ?? undefined,
+      }).total;
+    }
   } else if (order.lat != null && order.lng != null) {
     // BUG-060: estimate, never a blocking Google call.
     const { lat: restoLat, lng: restoLng } = getRestoCoordinates();
     const est = estimateRoadRoute({ lat: restoLat, lng: restoLng }, { lat: order.lat, lng: order.lng });
     distanceKm = est.distanceKm;
     durationSeconds = est.durationSeconds;
-    if (earning === null) earning = calculateTripPayout(distanceKm, payoutConfig).total;
+    if (earning === null) {
+      earning = calculateTripPayout(distanceKm, payoutConfig, {
+        placedAt: order.created_at ?? undefined,
+      }).total;
+    }
   }
 
   if (earning === null) {

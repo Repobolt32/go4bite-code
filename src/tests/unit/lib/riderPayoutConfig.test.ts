@@ -27,13 +27,17 @@ describe('getRiderPayoutConfig', () => {
     mocks.mockEq.mockReturnValue({ maybeSingle: mocks.mockMaybeSingle });
   });
 
-  it('reads the unified and return pay columns from app_settings id=global', async () => {
+  it('reads the unified, return pay, and peak pay columns from app_settings id=global', async () => {
     mocks.mockMaybeSingle.mockResolvedValue({
       data: {
         delivery_flat_upto_2_km: 25,
         delivery_per_km_above_2: 15,
         return_pay_enabled: true,
         return_pay_per_km: 5,
+        peak_pay_enabled: true,
+        peak_pay_start: '19:00',
+        peak_pay_end: '22:00',
+        peak_pay_amount: 15,
       },
       error: null,
     });
@@ -43,10 +47,14 @@ describe('getRiderPayoutConfig', () => {
       perKmAbove2: 15,
       returnPayEnabled: true,
       returnPayPerKm: 5,
+      peakPayEnabled: true,
+      peakPayStart: '19:00',
+      peakPayEnd: '22:00',
+      peakPayAmount: 15,
     });
     expect(mocks.mockFrom).toHaveBeenCalledWith('app_settings');
     expect(mocks.mockSelect).toHaveBeenCalledWith(
-      'delivery_flat_upto_2_km, delivery_per_km_above_2, return_pay_enabled, return_pay_per_km',
+      'delivery_flat_upto_2_km, delivery_per_km_above_2, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount',
     );
     expect(mocks.mockEq).toHaveBeenCalledWith('id', 'global');
   });
@@ -67,6 +75,37 @@ describe('getRiderPayoutConfig', () => {
       perKmAbove2: 15,
       returnPayEnabled: false,
       returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    });
+  });
+
+  it('falls back safely to peak pay off when stored peak window is invalid', async () => {
+    mocks.mockMaybeSingle.mockResolvedValue({
+      data: {
+        delivery_flat_upto_2_km: 25,
+        delivery_per_km_above_2: 15,
+        return_pay_enabled: true,
+        return_pay_per_km: 4,
+        peak_pay_enabled: true,
+        peak_pay_start: '22:00',
+        peak_pay_end: '19:00',
+        peak_pay_amount: 15,
+      },
+      error: null,
+    });
+
+    await expect(getRiderPayoutConfig()).resolves.toEqual({
+      flatUpTo2Km: 25,
+      perKmAbove2: 15,
+      returnPayEnabled: true,
+      returnPayPerKm: 4,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
     });
   });
 

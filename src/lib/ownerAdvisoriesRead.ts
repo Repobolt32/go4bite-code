@@ -40,10 +40,11 @@ export interface BatchOrderRow {
   prep_deadline: string | null;
   rider_accepted_at: string | null;
   food_ready_at: string | null;
+  rider_peak_pay?: number | null;
 }
 
 export const BATCH_ORDER_COLS =
-  'id, order_status, rider_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, rider_accepted_at, food_ready_at';
+  'id, order_status, rider_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, rider_accepted_at, food_ready_at, rider_peak_pay';
 
 export function toBatchableOrder(row: BatchOrderRow): BatchableOrder {
   return {
@@ -326,6 +327,12 @@ export async function readLostBatchAlerts(
       const firstIsA = verdict.firstIsA !== false;
       const distFirst = firstIsA ? verdict.distA : verdict.distB;
       const distSecond = firstIsA ? verdict.distB : verdict.distA;
+      const rowA = heldRowById.get(p.orderA.id);
+      const rowB = heldRowById.get(p.orderB.id);
+      const peakA = Number(rowA?.rider_peak_pay ?? 0);
+      const peakB = Number(rowB?.rider_peak_pay ?? 0);
+      const peakFirst = firstIsA ? peakA : peakB;
+      const peakSecond = firstIsA ? peakB : peakA;
       alerts.push({
         kind: 'merge',
         riderId,
@@ -333,9 +340,12 @@ export async function readLostBatchAlerts(
         orderAId: p.orderA.id,
         orderBId: p.orderB.id,
         tripKm: Math.round(verdict.tripKm * 100) / 100,
-        soloA: calculateTripPayout(verdict.distA, payoutConfig).total,
-        soloB: calculateTripPayout(verdict.distB, payoutConfig).total,
-        tripEarning: priceTrip(distFirst, distSecond, payoutConfig).tripEarning,
+        soloA: calculateTripPayout(verdict.distA, payoutConfig, { frozenPeakPay: peakA }).total,
+        soloB: calculateTripPayout(verdict.distB, payoutConfig, { frozenPeakPay: peakB }).total,
+        tripEarning: priceTrip(distFirst, distSecond, payoutConfig, {
+          peakPayA: peakFirst,
+          peakPayB: peakSecond,
+        }).tripEarning,
       });
     }
     return { success: true, data: alerts };

@@ -179,7 +179,8 @@ type ComputedOrderPricing =
 
 async function computeOrderPricing(
   input: OrderInput,
-  restaurantId?: string | null
+  restaurantId?: string | null,
+  placedAt: Date = new Date()
 ): Promise<ComputedOrderPricing> {
   let resolvedRestaurantId = restaurantId;
   if (resolvedRestaurantId === undefined) {
@@ -209,7 +210,7 @@ async function computeOrderPricing(
     supabaseAdmin.from('restaurant_settings').select('min_order_amount, open_time, close_time').eq('id', 1).single(),
     supabaseAdmin
       .from('app_settings')
-      .select('delivery_enabled, max_delivery_radius, delivery_flat_upto_2_km, delivery_per_km_above_2, return_pay_enabled, return_pay_per_km')
+      .select('delivery_enabled, max_delivery_radius, delivery_flat_upto_2_km, delivery_per_km_above_2, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount')
       .eq('id', 'global')
       .single(),
     profilePromise,
@@ -346,7 +347,7 @@ async function computeOrderPricing(
   }
 
   const preDiscountDeliveryFee = calculateDeliveryFee(distanceKm, feeConfig);
-  const riderTripPayout = calculateTripPayout(distanceKm, payoutConfig);
+  const riderTripPayout = calculateTripPayout(distanceKm, payoutConfig, { placedAt });
 
   // Enforce max delivery radius
   if (appSettings?.max_delivery_radius && distanceKm > appSettings.max_delivery_radius) {
@@ -610,6 +611,7 @@ export async function createOrder(input: OrderInput) {
       rider_earning: pricing.riderTripPayout.total,
       rider_base_pay: pricing.riderTripPayout.basePay,
       rider_return_pay: pricing.riderTripPayout.returnPay,
+      rider_peak_pay: pricing.riderTripPayout.peakPay,
       applied_offers: pricing.appliedOffers.length > 0 ? pricing.appliedOffers : null,
       idempotency_key: input.idempotency_key?.trim() || null,
       restaurant_id: restaurantId,
@@ -1155,7 +1157,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
 
     const { data: order, error: fetchError } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, paid_at, rider_id, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate, rider_earning, rider_base_pay, rider_return_pay')
+      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, paid_at, rider_id, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay')
       .eq('id', orderId)
       .single();
 

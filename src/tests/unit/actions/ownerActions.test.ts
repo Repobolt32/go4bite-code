@@ -1883,6 +1883,50 @@ describe('ownerActions', () => {
         }),
       );
     });
+
+    it('preserves each order frozen rider_peak_pay on combineAndDispatch when peak pay is off', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        flatUpTo2Km: 20,
+        perKmAbove2: 12,
+        returnPayEnabled: true,
+        returnPayPerKm: 3,
+        peakPayEnabled: false,
+        peakPayStart: null,
+        peakPayEnd: null,
+        peakPayAmount: 0,
+      });
+      const orderAFar = { ...orderARow, lat: 24.85, lng: 85.07, distance_km: 3.3, rider_peak_pay: 20 };
+      const orderBNear = { ...orderBRow, lat: 24.791, lng: 85.012, distance_km: 1.5, rider_peak_pay: 15 };
+      mocks.mockSingle
+        .mockResolvedValueOnce({ data: orderAFar, error: null })
+        .mockResolvedValueOnce({ data: orderBNear, error: null })
+        .mockResolvedValueOnce({ data: riderRow, error: null });
+      tripMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce({
+        ...tripRoute,
+        distanceKm: 3.0,
+        durationSeconds: 600,
+      });
+      mocks.mockRpc.mockResolvedValueOnce({ error: null });
+      mocks.mockIn.mockResolvedValueOnce({ error: null });
+
+      const result = await combineAndDispatch(ORDER_A_ID, ORDER_B_ID);
+      expect(result.success).toBe(true);
+      // B (1.5 km, stop 1): base 20 + return 0 + peak 15 = 35
+      // A (3.3 km, stop 2): base 40 + return 10 + peak 20 = 70
+      expect(mocks.mockRpc).toHaveBeenCalledWith(
+        'join_batch',
+        expect.objectContaining({
+          p_order_a_id: ORDER_B_ID,
+          p_order_b_id: ORDER_A_ID,
+          p_earning_a: 35,
+          p_earning_b: 70,
+          p_base_pay_a: 20,
+          p_return_pay_a: 0,
+          p_base_pay_b: 40,
+          p_return_pay_b: 10,
+        }),
+      );
+    });
   });
 
   describe('getLostBatchAlerts', () => {

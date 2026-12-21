@@ -8,7 +8,7 @@ import { logger } from '@/lib/logger';
 import { getClientIp } from '@/lib/clientIp';
 import { rateLimit } from '@/lib/rateLimit';
 import { validateDeliveryFeeConfig } from '@/lib/deliveryFee';
-import { validateReturnPayConfig } from '@/lib/riderPayout';
+import { validatePeakPayConfig, validateReturnPayConfig } from '@/lib/riderPayout';
 
 export async function getAppSettings() {
   // BUG-002: public-by-design read (anonymous checkout needs delivery_enabled +
@@ -43,6 +43,10 @@ export async function updateAppSettings(updates: {
   delivery_per_km_above_2?: number;
   return_pay_enabled?: boolean;
   return_pay_per_km?: number;
+  peak_pay_enabled?: boolean;
+  peak_pay_start?: string | null;
+  peak_pay_end?: string | null;
+  peak_pay_amount?: number;
 }) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
@@ -87,9 +91,29 @@ export async function updateAppSettings(updates: {
     if (returnPayError) return { success: false, error: returnPayError };
   }
 
+  const dbUpdates: Record<string, unknown> = { ...updates, updated_at: new Date().toISOString() };
+  const hasPeakFields =
+    updates.peak_pay_enabled !== undefined ||
+    updates.peak_pay_start !== undefined ||
+    updates.peak_pay_end !== undefined ||
+    updates.peak_pay_amount !== undefined;
+  if (hasPeakFields) {
+    const normalizedStart = updates.peak_pay_start === '' ? null : (updates.peak_pay_start ?? null);
+    const normalizedEnd = updates.peak_pay_end === '' ? null : (updates.peak_pay_end ?? null);
+    const peakPayError = validatePeakPayConfig({
+      peakPayEnabled: (updates.peak_pay_enabled ?? false) as boolean,
+      peakPayStart: normalizedStart,
+      peakPayEnd: normalizedEnd,
+      peakPayAmount: updates.peak_pay_amount ?? 0,
+    });
+    if (peakPayError) return { success: false, error: peakPayError };
+    if (updates.peak_pay_start !== undefined) dbUpdates.peak_pay_start = normalizedStart;
+    if (updates.peak_pay_end !== undefined) dbUpdates.peak_pay_end = normalizedEnd;
+  }
+
   const { error } = await supabaseAdmin
     .from('app_settings')
-    .update({ ...updates, updated_at: new Date().toISOString() })
+    .update(dbUpdates)
     .eq('id', 'global');
 
   if (error) {

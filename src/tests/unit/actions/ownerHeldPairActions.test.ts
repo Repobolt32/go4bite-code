@@ -235,6 +235,44 @@ describe('getLostBatchAlerts', () => {
     expect(result.data![0].tripKm).toBeGreaterThan(0);
   });
 
+  it('preserves each order frozen rider_peak_pay in lost-batch alert solo and trip totals', async () => {
+    vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+      flatUpTo2Km: 20,
+      perKmAbove2: 12,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    });
+    const peakA = { ...heldRowA, rider_peak_pay: 15 };
+    const peakB = { ...heldRowB, distance_km: 3.3, rider_peak_pay: 20 };
+    mocks.mockFrom
+      .mockReturnValueOnce(heldChain([peakA, peakB]))
+      .mockReturnValueOnce(ridersChain([activeRiderRow]));
+    const resto = { lat: 24.79, lng: 85.01 };
+    const first = { lat: 24.8, lng: 85.02 };
+    const second = { lat: 24.806, lng: 85.026 };
+    const m = new Map<string, { distanceKm: number; durationSeconds: number }>();
+    m.set(matrixLegKey(resto, first), { distanceKm: 1.5, durationSeconds: Math.round(1.5 / 22 * 3600) });
+    m.set(matrixLegKey(first, second), { distanceKm: 1.0, durationSeconds: Math.round(1.0 / 22 * 3600) });
+    m.set(matrixLegKey(resto, second), { distanceKm: 3.3, durationSeconds: Math.round(3.3 / 22 * 3600) });
+    tripMocks.getGoogleMapsRouteMatrixData.mockResolvedValueOnce(m);
+
+    const result = await getLostBatchAlerts();
+    expect(result.success).toBe(true);
+    expect(result.data).toHaveLength(1);
+    // Stop 1 (A, 1.5 km): solo = 20 + 5 + 15 = 40; trip stop 1 = 20 + 0 + 15 = 35
+    // Stop 2 (B, 3.3 km): solo = 40 + 10 + 20 = 70; trip stop 2 = 40 + 10 + 20 = 70
+    // tripEarning = 35 + 70 = 105
+    expect(result.data![0]).toMatchObject({
+      soloA: 40,
+      soloB: 70,
+      tripEarning: 105,
+    });
+  });
+
   it('should suppress held pairs when trip ETA misses stop-2 promise', async () => {
     const farHeldB = {
       ...heldRowB,
@@ -490,6 +528,46 @@ describe('combineHeldPair', () => {
         p_stop_order: [ORDER_B_ID, ORDER_A_ID],
         p_earning_a: 20,
         p_earning_b: 50,
+        p_base_pay_a: 20,
+        p_return_pay_a: 0,
+        p_base_pay_b: 40,
+        p_return_pay_b: 10,
+      }),
+    );
+  });
+
+  it('preserves each held order frozen rider_peak_pay across combineHeldPair even when peak pay is off', async () => {
+    vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+      flatUpTo2Km: 20,
+      perKmAbove2: 12,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    });
+    const farA = { ...heldRowA, lat: 24.85, lng: 85.07, distance_km: 3.3, duration_seconds: 480, rider_peak_pay: 20 };
+    const nearB = { ...heldRowB, lat: 24.791, lng: 85.012, distance_km: 1.5, duration_seconds: 240, rider_peak_pay: 15 };
+    mocks.mockSingle
+      .mockResolvedValueOnce({ data: farA, error: null })
+      .mockResolvedValueOnce({ data: nearB, error: null })
+      .mockResolvedValueOnce({ data: activeRiderRow, error: null });
+    tripMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce({ distanceKm: 3.0, durationSeconds: 400, polyline: null });
+    mocks.mockRpc.mockResolvedValueOnce({ error: null });
+
+    const result = await combineHeldPair(ORDER_A_ID, ORDER_B_ID);
+    expect(result.success).toBe(true);
+
+    // Stop 1 (B, 1.5 km): base 20 + return 0 + frozen peak 15 = 35
+    // Stop 2 (A, 3.3 km): base 40 + return 10 + frozen peak 20 = 70
+    expect(mocks.mockRpc).toHaveBeenCalledWith(
+      'join_batch_held_pair',
+      expect.objectContaining({
+        p_order_a_id: ORDER_B_ID,
+        p_order_b_id: ORDER_A_ID,
+        p_earning_a: 35,
+        p_earning_b: 70,
         p_base_pay_a: 20,
         p_return_pay_a: 0,
         p_base_pay_b: 40,

@@ -223,6 +223,10 @@ export type Database = {
           delivery_per_km_above_2: number
           id: string
           max_delivery_radius: number | null
+          peak_pay_amount: number
+          peak_pay_enabled: boolean
+          peak_pay_end: string | null
+          peak_pay_start: string | null
           rating_display_threshold: number
           resto_lat: number | null
           resto_lng: number | null
@@ -244,6 +248,10 @@ export type Database = {
           delivery_per_km_above_2?: number
           id?: string
           max_delivery_radius?: number | null
+          peak_pay_amount?: number
+          peak_pay_enabled?: boolean
+          peak_pay_end?: string | null
+          peak_pay_start?: string | null
           rating_display_threshold?: number
           resto_lat?: number | null
           resto_lng?: number | null
@@ -265,6 +273,10 @@ export type Database = {
           delivery_per_km_above_2?: number
           id?: string
           max_delivery_radius?: number | null
+          peak_pay_amount?: number
+          peak_pay_enabled?: boolean
+          peak_pay_end?: string | null
+          peak_pay_start?: string | null
           rating_display_threshold?: number
           resto_lat?: number | null
           resto_lng?: number | null
@@ -891,6 +903,7 @@ export type Database = {
           rider_accepted_at: string | null
           rider_base_pay: number | null
           rider_earning: number | null
+          rider_peak_pay: number | null
           rider_return_pay: number | null
           rider_id: string | null
           rider_phone: string | null
@@ -969,6 +982,7 @@ export type Database = {
           rider_accepted_at?: string | null
           rider_base_pay?: number | null
           rider_earning?: number | null
+          rider_peak_pay?: number | null
           rider_return_pay?: number | null
           rider_id?: string | null
           rider_phone?: string | null
@@ -1047,6 +1061,7 @@ export type Database = {
           rider_accepted_at?: string | null
           rider_base_pay?: number | null
           rider_earning?: number | null
+          rider_peak_pay?: number | null
           rider_return_pay?: number | null
           rider_id?: string | null
           rider_phone?: string | null

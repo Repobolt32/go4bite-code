@@ -49,7 +49,7 @@ export default function DeliverySettingsForm() {
     return () => { cancelled = true; };
   }, []);
 
-  const setNumericField = (key: 'flatUpTo2Km' | 'perKmAbove2' | 'returnPayPerKm') => (
+  const setNumericField = (key: 'flatUpTo2Km' | 'perKmAbove2' | 'returnPayPerKm' | 'peakPayAmount') => (
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
     const raw = event.target.value;
@@ -83,6 +83,10 @@ export default function DeliverySettingsForm() {
         delivery_per_km_above_2: config.perKmAbove2,
         return_pay_enabled: config.returnPayEnabled,
         return_pay_per_km: config.returnPayPerKm,
+        peak_pay_enabled: config.peakPayEnabled,
+        peak_pay_start: config.peakPayStart || null,
+        peak_pay_end: config.peakPayEnd || null,
+        peak_pay_amount: config.peakPayAmount,
       });
       if (!feeRes.success) { setError(feeRes.error ?? 'Failed to save delivery settings'); return; }
       const hoursRes = await updateOperatingHours(openNorm || null, closeNorm || null);
@@ -102,10 +106,21 @@ export default function DeliverySettingsForm() {
     Number.isFinite(config.perKmAbove2) &&
     config.perKmAbove2 > 0 &&
     (!config.returnPayEnabled || (Number.isFinite(config.returnPayPerKm) && config.returnPayPerKm >= 1));
+  const previewPeakPay =
+    config.peakPayEnabled &&
+    Number.isInteger(config.peakPayAmount) &&
+    config.peakPayAmount >= 1 &&
+    config.peakPayAmount <= 1000
+      ? config.peakPayAmount
+      : 0;
   const preview2KmFee = previewValid ? calculateDeliveryFee(2, config) : null;
-  const preview2KmTrip = previewValid ? calculateTripPayout(2, config) : null;
+  const preview2KmTrip = previewValid
+    ? calculateTripPayout(2, config, { frozenPeakPay: previewPeakPay })
+    : null;
   const preview33KmFee = previewValid ? calculateDeliveryFee(3.3, config) : null;
-  const preview33KmTrip = previewValid ? calculateTripPayout(3.3, config) : null;
+  const preview33KmTrip = previewValid
+    ? calculateTripPayout(3.3, config, { frozenPeakPay: previewPeakPay })
+    : null;
 
   return (
     <form onSubmit={handleSubmit} noValidate className="max-w-xl space-y-4 bg-white p-6 rounded-2xl border border-slate-200">
@@ -192,6 +207,65 @@ export default function DeliverySettingsForm() {
         </label>
       </div>
 
+      <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+        <label className="flex items-center justify-between gap-3 cursor-pointer">
+          <div>
+            <span className="block text-xs font-bold uppercase text-slate-700">Enable peak pay</span>
+            <span className="block text-xs text-slate-500">
+              Add a fixed bonus per order placed inside one daily IST peak window.
+            </span>
+          </div>
+          <input
+            aria-label="Enable peak pay"
+            type="checkbox"
+            checked={config.peakPayEnabled}
+            onChange={(e) => setConfig((prev) => ({ ...prev, peakPayEnabled: e.target.checked }))}
+            disabled={controlsDisabled}
+            className="h-5 w-5 rounded border-slate-300 text-primary focus:ring-primary"
+          />
+        </label>
+
+        <div className="grid grid-cols-2 gap-4">
+          <label className="block text-xs font-bold uppercase text-slate-500">
+            Peak pay start time
+            <input
+              aria-label="Peak pay start time"
+              type="time"
+              value={config.peakPayStart ?? ''}
+              onChange={(e) => setConfig((prev) => ({ ...prev, peakPayStart: e.target.value || null }))}
+              disabled={controlsDisabled}
+              className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
+            />
+          </label>
+          <label className="block text-xs font-bold uppercase text-slate-500">
+            Peak pay end time
+            <input
+              aria-label="Peak pay end time"
+              type="time"
+              value={config.peakPayEnd ?? ''}
+              onChange={(e) => setConfig((prev) => ({ ...prev, peakPayEnd: e.target.value || null }))}
+              disabled={controlsDisabled}
+              className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
+            />
+          </label>
+        </div>
+
+        <label className="block text-xs font-bold uppercase text-slate-500">
+          Peak pay amount (₹/order)
+          <input
+            aria-label="Peak pay amount (₹/order)"
+            type="number"
+            min={0}
+            max={1000}
+            step={1}
+            value={Number.isNaN(config.peakPayAmount) ? '' : config.peakPayAmount}
+            onChange={setNumericField('peakPayAmount')}
+            disabled={controlsDisabled}
+            className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
+          />
+        </label>
+      </div>
+
       {preview2KmFee !== null && preview2KmTrip !== null && preview33KmFee !== null && preview33KmTrip !== null && (
         <div
           data-testid="delivery-rate-preview"
@@ -200,11 +274,11 @@ export default function DeliverySettingsForm() {
           <p className="font-semibold text-slate-900 text-xs uppercase tracking-wide">Live preview</p>
           <p>
             <span className="font-medium">2 km:</span> Customer pays ₹{preview2KmFee} · Rider earns ₹{preview2KmTrip.total}{' '}
-            (Base ₹{preview2KmTrip.basePay} + Return ₹{preview2KmTrip.returnPay})
+            (Base ₹{preview2KmTrip.basePay} + Return ₹{preview2KmTrip.returnPay} + Peak ₹{preview2KmTrip.peakPay})
           </p>
           <p>
             <span className="font-medium">3.3 km:</span> Customer pays ₹{preview33KmFee} · Rider earns ₹{preview33KmTrip.total}{' '}
-            (Base ₹{preview33KmTrip.basePay} + Return ₹{preview33KmTrip.returnPay})
+            (Base ₹{preview33KmTrip.basePay} + Return ₹{preview33KmTrip.returnPay} + Peak ₹{preview33KmTrip.peakPay})
           </p>
         </div>
       )}

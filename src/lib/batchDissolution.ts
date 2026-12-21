@@ -12,6 +12,7 @@ interface BatchMember {
   distance_km: number | null;
   lat: number | null;
   lng: number | null;
+  rider_peak_pay?: number | null;
 }
 
 interface SoloMetrics {
@@ -57,7 +58,8 @@ async function soloMetrics(member: BatchMember): Promise<SoloMetrics> {
   let returnPay: number | null = null;
   if (Number.isFinite(distanceKm) && distanceKm > 0) {
     try {
-      const payout = calculateTripPayout(distanceKm, await getRiderPayoutConfig());
+      const frozenPeakPay = Number(member.rider_peak_pay ?? 0);
+      const payout = calculateTripPayout(distanceKm, await getRiderPayoutConfig(), { frozenPeakPay });
       earning = payout.total;
       basePay = payout.basePay;
       returnPay = payout.returnPay;
@@ -95,7 +97,7 @@ export async function dissolveBatchForOrder(
   try {
     const { data, error } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, distance_km, lat, lng')
+      .select('id, order_status, distance_km, lat, lng, rider_peak_pay')
       .eq('batch_id', batchId);
 
     if (error) {

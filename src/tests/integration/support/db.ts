@@ -157,6 +157,7 @@ export interface SeedOrderInput {
   riderEarning?: number | null;
   riderBasePay?: number | null;
   riderReturnPay?: number | null;
+  riderPeakPay?: number | null;
   createdAt?: string;
   updatedAt?: string;
   paidAt?: string | null;
@@ -200,6 +201,7 @@ export async function seedOrder(input: SeedOrderInput): Promise<string> {
     rider_earning: input.riderEarning ?? null,
     rider_base_pay: input.riderBasePay ?? null,
     rider_return_pay: input.riderReturnPay ?? null,
+    rider_peak_pay: input.riderPeakPay ?? null,
     delivery_code_required: input.withDeliveryCode ? false : (input.deliveryCodeRequired ?? false),
     created_at: input.createdAt ?? nowIso,
     updated_at: input.updatedAt ?? nowIso,

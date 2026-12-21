@@ -120,6 +120,10 @@ function setupOrderDb(opts: {
   rate: number;
   returnPayEnabled: boolean;
   returnPayPerKm: number;
+  peakPayEnabled?: boolean;
+  peakPayStart?: string | null;
+  peakPayEnd?: string | null;
+  peakPayAmount?: number;
   offers?: Array<{ id: string; type: string; config: Record<string, unknown>; active: boolean }>;
 }) {
   mocks.mockFrom.mockImplementation((table: string) => {
@@ -157,6 +161,10 @@ function setupOrderDb(opts: {
                 delivery_per_km_above_2: opts.rate,
                 return_pay_enabled: opts.returnPayEnabled,
                 return_pay_per_km: opts.returnPayPerKm,
+                peak_pay_enabled: opts.peakPayEnabled ?? false,
+                peak_pay_start: opts.peakPayStart ?? null,
+                peak_pay_end: opts.peakPayEnd ?? null,
+                peak_pay_amount: opts.peakPayAmount ?? 0,
               },
               error: null,
             }),
@@ -245,6 +253,47 @@ describe('Ticket #178 solo order placement freeze', () => {
     expect(payload.rider_return_pay).toBe(10);
     expect(payload.rider_earning).toBe(50);
   });
+
+  it('freezes peak pay when placed inside IST window (start inclusive) without changing customer delivery_fee, and zeroes outside (end exclusive)', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.mockRoute.mockResolvedValue({ distanceKm: 3.3, durationSeconds: 600 });
+      setupOrderDb({
+        flat: 20,
+        rate: 12,
+        returnPayEnabled: true,
+        returnPayPerKm: 3,
+        peakPayEnabled: true,
+        peakPayStart: '19:00',
+        peakPayEnd: '21:00',
+        peakPayAmount: 15,
+      });
+
+      // Exact start: 19:00:00 IST = 13:30:00Z -> peak pay applies
+      vi.setSystemTime(new Date('2026-12-22T13:30:00.000Z'));
+      const inRes = await createOrder(BASE_INPUT);
+      expect(inRes.success).toBe(true);
+      const inPayload = mocks.mockRpc.mock.calls[0][1].p_order;
+      expect(inPayload.delivery_fee).toBe(40);
+      expect(inPayload.rider_base_pay).toBe(40);
+      expect(inPayload.rider_return_pay).toBe(10);
+      expect(inPayload.rider_peak_pay).toBe(15);
+      expect(inPayload.rider_earning).toBe(65);
+
+      // Exact end: 21:00:00 IST = 15:30:00Z -> end exclusive, peak pay = 0
+      vi.setSystemTime(new Date('2026-12-22T15:30:00.000Z'));
+      const outRes = await createOrder(BASE_INPUT);
+      expect(outRes.success).toBe(true);
+      const outPayload = mocks.mockRpc.mock.calls[1][1].p_order;
+      expect(outPayload.delivery_fee).toBe(40);
+      expect(outPayload.rider_base_pay).toBe(40);
+      expect(outPayload.rider_return_pay).toBe(10);
+      expect(outPayload.rider_peak_pay).toBe(0);
+      expect(outPayload.rider_earning).toBe(50);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('Ticket #178 delivery credit and legacy fallback', () => {
@@ -253,7 +302,10 @@ describe('Ticket #178 delivery credit and legacy fallback', () => {
     clearTripRouteCaches();
   });
 
-  function setupAcceptMocks(storedEarning: number | null) {
+  function setupAcceptMocks(
+    storedEarning: number | null,
+    createdAtIso: string = new Date().toISOString(),
+  ) {
     let capturedUpdate: Record<string, unknown> | null = null;
     const updateMock = vi.fn((payload: Record<string, unknown>) => {
       capturedUpdate = payload;
@@ -281,7 +333,7 @@ describe('Ticket #178 delivery credit and legacy fallback', () => {
                 lat: 24.83,
                 lng: 85.01,
                 prep_deadline: null,
-                created_at: new Date().toISOString(),
+                created_at: createdAtIso,
                 rider_earning: storedEarning,
               },
               error: null,
@@ -318,18 +370,30 @@ describe('Ticket #178 delivery credit and legacy fallback', () => {
     expect(getCaptured()).toMatchObject({ rider_earning: 50 });
   });
 
-  it('acceptOrder falls back to calculateTripPayout when stored rider_earning is null', async () => {
-    mocks.mockPayoutConfig.mockResolvedValue({
-      flatUpTo2Km: 20,
-      perKmAbove2: 12,
-      returnPayEnabled: true,
-      returnPayPerKm: 3,
-    });
-    const getCaptured = setupAcceptMocks(null);
+  it('acceptOrder falls back to calculateTripPayout using order created_at when stored rider_earning is null', async () => {
+    vi.useFakeTimers();
+    try {
+      // Current time is OUTSIDE peak window (21:05 IST), but order was placed 10 min earlier INSIDE (20:55 IST)
+      vi.setSystemTime(new Date('2026-12-22T15:35:00.000Z'));
+      mocks.mockPayoutConfig.mockResolvedValue({
+        flatUpTo2Km: 20,
+        perKmAbove2: 12,
+        returnPayEnabled: true,
+        returnPayPerKm: 3,
+        peakPayEnabled: true,
+        peakPayStart: '19:00',
+        peakPayEnd: '21:00',
+        peakPayAmount: 15,
+      });
+      const getCaptured = setupAcceptMocks(null, '2026-12-22T15:25:00.000Z');
 
-    const res = await acceptOrder('valid-token', ORDER_ID, RIDER_ID);
-    expect(res.success).toBe(true);
-    expect(getCaptured()).toMatchObject({ rider_earning: 50 });
+      const res = await acceptOrder('valid-token', ORDER_ID, RIDER_ID);
+      expect(res.success).toBe(true);
+      // base 40 + return 10 + peak 15 = 65
+      expect(getCaptured()).toMatchObject({ rider_earning: 65 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('markOrderAsDeliveredRider credits stored rider_earning and falls back to calculateTripPayout when null', async () => {
@@ -507,9 +571,10 @@ describe('Ticket #178 stage-3 post-pickup cancellation strip', () => {
                 delivered_at: null,
                 tax_amount: 0,
                 tax_rate: 0,
-                rider_earning: 50,
+                rider_earning: 65,
                 rider_base_pay: 40,
                 rider_return_pay: 10,
+                rider_peak_pay: 15,
               },
               error: null,
             }),
@@ -555,12 +620,13 @@ describe('Ticket #178 stage-3 post-pickup cancellation strip', () => {
       order_status: 'cancelled',
       cancellation_stage: 3,
       rider_return_pay: 0,
+      rider_peak_pay: 0,
       rider_earning: 40,
     });
     expect(capturedReturnInsert).toMatchObject({
       order_id: ORDER_ID,
       rider_id: RIDER_ID,
-      return_leg_earning: 40, // base pay only, never includes return pay
+      return_leg_earning: 40, // base pay only, never includes return pay or peak pay
     });
   });
 
@@ -679,9 +745,10 @@ describe('Ticket #178 stage-3 post-pickup cancellation strip', () => {
                 distance_km: 3.3,
                 tax_amount: 0,
                 tax_rate: 0,
-                rider_earning: 50,
+                rider_earning: 65,
                 rider_base_pay: 40,
                 rider_return_pay: 10,
+                rider_peak_pay: 15,
               },
               error: null,
             }),
@@ -725,6 +792,7 @@ describe('Ticket #178 stage-3 post-pickup cancellation strip', () => {
       order_status: 'cancelled',
       cancellation_stage: 3,
       rider_return_pay: 0,
+      rider_peak_pay: 0,
       rider_earning: 40,
     });
     expect(capturedReturnInsert).toMatchObject({

@@ -1,16 +1,25 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_RIDER_PAYOUT,
+  calculatePeakPay,
   calculateReturnPay,
   calculateRiderPayout,
   calculateTripPayout,
   hasSettlementActivity,
+  isInPeakWindow,
   payoutConfigFromRow,
   stripReturnPayOnCancel,
+  validatePeakPayConfig,
   validateRiderPayoutConfig,
   type RiderPayoutConfig,
 } from '@/lib/riderPayout';
 import { calculateDeliveryFee } from '@/lib/deliveryFee';
+
+const BASE_CONFIG: RiderPayoutConfig = {
+  ...DEFAULT_RIDER_PAYOUT,
+  returnPayEnabled: true,
+  returnPayPerKm: 5,
+};
 
 describe('calculateRiderPayout', () => {
   it('matches calculateDeliveryFee identically across distances and custom configs', () => {
@@ -20,10 +29,9 @@ describe('calculateRiderPayout', () => {
     }
 
     const config: RiderPayoutConfig = {
+      ...BASE_CONFIG,
       flatUpTo2Km: 30,
       perKmAbove2: 20,
-      returnPayEnabled: true,
-      returnPayPerKm: 5,
     };
     expect(calculateRiderPayout(1, config)).toBe(30);
     expect(calculateRiderPayout(3.3, config)).toBe(66);
@@ -52,6 +60,10 @@ describe('calculateReturnPay & calculateTripPayout', () => {
       perKmAbove2: 12,
       returnPayEnabled: false,
       returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
     });
     expect(calculateReturnPay(3.3, DEFAULT_RIDER_PAYOUT)).toBe(0);
     expect(calculateTripPayout(3.3, DEFAULT_RIDER_PAYOUT)).toEqual({
@@ -64,6 +76,7 @@ describe('calculateReturnPay & calculateTripPayout', () => {
 
   it('computes round(distance * rate) at every distance (no flat slab) when enabled', () => {
     const cfg: RiderPayoutConfig = {
+      ...DEFAULT_RIDER_PAYOUT,
       flatUpTo2Km: 20,
       perKmAbove2: 12,
       returnPayEnabled: true,
@@ -97,6 +110,78 @@ describe('calculateReturnPay & calculateTripPayout', () => {
   });
 });
 
+describe('isInPeakWindow & calculatePeakPay', () => {
+  it('evaluates IST boundaries with start inclusive and end exclusive', () => {
+    // 19:00 IST = 13:30 UTC; 21:00 IST = 15:30 UTC
+    expect(isInPeakWindow('2026-12-22T13:29:59.000Z', '19:00', '21:00')).toBe(false);
+    expect(isInPeakWindow('2026-12-22T13:30:00.000Z', '19:00', '21:00')).toBe(true);
+    expect(isInPeakWindow('2026-12-22T15:29:59.000Z', '19:00', '21:00')).toBe(true);
+    expect(isInPeakWindow('2026-12-22T15:30:00.000Z', '19:00', '21:00')).toBe(false);
+  });
+
+  it('handles midnight-adjacent IST boundaries deterministically without 24:00 quirks', () => {
+    // 00:00 IST = 18:30 UTC previous day; 23:59 IST = 18:29 UTC same day
+    expect(isInPeakWindow('2026-12-21T18:29:59.000Z', '00:00', '02:00')).toBe(false);
+    expect(isInPeakWindow('2026-12-21T18:30:00.000Z', '00:00', '02:00')).toBe(true);
+    expect(isInPeakWindow('2026-12-22T18:28:59.000Z', '22:00', '23:59')).toBe(true);
+    expect(isInPeakWindow('2026-12-22T18:29:00.000Z', '22:00', '23:59')).toBe(false);
+    expect(isInPeakWindow('2026-12-22T18:30:00.000Z', '22:00', '23:59')).toBe(false);
+  });
+
+  it('returns false on invalid or inverted windows', () => {
+    expect(isInPeakWindow('2026-12-22T14:00:00.000Z', null, null)).toBe(false);
+    expect(isInPeakWindow('2026-12-22T14:00:00.000Z', '21:00', '19:00')).toBe(false);
+    expect(isInPeakWindow('2026-12-22T14:00:00.000Z', '19:00', '19:00')).toBe(false);
+    expect(isInPeakWindow('2026-12-22T14:00:00.000Z', '19:00', '24:00')).toBe(false);
+    expect(isInPeakWindow('not-a-date', '19:00', '21:00')).toBe(false);
+  });
+
+  it('computes calculatePeakPay and calculateTripPayout inside/outside window and respects frozenPeakPay', () => {
+    const cfg: RiderPayoutConfig = {
+      ...DEFAULT_RIDER_PAYOUT,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+      peakPayEnabled: true,
+      peakPayStart: '19:00',
+      peakPayEnd: '21:00',
+      peakPayAmount: 15,
+    };
+    const insideIst = new Date('2026-12-22T14:00:00.000Z'); // 19:30 IST
+    const outsideIst = new Date('2026-12-22T16:00:00.000Z'); // 21:30 IST
+
+    expect(calculatePeakPay(cfg, insideIst)).toBe(15);
+    expect(calculatePeakPay(cfg, outsideIst)).toBe(0);
+    expect(calculatePeakPay({ ...cfg, peakPayEnabled: false }, insideIst)).toBe(0);
+
+    // 3.3 km -> base 40 + return 10 + peak 15 = 65
+    expect(calculateTripPayout(3.3, cfg, { placedAt: insideIst })).toEqual({
+      basePay: 40,
+      returnPay: 10,
+      peakPay: 15,
+      total: 65,
+    });
+    expect(calculateTripPayout(3.3, cfg, { placedAt: outsideIst })).toEqual({
+      basePay: 40,
+      returnPay: 10,
+      peakPay: 0,
+      total: 50,
+    });
+    // Frozen peak pay takes precedence over current config/window
+    expect(calculateTripPayout(3.3, { ...cfg, peakPayEnabled: false }, { frozenPeakPay: 20 })).toEqual({
+      basePay: 40,
+      returnPay: 10,
+      peakPay: 20,
+      total: 70,
+    });
+    expect(calculateTripPayout(3.3, cfg, { placedAt: insideIst, frozenPeakPay: 0, includeReturnPay: false })).toEqual({
+      basePay: 40,
+      returnPay: 0,
+      peakPay: 0,
+      total: 40,
+    });
+  });
+});
+
 describe('validateRiderPayoutConfig', () => {
   it('accepts the defaults and rejects boundary drops (2 * rate < flat)', () => {
     expect(validateRiderPayoutConfig(DEFAULT_RIDER_PAYOUT)).toBeNull();
@@ -126,25 +211,109 @@ describe('validateRiderPayoutConfig', () => {
       ).toMatch(/whole number between ₹1 and ₹1,000/i);
     }
   });
+
+  it('validates peak pay windows and amounts', () => {
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: true,
+        peakPayStart: '19:00',
+        peakPayEnd: '22:00',
+        peakPayAmount: 15,
+      }),
+    ).toBeNull();
+
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: true,
+        peakPayStart: null,
+        peakPayEnd: '22:00',
+        peakPayAmount: 15,
+      }),
+    ).toMatch(/both peak pay start and end/i);
+
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: true,
+        peakPayStart: null,
+        peakPayEnd: null,
+        peakPayAmount: 15,
+      }),
+    ).toMatch(/start and end times are required/i);
+
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: true,
+        peakPayStart: '22:00',
+        peakPayEnd: '19:00',
+        peakPayAmount: 15,
+      }),
+    ).toMatch(/after start time/i);
+
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: true,
+        peakPayStart: '19:00',
+        peakPayEnd: '19:00',
+        peakPayAmount: 15,
+      }),
+    ).toMatch(/after start time/i);
+
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: true,
+        peakPayStart: '19:00',
+        peakPayEnd: '24:00',
+        peakPayAmount: 15,
+      }),
+    ).toMatch(/HH:MM/i);
+
+    for (const badAmount of [0, -5, 10.5, 1001, Number.NaN]) {
+      expect(
+        validatePeakPayConfig({
+          peakPayEnabled: true,
+          peakPayStart: '19:00',
+          peakPayEnd: '22:00',
+          peakPayAmount: badAmount,
+        }),
+      ).toMatch(/between ₹1 and ₹1,000/i);
+    }
+
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: false,
+        peakPayStart: null,
+        peakPayEnd: null,
+        peakPayAmount: 0,
+      }),
+    ).toBeNull();
+  });
 });
 
 describe('payoutConfigFromRow', () => {
-  it('maps unified DB column names and return pay settings, falling back on invalid rows', () => {
+  it('maps unified DB column names, return pay, and peak pay settings, falling back on invalid rows', () => {
     expect(
       payoutConfigFromRow({
         delivery_flat_upto_2_km: 25,
         delivery_per_km_above_2: 15,
         return_pay_enabled: true,
         return_pay_per_km: 5,
+        peak_pay_enabled: true,
+        peak_pay_start: '19:00',
+        peak_pay_end: '22:00',
+        peak_pay_amount: 20,
       }),
     ).toEqual({
       flatUpTo2Km: 25,
       perKmAbove2: 15,
       returnPayEnabled: true,
       returnPayPerKm: 5,
+      peakPayEnabled: true,
+      peakPayStart: '19:00',
+      peakPayEnd: '22:00',
+      peakPayAmount: 20,
     });
 
-    // Legacy row without return pay columns uses safe defaults (return pay off, ₹3/km)
+    // Legacy row without return/peak pay columns uses safe defaults
     expect(
       payoutConfigFromRow({
         delivery_flat_upto_2_km: 25,
@@ -155,6 +324,10 @@ describe('payoutConfigFromRow', () => {
       perKmAbove2: 15,
       returnPayEnabled: false,
       returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
     });
 
     // Invalid return pay rate falls back safely to return pay off + ₹3/km
@@ -170,6 +343,33 @@ describe('payoutConfigFromRow', () => {
       perKmAbove2: 15,
       returnPayEnabled: false,
       returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    });
+
+    // Invalid peak pay window/amount falls back safely to peak pay off without breaking return pay
+    expect(
+      payoutConfigFromRow({
+        delivery_flat_upto_2_km: 25,
+        delivery_per_km_above_2: 15,
+        return_pay_enabled: true,
+        return_pay_per_km: 5,
+        peak_pay_enabled: true,
+        peak_pay_start: '22:00',
+        peak_pay_end: '19:00',
+        peak_pay_amount: 20,
+      }),
+    ).toEqual({
+      flatUpTo2Km: 25,
+      perKmAbove2: 15,
+      returnPayEnabled: true,
+      returnPayPerKm: 5,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
     });
 
     expect(
@@ -178,12 +378,20 @@ describe('payoutConfigFromRow', () => {
         delivery_per_km_above_2: 15,
         return_pay_enabled: true,
         return_pay_per_km: 3.5,
+        peak_pay_enabled: true,
+        peak_pay_start: '19:00',
+        peak_pay_end: '22:00',
+        peak_pay_amount: 0,
       }),
     ).toEqual({
       flatUpTo2Km: 25,
       perKmAbove2: 15,
       returnPayEnabled: false,
       returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
     });
 
     expect(payoutConfigFromRow(null)).toEqual(DEFAULT_RIDER_PAYOUT);
@@ -198,9 +406,10 @@ describe('payoutConfigFromRow', () => {
 });
 
 describe('stripReturnPayOnCancel', () => {
-  it('drops return pay and restores base pay when breakdown is present', () => {
-    expect(stripReturnPayOnCancel({ rider_base_pay: 40, rider_earning: 50 })).toEqual({
+  it('drops return pay and peak pay and restores base pay when breakdown is present', () => {
+    expect(stripReturnPayOnCancel({ rider_base_pay: 40, rider_earning: 65 })).toEqual({
       rider_return_pay: 0,
+      rider_peak_pay: 0,
       rider_earning: 40,
     });
   });
@@ -208,10 +417,12 @@ describe('stripReturnPayOnCancel', () => {
   it('treats stored payout as base pay on legacy orders without breakdown', () => {
     expect(stripReturnPayOnCancel({ rider_base_pay: null, rider_earning: 40 })).toEqual({
       rider_return_pay: 0,
+      rider_peak_pay: 0,
       rider_earning: 40,
     });
     expect(stripReturnPayOnCancel({ rider_base_pay: null, rider_earning: null })).toEqual({
       rider_return_pay: 0,
+      rider_peak_pay: 0,
     });
   });
 });

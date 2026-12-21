@@ -82,6 +82,10 @@ export async function acquireStorefrontBaseline(): Promise<() => Promise<void>> 
       delivery_per_km_above_2: TEST_DELIVERY_PER_KM_ABOVE_2,
       return_pay_enabled: false,
       return_pay_per_km: 3,
+      peak_pay_enabled: false,
+      peak_pay_start: null,
+      peak_pay_end: null,
+      peak_pay_amount: 0,
       updated_at: new Date().toISOString(),
     });
   if (appUpsertError) {

@@ -15,8 +15,10 @@ describe('priceTrip', () => {
       feeB: 40,
       basePayA: 20,
       returnPayA: 0,
+      peakPayA: 0,
       basePayB: 40,
       returnPayB: 0,
+      peakPayB: 0,
       tripDeadMiles: 0,
       tripEarning: 60,
     });
@@ -24,6 +26,7 @@ describe('priceTrip', () => {
 
   it('pays return pay only on the last stop (stop B) when return pay is enabled', () => {
     const cfg: RiderPayoutConfig = {
+      ...DEFAULT_RIDER_PAYOUT,
       flatUpTo2Km: 20,
       perKmAbove2: 12,
       returnPayEnabled: true,
@@ -36,8 +39,10 @@ describe('priceTrip', () => {
       feeB: 33,
       basePayA: 40,
       returnPayA: 0,
+      peakPayA: 0,
       basePayB: 26,
       returnPayB: 7,
+      peakPayB: 0,
       tripDeadMiles: 0,
       tripEarning: 73,
     });
@@ -45,6 +50,7 @@ describe('priceTrip', () => {
 
   it('applies return pay on a short (<= 2 km) final stop without flat-slab clamping', () => {
     const cfg: RiderPayoutConfig = {
+      ...DEFAULT_RIDER_PAYOUT,
       flatUpTo2Km: 20,
       perKmAbove2: 12,
       returnPayEnabled: true,
@@ -57,10 +63,39 @@ describe('priceTrip', () => {
       feeB: 25,
       basePayA: 40,
       returnPayA: 0,
+      peakPayA: 0,
       basePayB: 20,
       returnPayB: 5,
+      peakPayB: 0,
       tripDeadMiles: 0,
       tripEarning: 65,
+    });
+  });
+
+  it('preserves each stop frozen peak pay independently of return pay or current peak config', () => {
+    const cfg: RiderPayoutConfig = {
+      ...DEFAULT_RIDER_PAYOUT,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    };
+
+    // Stop 1: 3.3 km (base 40, return 0, frozen peak 15 => 55)
+    // Stop 2: 2.2 km (base 26, return 7, frozen peak 20 => 53)
+    expect(priceTrip(3.3, 2.2, cfg, { peakPayA: 15, peakPayB: 20 })).toEqual({
+      feeA: 55,
+      feeB: 53,
+      basePayA: 40,
+      returnPayA: 0,
+      peakPayA: 15,
+      basePayB: 26,
+      returnPayB: 7,
+      peakPayB: 20,
+      tripDeadMiles: 0,
+      tripEarning: 108,
     });
   });
 });

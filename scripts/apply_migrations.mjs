@@ -136,6 +136,7 @@ async function main() {
   'supabase/migrations/20261220000000_gst_invoice_serial.sql',
   'supabase/migrations/20261222000000_rider_return_pay.sql',
   'supabase/migrations/20261222000001_batch_return_pay.sql',
+  'supabase/migrations/20261222000002_rider_peak_pay.sql',
 ];
 
   // CREATE OR REPLACE cannot change a return type, so 20260919000009 needs the

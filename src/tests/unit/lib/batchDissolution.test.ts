@@ -96,18 +96,23 @@ describe('dissolveBatchForOrder', () => {
       perKmAbove2: 12,
       returnPayEnabled: true,
       returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
     });
     arrangeMembers([
       member({ id: ORDER_ID, order_status: 'cancelled', distance_km: 3.3 }),
-      member({ distance_km: 1.5, lat: 24.81, lng: 85.03 }),
+      member({ distance_km: 1.5, lat: 24.81, lng: 85.03, rider_peak_pay: 15 }),
     ]);
 
     const result = await dissolveBatchForOrder(ORDER_ID, BATCH_ID);
 
     expect(result).toEqual({ success: true });
+    // base 20 + return 5 + frozen peak 15 = 40 (even when current peak pay config is off)
     expect(mocks.mockRpc).toHaveBeenCalledWith('dissolve_batch', {
       p_order_id: ORDER_ID,
-      p_survivor_earning: 25,
+      p_survivor_earning: 40,
       p_solo_duration_seconds: 600,
       p_solo_eta_minutes: 10,
       p_survivor_base_pay: 20,

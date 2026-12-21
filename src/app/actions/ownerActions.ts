@@ -752,6 +752,8 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
       return { success: false, error: 'Combine blocked: stop-2 would miss its promise' };
     }
     const payoutConfig = await getRiderPayoutConfig();
+    const peakFirst = Number((firstRow as { rider_peak_pay?: number | null }).rider_peak_pay ?? 0);
+    const peakSecond = Number((secondRow as { rider_peak_pay?: number | null }).rider_peak_pay ?? 0);
     const {
       feeA: feeFirst,
       feeB: feeSecond,
@@ -760,7 +762,10 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
       basePayB: basePaySecond,
       returnPayB: returnPaySecond,
       tripDeadMiles: tripDead,
-    } = priceTrip(distFirstLeg, distSecondLeg, payoutConfig);
+    } = priceTrip(distFirstLeg, distSecondLeg, payoutConfig, {
+      peakPayA: peakFirst,
+      peakPayB: peakSecond,
+    });
 
     // Split: fee(stop) + trip dead miles ride on the final stop (settlement
     // convention: 2nd stop carries no separate pickup pay).
@@ -1011,6 +1016,8 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
       return { success: false, error: 'Merge blocked: stop-2 would miss its promise' };
     }
     const payoutConfig = await getRiderPayoutConfig();
+    const peakFirst = Number((firstRow as { rider_peak_pay?: number | null }).rider_peak_pay ?? 0);
+    const peakSecond = Number((secondRow as { rider_peak_pay?: number | null }).rider_peak_pay ?? 0);
     const {
       feeA: feeFirst,
       feeB: feeSecond,
@@ -1019,7 +1026,10 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
       basePayB: basePaySecond,
       returnPayB: returnPaySecond,
       tripDeadMiles: tripDead,
-    } = priceTrip(distFirstLeg, distSecondLeg, payoutConfig);
+    } = priceTrip(distFirstLeg, distSecondLeg, payoutConfig, {
+      peakPayA: peakFirst,
+      peakPayB: peakSecond,
+    });
     // Split: fee(stop) + trip dead miles ride on the final stop (settlement
     // convention: 2nd stop carries no separate pickup pay).
     const earningFirstStop = feeFirst;

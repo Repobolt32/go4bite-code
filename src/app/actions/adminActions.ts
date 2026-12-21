@@ -77,7 +77,7 @@ export async function updateOrderStatus(
 
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('order_status, payment_status, payment_method, batch_id, rider_id, created_at, paid_at, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, tax_amount, tax_rate, rider_earning, rider_base_pay, rider_return_pay')
+    .select('order_status, payment_status, payment_method, batch_id, rider_id, created_at, paid_at, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, tax_amount, tax_rate, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay')
     .eq('id', orderId)
     .single();
 
@@ -121,6 +121,7 @@ export async function updateOrderStatus(
     cancellation_refund_amount?: number;
     rider_earning?: number;
     rider_return_pay?: number;
+    rider_peak_pay?: number;
     pickup_otp_verified_at?: string;
     manual_dispatch?: boolean;
     manual_dispatch_note?: string;
