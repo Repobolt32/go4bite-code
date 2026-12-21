@@ -40,4 +40,15 @@ describe('/admin/cancelled-orders page auth', () => {
     expect(navMocks.redirect).toHaveBeenCalledWith('/admin/login');
     expect(db.from).not.toHaveBeenCalled();
   });
+
+  it('redirects an authenticated admin to /admin/orders?view=cancelled without DB reads', async () => {
+    authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+
+    await expect(AdminCancelledOrdersPage()).rejects.toThrow(
+      'NEXT_REDIRECT:/admin/orders?view=cancelled',
+    );
+
+    expect(navMocks.redirect).toHaveBeenCalledWith('/admin/orders?view=cancelled');
+    expect(db.from).not.toHaveBeenCalled();
+  });
 });

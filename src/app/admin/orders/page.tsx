@@ -4,6 +4,10 @@ import { toOrderRecord } from '@/types/orders';
 import { OWNER_ORDER_COLUMNS, type OwnerOrderRow } from '@/lib/ownerOrderColumns';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { filterReleasedForOwner } from '@/lib/cancellation';
+import {
+  createEmptyCancelledOrdersPage,
+  readCancelledOrders,
+} from '@/lib/cancelledOrdersRead';
 import { requireAdminSession } from '@/lib/adminGuard';
 import { Suspense } from 'react';
 
@@ -12,7 +16,13 @@ export const dynamic = 'force-dynamic';
 export default async function AdminOrdersPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string }>;
+  searchParams: Promise<{
+    q?: string;
+    view?: string;
+    order?: string;
+    orderId?: string;
+    page?: string;
+  }>;
 }) {
   await requireAdminSession();
 
@@ -47,8 +57,15 @@ export default async function AdminOrdersPage({
   // The settings query is already in flight; fall back to null if it rejects
   // so a transient settings failure never blocks the orders list or leaks unhandled.
   const appSettingsPromise = Promise.resolve(appSettingsQuery).catch(() => ({ data: null }));
+  const cancelledPromise = readCancelledOrders({
+    query: cleanQuery || undefined,
+    page: params.page,
+    order: params.order,
+    orderId: params.orderId,
+  }).catch(() => ({ success: false as const, error: 'Could not load cancelled orders' }));
 
-  const { data: ordersData, error: ordersError } = await ordersPromise;
+  const [{ data: ordersData, error: ordersError }, { data: appSettings }, cancelledRes] =
+    await Promise.all([ordersPromise, appSettingsPromise, cancelledPromise]);
   if (cleanQuery && ordersError) console.error('Search error:', ordersError);
 
   let initialOrders = (ordersData ?? []) as unknown as OwnerOrderRow[];
@@ -64,8 +81,10 @@ export default async function AdminOrdersPage({
     (order) => order.order_status !== 'confirmed' || releasedConfirmedIds.has(order.id),
   );
 
-  const { data: appSettings } = await appSettingsPromise;
   const onlineStatus = appSettings?.delivery_enabled ?? true;
+  const initialCancelledData = cancelledRes.success
+    ? cancelledRes.data
+    : createEmptyCancelledOrdersPage(cleanQuery);
 
   return (
     <div className="space-y-8">
@@ -74,6 +93,7 @@ export default async function AdminOrdersPage({
         <OwnerDashboardClient
           initialOrders={(initialOrders ?? []).map(toOrderRecord)}
           initialOnlineStatus={onlineStatus}
+          initialCancelledData={initialCancelledData}
         />
       </Suspense>
     </div>
