@@ -12,13 +12,21 @@ import { AnimatePresence } from 'framer-motion';
 import type { OrderRecord } from '@/types/orders';
 import { toOrderRecord } from '@/types/orders';
 import { mergeOwnerOrders, resolveOrdersCursor } from '@/lib/ownerOrderColumns';
+import {
+  createEmptyCancelledOrdersPage,
+  type CancelledOrdersPage,
+} from '@/lib/cancelledOrdersRead';
+import type { CompletedOrdersPage } from '@/lib/completedOrdersRead';
+import { sanitizeOrderSearchQuery } from '@/lib/orderSearch';
 import { emitDeliveryStatus, subscribeDeliveryStatus } from '@/lib/deliveryStatus';
-import { ChefHat, Truck, Bell, Undo2 } from 'lucide-react';
+import { ChefHat, Truck, Undo2 } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { printReceipt, canPrint, PRINT_SKIPPED } from '@/lib/printing/client';
 import OrderCard from './OrderCard';
 import OnlineToggle from './OnlineToggle';
 import PlanUsageBanner from './PlanUsageBanner';
+import CancelledOrdersSection from './CancelledOrdersSection';
+import CompletedOrdersTable from './CompletedOrdersTable';
 
 const ORDERS_POLL_INTERVAL_MS = 15_000;
 const ORDERS_FETCH_TIMEOUT_MS = 10_000;
@@ -87,9 +95,13 @@ function preservePendingOrders(
 export default function OwnerDashboardClient({
   initialOrders,
   initialOnlineStatus,
+  initialCancelledData,
+  initialCompletedData,
 }: {
   initialOrders: OrderRecord[];
   initialOnlineStatus: boolean;
+  initialCancelledData?: CancelledOrdersPage;
+  initialCompletedData?: CompletedOrdersPage;
 }) {
   const { push } = useToast();
   const [orders, setOrders] = useState<OrderRecord[]>(initialOrders);
@@ -122,6 +134,141 @@ export default function OwnerDashboardClient({
   // (unit tests) — treat as no filter.
   const searchParams = useSearchParams();
   const searchQuery = searchParams?.get('q') || '';
+  const urlView = searchParams?.get('view') || '';
+  const linkedOrderParam = searchParams?.get('order') || '';
+  const linkedOrderIdParam = searchParams?.get('orderId') || '';
+  const [activeView, setActiveView] = useState<string>(urlView);
+  useEffect(() => {
+    setActiveView(urlView);
+  }, [urlView]);
+  const isCompletedView = activeView === 'completed';
+
+  const [cancelledData, setCancelledData] = useState<CancelledOrdersPage>(
+    () =>
+      initialCancelledData ??
+      createEmptyCancelledOrdersPage(sanitizeOrderSearchQuery(searchQuery)),
+  );
+  const [loadingMoreCancelled, setLoadingMoreCancelled] = useState(false);
+  const [loadMoreCancelledError, setLoadMoreCancelledError] = useState<string | null>(null);
+  const cancelledSectionRef = useRef<HTMLDivElement | null>(null);
+  const requestedCancelledKey = `${sanitizeOrderSearchQuery(searchQuery)}|${linkedOrderParam}|${linkedOrderIdParam}`;
+  const appliedCancelledKeyRef = useRef<string>(requestedCancelledKey);
+
+  useEffect(() => {
+    if (!initialCancelledData) return;
+    setCancelledData(initialCancelledData);
+    setLoadMoreCancelledError(null);
+    appliedCancelledKeyRef.current = requestedCancelledKey;
+  }, [initialCancelledData, requestedCancelledKey]);
+
+  useEffect(() => {
+    if (requestedCancelledKey === appliedCancelledKeyRef.current) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ view: 'cancelled' });
+    const cleanQ = sanitizeOrderSearchQuery(searchQuery);
+    if (cleanQ) params.set('q', cleanQ);
+    if (linkedOrderParam) params.set('order', linkedOrderParam);
+    if (linkedOrderIdParam) params.set('orderId', linkedOrderIdParam);
+
+    fetch(`/api/admin/orders?${params.toString()}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as { success?: boolean; data?: CancelledOrdersPage };
+      })
+      .then((body) => {
+        if (controller.signal.aborted || !body?.success || !body.data) return;
+        setCancelledData(body.data);
+        setLoadMoreCancelledError(null);
+        appliedCancelledKeyRef.current = requestedCancelledKey;
+      })
+      .catch(() => {
+        // Abort or transient network error; next navigation/refresh reconciles.
+      });
+
+    return () => controller.abort();
+  }, [requestedCancelledKey, searchQuery, linkedOrderParam, linkedOrderIdParam]);
+
+  useEffect(() => {
+    if (activeView !== 'cancelled' || cancelledData.highlightedId) return;
+    cancelledSectionRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+  }, [activeView, cancelledData.highlightedId]);
+
+  const cleanSearchQuery = sanitizeOrderSearchQuery(searchQuery);
+  const [completedData, setCompletedData] = useState<CompletedOrdersPage | null>(
+    () => initialCompletedData ?? null,
+  );
+  const completedDataRef = useRef<CompletedOrdersPage | null>(initialCompletedData ?? null);
+  useEffect(() => {
+    completedDataRef.current = completedData;
+  }, [completedData]);
+  const [completedLoading, setCompletedLoading] = useState(false);
+  const [completedError, setCompletedError] = useState<string | null>(null);
+  const [loadingMoreCompleted, setLoadingMoreCompleted] = useState(false);
+  const [loadMoreCompletedError, setLoadMoreCompletedError] = useState<string | null>(null);
+  const [completedReloadTick, setCompletedReloadTick] = useState(0);
+  const appliedCompletedQueryRef = useRef<string | null>(
+    initialCompletedData ? initialCompletedData.query : null,
+  );
+
+  useEffect(() => {
+    if (!initialCompletedData) return;
+    setCompletedData(initialCompletedData);
+    completedDataRef.current = initialCompletedData;
+    setCompletedLoading(false);
+    setCompletedError(null);
+    setLoadMoreCompletedError(null);
+    appliedCompletedQueryRef.current = initialCompletedData.query;
+  }, [initialCompletedData]);
+
+  useEffect(() => {
+    if (!isCompletedView) return;
+    if (
+      completedDataRef.current !== null &&
+      appliedCompletedQueryRef.current === cleanSearchQuery
+    ) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const params = new URLSearchParams({ view: 'completed' });
+    if (cleanSearchQuery) params.set('q', cleanSearchQuery);
+
+    setCompletedLoading(true);
+    setCompletedError(null);
+
+    fetch(`/api/admin/orders?${params.toString()}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as { success?: boolean; data?: CompletedOrdersPage };
+      })
+      .then((body) => {
+        if (controller.signal.aborted) return;
+        if (!body?.success || !body.data) {
+          setCompletedError('Failed to load completed orders.');
+          setCompletedLoading(false);
+          return;
+        }
+        setCompletedData(body.data);
+        completedDataRef.current = body.data;
+        setCompletedError(null);
+        setLoadMoreCompletedError(null);
+        appliedCompletedQueryRef.current = body.data.query;
+        setCompletedLoading(false);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setCompletedError('Failed to load completed orders.');
+        setCompletedLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [isCompletedView, cleanSearchQuery, completedReloadTick]);
   const queryRef = useRef(searchQuery);
   const ordersRef = useRef<OrderRecord[]>(initialOrders);
   const cursorRef = useRef<string | undefined>(resolveOrdersCursor(initialOrders));
@@ -319,6 +466,7 @@ export default function OwnerDashboardClient({
       } catch (err) {
         if (
           unmountedRef.current ||
+          refreshAbortRef.current !== controller ||
           (controller.signal.aborted &&
             (mutationEpochRef.current !== startEpoch || queryRef.current !== startQuery))
         ) {
@@ -329,8 +477,8 @@ export default function OwnerDashboardClient({
       } finally {
         if (refreshAbortRef.current === controller) {
           refreshAbortRef.current = null;
+          refreshInFlightRef.current = false;
         }
-        refreshInFlightRef.current = false;
       }
     },
     [applyAdvisorySections, applyOrdersFromSnapshot],
@@ -354,6 +502,8 @@ export default function OwnerDashboardClient({
       unmountedRef.current = true;
       clearInterval(pollInterval);
       refreshAbortRef.current?.abort();
+      refreshAbortRef.current = null;
+      refreshInFlightRef.current = false;
       returnsAbortRef.current?.abort();
     };
   }, [refreshDashboardSnapshot]);
@@ -707,15 +857,129 @@ export default function OwnerDashboardClient({
     }
   }, [push]);
 
+  const handleSelectView = useCallback(
+    (nextView: '' | 'completed') => {
+      const params = new URLSearchParams(
+        searchParams?.toString() ??
+          (typeof window !== 'undefined' ? window.location.search : ''),
+      );
+      if (nextView === 'completed') {
+        params.set('view', 'completed');
+      } else {
+        params.delete('view');
+      }
+      const qs = params.toString();
+      if (typeof window !== 'undefined') {
+        window.history.pushState(null, '', qs ? `/admin/orders?${qs}` : '/admin/orders');
+      }
+      setActiveView(nextView);
+    },
+    [searchParams],
+  );
+
+  const handleLoadMoreCancelled = useCallback(async () => {
+    if (loadingMoreCancelled || cancelledData.nextPage === null) return;
+    setLoadingMoreCancelled(true);
+    setLoadMoreCancelledError(null);
+    try {
+      const params = new URLSearchParams({
+        view: 'cancelled',
+        page: String(cancelledData.nextPage),
+      });
+      if (cancelledData.query) params.set('q', cancelledData.query);
+      const res = await fetch(`/api/admin/orders?${params.toString()}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        setLoadMoreCancelledError('Failed to load more cancelled orders.');
+        return;
+      }
+      const body = (await res.json()) as {
+        success?: boolean;
+        data?: CancelledOrdersPage;
+      };
+      if (!body?.success || !body.data) {
+        setLoadMoreCancelledError('Failed to load more cancelled orders.');
+        return;
+      }
+      const incoming = body.data;
+      setCancelledData((prev) => {
+        const seen = new Set(prev.orders.map((o) => o.id));
+        const appended = incoming.orders.filter((o) => !seen.has(o.id));
+        return {
+          ...prev,
+          orders: [...prev.orders, ...appended],
+          returns: { ...prev.returns, ...incoming.returns },
+          page: incoming.page,
+          nextPage: incoming.nextPage,
+        };
+      });
+    } catch {
+      setLoadMoreCancelledError('Failed to load more cancelled orders.');
+    } finally {
+      setLoadingMoreCancelled(false);
+    }
+  }, [loadingMoreCancelled, cancelledData.nextPage, cancelledData.query]);
+
+  const handleRetryCompleted = useCallback(() => {
+    appliedCompletedQueryRef.current = null;
+    setCompletedReloadTick((n) => n + 1);
+  }, []);
+
+  const handleLoadMoreCompleted = useCallback(async () => {
+    if (loadingMoreCompleted || !completedData || completedData.nextPage === null) return;
+    setLoadingMoreCompleted(true);
+    setLoadMoreCompletedError(null);
+    try {
+      const params = new URLSearchParams({
+        view: 'completed',
+        page: String(completedData.nextPage),
+      });
+      if (completedData.query) params.set('q', completedData.query);
+      const res = await fetch(`/api/admin/orders?${params.toString()}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        setLoadMoreCompletedError('Failed to load more completed orders.');
+        return;
+      }
+      const body = (await res.json()) as {
+        success?: boolean;
+        data?: CompletedOrdersPage;
+      };
+      if (!body?.success || !body.data) {
+        setLoadMoreCompletedError('Failed to load more completed orders.');
+        return;
+      }
+      const incoming = body.data;
+      setCompletedData((prev) => {
+        if (!prev) return incoming;
+        const seen = new Set(prev.orders.map((o) => o.id));
+        const appended = incoming.orders.filter((o) => !seen.has(o.id));
+        return {
+          ...prev,
+          orders: [...prev.orders, ...appended],
+          page: incoming.page,
+          nextPage: incoming.nextPage,
+        };
+      });
+    } catch {
+      setLoadMoreCompletedError('Failed to load more completed orders.');
+    } finally {
+      setLoadingMoreCompleted(false);
+    }
+  }, [loadingMoreCompleted, completedData]);
+
   const confirmedOrders = orders.filter(o => o.order_status === 'confirmed');
   const activeOrders = orders.filter(o => o.order_status === 'preparing' || o.order_status === 'ready');
+  const currentOrders = [...confirmedOrders, ...activeOrders];
   const dispatchedOrders = orders.filter(o => o.order_status === 'out_for_delivery');
   const pendingReturnOrders = orders.filter((o) => pendingReturnIds.has(o.id));
 
   return (
     <div className="space-y-8 pb-32 relative">
       {/* Online Toggle */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-heading text-3xl font-bold tracking-tight text-slate-900">Owner Dashboard</h1>
           <p className="text-slate-500 font-medium tracking-wide">Manage orders, prep, and dispatch</p>
@@ -732,133 +996,162 @@ export default function OwnerDashboardClient({
       {/* Plan usage meter — advisory; renders nothing if usage is unavailable */}
       <PlanUsageBanner usage={usage} snapshotManaged={true} />
 
-      {/* Confirmed Orders (Bell Ringing) */}
-      {confirmedOrders.length > 0 && (
-        <section>
-          <h3 className="text-sm font-semibold text-red-500 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
-            <Bell size={16} className="animate-pulse" /> Pending Acceptance ({confirmedOrders.length})
-          </h3>
-          <div className="flex flex-col gap-4">
-            <AnimatePresence mode="popLayout">
-              {confirmedOrders.map((order) => (
-                <OrderCard
-                  key={order.id}
-                  order={order}
-                  updating={updating === order.id}
-                  onAccept={handleAccept}
-                  onFoodReady={handleFoodReady}
-                  onDispatch={handleDispatch}
-                  dispatchError={dispatchErrors.get(order.id) ?? null}
-                  onPrintBill={printReady ? handlePrintBill : undefined}
-                  onPrintKot={printReady ? handlePrintKot : undefined}
-                  hasPendingReturn={pendingReturnIds.has(order.id)}
-                  onReturnResolved={handleReturnResolved}
-                />
-              ))}
-            </AnimatePresence>
-          </div>
-        </section>
-      )}
+      {/* Top view switcher: stacked Orders view vs Completed tab */}
+      <div role="tablist" aria-label="Orders views" className="inline-flex items-center gap-1 rounded-full bg-slate-100 p-1">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!isCompletedView}
+          onClick={() => handleSelectView('')}
+          className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-all ${
+            !isCompletedView
+              ? 'bg-[#E61D49] text-white shadow-sm'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          Orders
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={isCompletedView}
+          onClick={() => handleSelectView('completed')}
+          className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-all ${
+            isCompletedView
+              ? 'bg-[#E61D49] text-white shadow-sm'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          Completed
+        </button>
+      </div>
 
-      {/* Active Kitchen */}
-      <section>
-        <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
-          <ChefHat size={16} className="text-primary" /> Kitchen ({activeOrders.length})
-        </h3>
-        <div className="flex flex-col gap-4">
-          <AnimatePresence mode="popLayout">
-            {activeOrders.map((order) => (
-              <OrderCard
-                key={order.id}
-                order={order}
-                updating={updating === order.id}
-                onAccept={handleAccept}
-                onFoodReady={handleFoodReady}
-                onDispatch={handleDispatch}
-                onMarkDelivered={handleMarkDelivered}
-                onConfirmDeliveryOverride={handleConfirmDeliveryOverride}
-                recommendation={recommendations.get(order.id)}
-                anchorFriendlyId={
-                  (() => {
-                    const rec = recommendations.get(order.id);
-                    if (!rec) return undefined;
-                    return orders.find((o) => o.id === rec.orderAId)?.friendly_id || undefined;
-                  })()
-                }
-                onCombine={handleCombine}
-                combinedRiderName={combinedNames.get(order.id)}
-                mergeAlert={lostBatchAlerts.get(order.id)}
-                onMerge={handleMerge}
-                onBookRapido={handleBookRapido}
-                onUnbookRapido={handleUnbookRapido}
-                dispatchError={dispatchErrors.get(order.id) ?? null}
-                onPrintBill={printReady ? handlePrintBill : undefined}
-                onPrintKot={printReady ? handlePrintKot : undefined}
-                hasPendingReturn={pendingReturnIds.has(order.id)}
-                onReturnResolved={handleReturnResolved}
-              />
-            ))}
-          </AnimatePresence>
-        </div>
-        {activeOrders.length === 0 && (
-          <div className="text-center py-20 bg-slate-50/50 rounded-[2.5rem] border border-dashed border-slate-200">
-            <p className="text-slate-400 font-bold uppercase tracking-wide text-xs">No active orders in kitchen</p>
-          </div>
-        )}
-      </section>
+      {isCompletedView ? (
+        <CompletedOrdersTable
+          data={completedData}
+          loading={completedLoading}
+          error={completedError}
+          onRetry={handleRetryCompleted}
+          onLoadMore={handleLoadMoreCompleted}
+          loadingMore={loadingMoreCompleted}
+          loadMoreError={loadMoreCompletedError}
+        />
+      ) : (
+        <>
+          {/* Section 1: Current Orders (Pending Acceptance + Kitchen combined) */}
+          <section id="current-orders-section">
+            <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
+              <ChefHat size={16} className="text-primary" /> Current Orders ({currentOrders.length})
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+              <AnimatePresence mode="popLayout">
+                {currentOrders.map((order) => (
+                  <OrderCard
+                    key={order.id}
+                    order={order}
+                    updating={updating === order.id}
+                    onAccept={handleAccept}
+                    onFoodReady={handleFoodReady}
+                    onDispatch={handleDispatch}
+                    onMarkDelivered={handleMarkDelivered}
+                    onConfirmDeliveryOverride={handleConfirmDeliveryOverride}
+                    recommendation={recommendations.get(order.id)}
+                    anchorFriendlyId={
+                      (() => {
+                        const rec = recommendations.get(order.id);
+                        if (!rec) return undefined;
+                        return orders.find((o) => o.id === rec.orderAId)?.friendly_id || undefined;
+                      })()
+                    }
+                    onCombine={handleCombine}
+                    combinedRiderName={combinedNames.get(order.id)}
+                    mergeAlert={lostBatchAlerts.get(order.id)}
+                    onMerge={handleMerge}
+                    onBookRapido={handleBookRapido}
+                    onUnbookRapido={handleUnbookRapido}
+                    dispatchError={dispatchErrors.get(order.id) ?? null}
+                    onPrintBill={printReady ? handlePrintBill : undefined}
+                    onPrintKot={printReady ? handlePrintKot : undefined}
+                    hasPendingReturn={pendingReturnIds.has(order.id)}
+                    onReturnResolved={handleReturnResolved}
+                  />
+                ))}
+              </AnimatePresence>
+            </div>
+            {currentOrders.length === 0 && (
+              <div className="text-center py-20 bg-slate-50/50 rounded-[2.5rem] border border-dashed border-slate-200">
+                <p className="text-slate-400 font-bold uppercase tracking-wide text-xs">No active orders in kitchen</p>
+              </div>
+            )}
+          </section>
 
-      {/* Dispatched */}
-      {dispatchedOrders.length > 0 && (
-        <section>
-          <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
-            <Truck size={16} /> Out for Delivery ({dispatchedOrders.length})
-          </h3>
-          <div className="flex flex-col gap-4 opacity-70 hover:opacity-100 transition-opacity">
-            <AnimatePresence mode="popLayout">
-              {dispatchedOrders.map((order) => (
-                <OrderCard
-                  key={order.id}
-                  order={order}
-                  updating={updating === order.id}
-                  onAccept={handleAccept}
-                  onFoodReady={handleFoodReady}
-                  onDispatch={handleDispatch}
-                  onMarkDelivered={handleMarkDelivered}
-                  onConfirmDeliveryOverride={handleConfirmDeliveryOverride}
-                  onBookRapido={handleBookRapido}
-                  onUnbookRapido={handleUnbookRapido}
-                  dispatchError={dispatchErrors.get(order.id) ?? null}
-                  onPrintBill={printReady ? handlePrintBill : undefined}
-                  hasPendingReturn={pendingReturnIds.has(order.id)}
-                  onReturnResolved={handleReturnResolved}
-                />
-              ))}
-            </AnimatePresence>
-          </div>
-        </section>
-      )}
+          {/* Section 2: Dispatched Orders (Out for Delivery) */}
+          <section id="dispatched-orders-section">
+            <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
+              <Truck size={16} /> Dispatched Orders ({dispatchedOrders.length})
+            </h3>
+            {dispatchedOrders.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                <AnimatePresence mode="popLayout">
+                  {dispatchedOrders.map((order) => (
+                    <OrderCard
+                      key={order.id}
+                      order={order}
+                      updating={updating === order.id}
+                      onAccept={handleAccept}
+                      onFoodReady={handleFoodReady}
+                      onDispatch={handleDispatch}
+                      onMarkDelivered={handleMarkDelivered}
+                      onConfirmDeliveryOverride={handleConfirmDeliveryOverride}
+                      onBookRapido={handleBookRapido}
+                      onUnbookRapido={handleUnbookRapido}
+                      dispatchError={dispatchErrors.get(order.id) ?? null}
+                      onPrintBill={printReady ? handlePrintBill : undefined}
+                      hasPendingReturn={pendingReturnIds.has(order.id)}
+                      onReturnResolved={handleReturnResolved}
+                    />
+                  ))}
+                </AnimatePresence>
+              </div>
+            ) : (
+              <div className="text-center py-12 bg-slate-50/50 rounded-[2rem] border border-dashed border-slate-200">
+                <p className="text-slate-400 font-bold uppercase tracking-wide text-xs">No orders out for delivery</p>
+              </div>
+            )}
+          </section>
 
-      {/* Part C: food handbacks awaiting owner resolution */}
-      {pendingReturnOrders.length > 0 && (
-        <section>
-          <h3 className="text-sm font-semibold text-red-500 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
-            <Undo2 size={16} /> Food Returns ({pendingReturnOrders.length})
-          </h3>
-          <div className="flex flex-col gap-4">
-            {pendingReturnOrders.map((order) => (
-              <OrderCard
-                key={order.id}
-                order={order}
-                updating={updating === order.id}
-                // Cancelled-order Food Returns cards omit lifecycle handlers by design;
-                // all other callers (Kitchen/Dispatched) must pass onAccept/onFoodReady/onDispatch.
-                hasPendingReturn={true}
-                onReturnResolved={handleReturnResolved}
-                showReturnOtp={true}
-              />
-            ))}
+          {/* Section 3: Cancelled (Food Returns pending + Cancelled history) */}
+          <div id="cancelled-orders-section" ref={cancelledSectionRef} tabIndex={-1} className="scroll-mt-24 space-y-8">
+            {pendingReturnOrders.length > 0 && (
+              <section>
+                <h3 className="text-sm font-semibold text-red-500 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
+                  <Undo2 size={16} /> Food Returns ({pendingReturnOrders.length})
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                  {pendingReturnOrders.map((order) => (
+                    <OrderCard
+                      key={order.id}
+                      order={order}
+                      updating={updating === order.id}
+                      // Cancelled-order Food Returns cards omit lifecycle handlers by design;
+                      // all other callers (Current Orders/Dispatched) must pass onAccept/onFoodReady/onDispatch.
+                      hasPendingReturn={true}
+                      onReturnResolved={handleReturnResolved}
+                      showReturnOtp={true}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <CancelledOrdersSection
+              data={cancelledData}
+              onLoadMore={handleLoadMoreCancelled}
+              loadingMore={loadingMoreCancelled}
+              loadMoreError={loadMoreCancelledError}
+            />
           </div>
-        </section>
+        </>
       )}
     </div>
   );

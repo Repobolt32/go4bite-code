@@ -409,7 +409,6 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   const menuItems = [
     { name: 'Orders', icon: ShoppingBag, href: '/admin/orders' },
-    { name: 'Cancelled Orders', icon: AlertTriangle, href: '/admin/cancelled-orders' },
     { name: 'Menu Editor', icon: ChefHat, href: '/admin/menu' },
     { name: 'Reports', icon: BarChart3, href: '/admin/reports' },
     { name: 'Riders', icon: Bike, href: '/admin/riders' },
@@ -439,7 +438,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   };
 
   return (
-    <div className="flex min-h-screen bg-[#F8F9FA] text-slate-800">
+    <div className="flex min-h-screen bg-orders-page-bg text-order-ink">
       {/* Mobile Sidebar Overlay */}
       <AnimatePresence>
         {isSidebarOpen && (
@@ -481,8 +480,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                 href={item.href}
                 prefetch={true}
                 onClick={() => markNavClick(item.href)}
-                className={`flex items-center group gap-3 px-4 py-3.5 rounded-2xl font-semibold transition-all relative active:scale-[0.98] ${isActive
-                    ? 'bg-primary text-white shadow-md shadow-primary/25'
+                className={`flex items-center group gap-3 px-4 py-3.5 rounded-full font-semibold transition-all relative active:scale-[0.98] ${isActive
+                    ? 'bg-[#E61D49] text-white shadow-md shadow-[#E61D49]/25'
                     : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900 group'
                   }`}
               >
@@ -619,7 +618,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                               <div key={order.id} className="p-4 hover:bg-slate-50/50 transition-colors flex flex-col gap-3 font-mono">
                                 <div className="flex items-center justify-between text-xs">
                                   <Link
-                                    href={`/admin/orders?search=${order.friendly_id}`}
+                                    href={
+                                      order.friendly_id
+                                        ? `/admin/orders?view=cancelled&order=${encodeURIComponent(order.friendly_id)}`
+                                        : `/admin/orders?view=cancelled&orderId=${encodeURIComponent(order.id)}`
+                                    }
                                     onClick={() => setIsBellOpen(false)}
                                     className="font-semibold text-slate-900 hover:text-primary transition-colors flex items-center gap-1.5"
                                   >
@@ -685,7 +688,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
                       <div className="p-3 border-t border-slate-100 bg-slate-50/50 text-center">
                         <Link
-                          href="/admin/cancelled-orders"
+                          href="/admin/orders?view=cancelled"
                           onClick={() => setIsBellOpen(false)}
                           className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-primary hover:text-primary-hover transition-colors"
                           data-testid="view-all-cancelled-btn"

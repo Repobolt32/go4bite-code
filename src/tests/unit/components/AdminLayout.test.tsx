@@ -584,3 +584,71 @@ describe('AdminLayout owner bell online state', () => {
     expect(mockElectronAPI.hideBellWindow).toHaveBeenCalled();
   });
 });
+
+describe('AdminLayout sidebar navigation and bell deep links', () => {
+  beforeEach(() => {
+    delete (window as unknown as Record<string, unknown>).electronAPI;
+    vi.mocked(getAdminLayoutSnapshot).mockResolvedValue({
+      success: true,
+      data: {
+        deliveryEnabled: true,
+        confirmedOrders: [],
+        freeWindowSeconds: 30,
+        cancelledOrders: [
+          {
+            id: 'cancel-uuid-1',
+            friendly_id: 'G4B-77',
+            customer_name: 'Deep Link User',
+            customer_phone: '9876500000',
+            order_status: 'cancelled',
+            cancelled_by: 'customer',
+            cancel_reason: 'Changed mind',
+            customer_help_message: null,
+            created_at: '2026-12-21T10:00:00.000Z',
+          } as unknown as never,
+        ],
+        autoCompleted: [],
+      },
+    });
+  });
+
+  it('renders a single Orders sidebar link with active pill styling and retires Cancelled Orders', async () => {
+    await act(async () => {
+      render(
+        <AdminLayout>
+          <div>Content</div>
+        </AdminLayout>,
+      );
+    });
+
+    const ordersLink = screen.getByRole('link', { name: 'Orders' });
+    expect(ordersLink).toHaveAttribute('href', '/admin/orders');
+    expect(ordersLink.className).toContain('rounded-full');
+    expect(ordersLink.className).toContain('bg-[#E61D49]');
+    expect(ordersLink.className).toContain('text-white');
+
+    expect(screen.queryByRole('link', { name: 'Cancelled Orders' })).not.toBeInTheDocument();
+  });
+
+  it('points bell cancelled order links and View All Cancelled Orders to /admin/orders?view=cancelled', async () => {
+    await act(async () => {
+      render(
+        <AdminLayout>
+          <div>Content</div>
+        </AdminLayout>,
+      );
+    });
+
+    fireEvent.click(screen.getByTestId('admin-bell'));
+
+    expect(screen.getByTestId('view-all-cancelled-btn')).toHaveAttribute(
+      'href',
+      '/admin/orders?view=cancelled',
+    );
+    const orderDeepLink = screen.getByRole('link', { name: /G4B-77/i });
+    expect(orderDeepLink).toHaveAttribute(
+      'href',
+      '/admin/orders?view=cancelled&order=G4B-77',
+    );
+  });
+});
