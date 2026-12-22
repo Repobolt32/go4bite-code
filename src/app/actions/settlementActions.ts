@@ -239,8 +239,7 @@ async function executeSettlement(payload: SettlePayload) {
   // (advisory xact lock on rider+week, previous totals read FOR UPDATE, delta
   // applied in the same transaction). No second roundtrip, so concurrent
   // settles cannot double-credit riders.total_settled or double-apply a penalty.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { error: rpcError } = await supabaseAdmin.rpc('settle_rider_week_with_penalties' as any, {
+  const { error: rpcError } = await supabaseAdmin.rpc('settle_rider_week_with_penalties', {
     p_rider_id: riderId,
     p_week_start: weekStart,
     p_week_end: weekEnd,

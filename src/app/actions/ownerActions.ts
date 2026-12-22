@@ -422,7 +422,7 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
 
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('id, order_status, rider_id, rider_earning, distance_km, pickup_otp_verified_at, delivery_override_at, delivery_override_reason, delivery_override_by, batch_id, batch_index, lat, lng, payment_method')
+    .select('id, order_status, rider_id, rider_earning, distance_km, created_at, pickup_otp_verified_at, delivery_override_at, delivery_override_reason, delivery_override_by, batch_id, batch_index, lat, lng, payment_method')
     .eq('id', orderId)
     .single();
 
@@ -472,7 +472,11 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
   const storedEarning = Number(order.rider_earning ?? 0);
   const deliveryEarning = storedEarning > 0
     ? storedEarning
-    : (order.distance_km != null ? calculateTripPayout(order.distance_km, payoutConfig).total : null);
+    : (order.distance_km != null
+        ? calculateTripPayout(order.distance_km, payoutConfig, {
+            placedAt: order.created_at ?? undefined,
+          }).total
+        : null);
   if (deliveryEarning == null) {
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }

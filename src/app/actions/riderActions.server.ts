@@ -701,7 +701,7 @@ export async function markOrderAsDeliveredRider(
 
   const { data: order } = await supabaseAdmin
     .from('orders')
-    .select('rider_id, order_status, rider_earning, distance_km, batch_id, batch_index, lat, lng, pickup_otp_verified_at, delivery_code_required, delivery_code_verified_at')
+    .select('rider_id, order_status, rider_earning, distance_km, created_at, batch_id, batch_index, lat, lng, pickup_otp_verified_at, delivery_code_required, delivery_code_verified_at')
     .eq('id', orderId)
     .single();
 
@@ -790,7 +790,11 @@ export async function markOrderAsDeliveredRider(
   const storedEarning = Number(order?.rider_earning ?? 0);
   const deliveryEarning = storedEarning > 0
     ? storedEarning
-    : (order?.distance_km != null ? calculateTripPayout(order.distance_km, payoutConfig).total : null);
+    : (order?.distance_km != null
+        ? calculateTripPayout(order.distance_km, payoutConfig, {
+            placedAt: order.created_at ?? undefined,
+          }).total
+        : null);
   if (deliveryEarning == null) {
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }

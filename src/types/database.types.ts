@@ -2029,6 +2029,21 @@ export type Database = {
         }
         Returns: undefined
       }
+      settle_rider_week_with_penalties: {
+        Args: {
+          p_rider_id: string
+          p_week_start: string
+          p_week_end: string
+          p_total_deliveries: number
+          p_total_earnings: number
+          p_total_bonus: number
+          p_notes: string | null
+          p_delivered_base_pay?: number
+          p_delivered_return_pay?: number
+          p_delivered_peak_pay?: number
+        }
+        Returns: Json
+      }
       force_close_stale_returns: {
         Args: {
           p_timeout_minutes?: number
