@@ -184,7 +184,7 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
     );
     expect(screen.getAllByText('Alice Initial')).toHaveLength(1);
     expect(screen.getByText('Bob Steady')).toBeInTheDocument();
-    expect(screen.getByText('ready')).toBeInTheDocument();
+    expect(screen.getByText('READY')).toBeInTheDocument();
 
     // Poll 2: cursor advanced past 10:00:00, adds order3 while keeping order1 & order2
     await act(async () => {

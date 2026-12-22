@@ -979,7 +979,7 @@ export default function OwnerDashboardClient({
   return (
     <div className="space-y-8 pb-32 relative">
       {/* Online Toggle */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-heading text-3xl font-bold tracking-tight text-slate-900">Owner Dashboard</h1>
           <p className="text-slate-500 font-medium tracking-wide">Manage orders, prep, and dispatch</p>
@@ -1043,7 +1043,7 @@ export default function OwnerDashboardClient({
             <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
               <ChefHat size={16} className="text-primary" /> Current Orders ({currentOrders.length})
             </h3>
-            <div className="flex flex-col gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
               <AnimatePresence mode="popLayout">
                 {currentOrders.map((order) => (
                   <OrderCard
@@ -1091,7 +1091,7 @@ export default function OwnerDashboardClient({
               <Truck size={16} /> Dispatched Orders ({dispatchedOrders.length})
             </h3>
             {dispatchedOrders.length > 0 ? (
-              <div className="flex flex-col gap-4 opacity-70 hover:opacity-100 transition-opacity">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
                 <AnimatePresence mode="popLayout">
                   {dispatchedOrders.map((order) => (
                     <OrderCard
@@ -1127,7 +1127,7 @@ export default function OwnerDashboardClient({
                 <h3 className="text-sm font-semibold text-red-500 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
                   <Undo2 size={16} /> Food Returns ({pendingReturnOrders.length})
                 </h3>
-                <div className="flex flex-col gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
                   {pendingReturnOrders.map((order) => (
                     <OrderCard
                       key={order.id}
