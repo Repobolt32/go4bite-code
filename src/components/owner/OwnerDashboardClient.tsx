@@ -16,15 +16,17 @@ import {
   createEmptyCancelledOrdersPage,
   type CancelledOrdersPage,
 } from '@/lib/cancelledOrdersRead';
+import type { CompletedOrdersPage } from '@/lib/completedOrdersRead';
 import { sanitizeOrderSearchQuery } from '@/lib/orderSearch';
 import { emitDeliveryStatus, subscribeDeliveryStatus } from '@/lib/deliveryStatus';
-import { ChefHat, Truck, Undo2, CheckCircle2 } from 'lucide-react';
+import { ChefHat, Truck, Undo2 } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { printReceipt, canPrint, PRINT_SKIPPED } from '@/lib/printing/client';
 import OrderCard from './OrderCard';
 import OnlineToggle from './OnlineToggle';
 import PlanUsageBanner from './PlanUsageBanner';
 import CancelledOrdersSection from './CancelledOrdersSection';
+import CompletedOrdersTable from './CompletedOrdersTable';
 
 const ORDERS_POLL_INTERVAL_MS = 15_000;
 const ORDERS_FETCH_TIMEOUT_MS = 10_000;
@@ -94,10 +96,12 @@ export default function OwnerDashboardClient({
   initialOrders,
   initialOnlineStatus,
   initialCancelledData,
+  initialCompletedData,
 }: {
   initialOrders: OrderRecord[];
   initialOnlineStatus: boolean;
   initialCancelledData?: CancelledOrdersPage;
+  initialCompletedData?: CompletedOrdersPage;
 }) {
   const { push } = useToast();
   const [orders, setOrders] = useState<OrderRecord[]>(initialOrders);
@@ -191,6 +195,80 @@ export default function OwnerDashboardClient({
     if (activeView !== 'cancelled' || cancelledData.highlightedId) return;
     cancelledSectionRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
   }, [activeView, cancelledData.highlightedId]);
+
+  const cleanSearchQuery = sanitizeOrderSearchQuery(searchQuery);
+  const [completedData, setCompletedData] = useState<CompletedOrdersPage | null>(
+    () => initialCompletedData ?? null,
+  );
+  const completedDataRef = useRef<CompletedOrdersPage | null>(initialCompletedData ?? null);
+  useEffect(() => {
+    completedDataRef.current = completedData;
+  }, [completedData]);
+  const [completedLoading, setCompletedLoading] = useState(false);
+  const [completedError, setCompletedError] = useState<string | null>(null);
+  const [loadingMoreCompleted, setLoadingMoreCompleted] = useState(false);
+  const [loadMoreCompletedError, setLoadMoreCompletedError] = useState<string | null>(null);
+  const [completedReloadTick, setCompletedReloadTick] = useState(0);
+  const appliedCompletedQueryRef = useRef<string | null>(
+    initialCompletedData ? initialCompletedData.query : null,
+  );
+
+  useEffect(() => {
+    if (!initialCompletedData) return;
+    setCompletedData(initialCompletedData);
+    completedDataRef.current = initialCompletedData;
+    setCompletedLoading(false);
+    setCompletedError(null);
+    setLoadMoreCompletedError(null);
+    appliedCompletedQueryRef.current = initialCompletedData.query;
+  }, [initialCompletedData]);
+
+  useEffect(() => {
+    if (!isCompletedView) return;
+    if (
+      completedDataRef.current !== null &&
+      appliedCompletedQueryRef.current === cleanSearchQuery
+    ) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const params = new URLSearchParams({ view: 'completed' });
+    if (cleanSearchQuery) params.set('q', cleanSearchQuery);
+
+    setCompletedLoading(true);
+    setCompletedError(null);
+
+    fetch(`/api/admin/orders?${params.toString()}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as { success?: boolean; data?: CompletedOrdersPage };
+      })
+      .then((body) => {
+        if (controller.signal.aborted) return;
+        if (!body?.success || !body.data) {
+          setCompletedError('Failed to load completed orders.');
+          setCompletedLoading(false);
+          return;
+        }
+        setCompletedData(body.data);
+        completedDataRef.current = body.data;
+        setCompletedError(null);
+        setLoadMoreCompletedError(null);
+        appliedCompletedQueryRef.current = body.data.query;
+        setCompletedLoading(false);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setCompletedError('Failed to load completed orders.');
+        setCompletedLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [isCompletedView, cleanSearchQuery, completedReloadTick]);
   const queryRef = useRef(searchQuery);
   const ordersRef = useRef<OrderRecord[]>(initialOrders);
   const cursorRef = useRef<string | undefined>(resolveOrdersCursor(initialOrders));
@@ -843,6 +921,55 @@ export default function OwnerDashboardClient({
     }
   }, [loadingMoreCancelled, cancelledData.nextPage, cancelledData.query]);
 
+  const handleRetryCompleted = useCallback(() => {
+    appliedCompletedQueryRef.current = null;
+    setCompletedReloadTick((n) => n + 1);
+  }, []);
+
+  const handleLoadMoreCompleted = useCallback(async () => {
+    if (loadingMoreCompleted || !completedData || completedData.nextPage === null) return;
+    setLoadingMoreCompleted(true);
+    setLoadMoreCompletedError(null);
+    try {
+      const params = new URLSearchParams({
+        view: 'completed',
+        page: String(completedData.nextPage),
+      });
+      if (completedData.query) params.set('q', completedData.query);
+      const res = await fetch(`/api/admin/orders?${params.toString()}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        setLoadMoreCompletedError('Failed to load more completed orders.');
+        return;
+      }
+      const body = (await res.json()) as {
+        success?: boolean;
+        data?: CompletedOrdersPage;
+      };
+      if (!body?.success || !body.data) {
+        setLoadMoreCompletedError('Failed to load more completed orders.');
+        return;
+      }
+      const incoming = body.data;
+      setCompletedData((prev) => {
+        if (!prev) return incoming;
+        const seen = new Set(prev.orders.map((o) => o.id));
+        const appended = incoming.orders.filter((o) => !seen.has(o.id));
+        return {
+          ...prev,
+          orders: [...prev.orders, ...appended],
+          page: incoming.page,
+          nextPage: incoming.nextPage,
+        };
+      });
+    } catch {
+      setLoadMoreCompletedError('Failed to load more completed orders.');
+    } finally {
+      setLoadingMoreCompleted(false);
+    }
+  }, [loadingMoreCompleted, completedData]);
+
   const confirmedOrders = orders.filter(o => o.order_status === 'confirmed');
   const activeOrders = orders.filter(o => o.order_status === 'preparing' || o.order_status === 'ready');
   const currentOrders = [...confirmedOrders, ...activeOrders];
@@ -900,18 +1027,15 @@ export default function OwnerDashboardClient({
       </div>
 
       {isCompletedView ? (
-        <section
-          data-testid="completed-orders-placeholder"
-          className="text-center py-20 bg-slate-50/50 rounded-[2.5rem] border border-dashed border-slate-200 space-y-2"
-        >
-          <CheckCircle2 size={24} className="mx-auto text-slate-400" />
-          <h2 className="text-sm font-semibold text-slate-700 uppercase tracking-[0.08em]">
-            Completed Orders
-          </h2>
-          <p className="text-xs font-medium text-slate-400">
-            Completed orders history will appear here.
-          </p>
-        </section>
+        <CompletedOrdersTable
+          data={completedData}
+          loading={completedLoading}
+          error={completedError}
+          onRetry={handleRetryCompleted}
+          onLoadMore={handleLoadMoreCompleted}
+          loadingMore={loadingMoreCompleted}
+          loadMoreError={loadMoreCompletedError}
+        />
       ) : (
         <>
           {/* Section 1: Current Orders (Pending Acceptance + Kitchen combined) */}

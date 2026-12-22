@@ -42,7 +42,7 @@ test.describe('Orders page shell, redirect, and out-of-page cancelled deep links
       await ownerPage.getByRole('tab', { name: 'Completed', exact: true }).click();
       await expect(ownerPage).toHaveURL(/\/admin\/orders\?view=completed$/);
       await expect(
-        ownerPage.getByTestId('completed-orders-placeholder'),
+        ownerPage.getByTestId('completed-orders-section'),
       ).toBeVisible();
 
       await ownerPage.getByRole('tab', { name: 'Orders', exact: true }).click();

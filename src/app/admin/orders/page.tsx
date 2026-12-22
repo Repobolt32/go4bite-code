@@ -8,6 +8,10 @@ import {
   createEmptyCancelledOrdersPage,
   readCancelledOrders,
 } from '@/lib/cancelledOrdersRead';
+import {
+  createEmptyCompletedOrdersPage,
+  readCompletedOrders,
+} from '@/lib/completedOrdersRead';
 import { requireAdminSession } from '@/lib/adminGuard';
 import { Suspense } from 'react';
 
@@ -64,8 +68,16 @@ export default async function AdminOrdersPage({
     orderId: params.orderId,
   }).catch(() => ({ success: false as const, error: 'Could not load cancelled orders' }));
 
-  const [{ data: ordersData, error: ordersError }, { data: appSettings }, cancelledRes] =
-    await Promise.all([ordersPromise, appSettingsPromise, cancelledPromise]);
+  const isCompletedView = params.view === 'completed';
+  const completedPromise = isCompletedView
+    ? readCompletedOrders({
+        query: cleanQuery || undefined,
+        page: params.page,
+      }).catch(() => ({ success: false as const, error: 'Could not load completed orders' }))
+    : Promise.resolve(null);
+
+  const [{ data: ordersData, error: ordersError }, { data: appSettings }, cancelledRes, completedRes] =
+    await Promise.all([ordersPromise, appSettingsPromise, cancelledPromise, completedPromise]);
   if (cleanQuery && ordersError) console.error('Search error:', ordersError);
 
   let initialOrders = (ordersData ?? []) as unknown as OwnerOrderRow[];
@@ -85,6 +97,11 @@ export default async function AdminOrdersPage({
   const initialCancelledData = cancelledRes.success
     ? cancelledRes.data
     : createEmptyCancelledOrdersPage(cleanQuery);
+  const initialCompletedData = completedRes
+    ? completedRes.success
+      ? completedRes.data
+      : createEmptyCompletedOrdersPage(cleanQuery)
+    : undefined;
 
   return (
     <div className="space-y-8">
@@ -94,6 +111,7 @@ export default async function AdminOrdersPage({
           initialOrders={(initialOrders ?? []).map(toOrderRecord)}
           initialOnlineStatus={onlineStatus}
           initialCancelledData={initialCancelledData}
+          initialCompletedData={initialCompletedData}
         />
       </Suspense>
     </div>
