@@ -5,6 +5,7 @@ const hoisted = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
   readOwnerOrders: vi.fn(),
   readCancelledOrders: vi.fn(),
+  readCompletedOrders: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -17,6 +18,10 @@ vi.mock('@/lib/ownerOrdersRead', () => ({
 
 vi.mock('@/lib/cancelledOrdersRead', () => ({
   readCancelledOrders: hoisted.readCancelledOrders,
+}));
+
+vi.mock('@/lib/completedOrdersRead', () => ({
+  readCompletedOrders: hoisted.readCompletedOrders,
 }));
 
 import { GET } from '@/app/api/admin/orders/route';
@@ -40,6 +45,15 @@ describe('GET /api/admin/orders', () => {
         linkedOrder: null,
         highlightedId: null,
         returns: {},
+        query: '',
+        page: 1,
+        nextPage: null,
+      },
+    });
+    hoisted.readCompletedOrders.mockResolvedValue({
+      success: true,
+      data: {
+        orders: [],
         query: '',
         page: 1,
         nextPage: null,
@@ -147,6 +161,39 @@ describe('GET /api/admin/orders', () => {
     });
 
     const res = await GET(makeRequest('view=cancelled'));
+
+    expect(res.status).toBe(500);
+    await expect(res.json()).resolves.toEqual({ success: false, error: 'Failed to load orders' });
+  });
+
+  it('routes ?view=completed to readCompletedOrders with q and page', async () => {
+    const completedPayload = {
+      orders: [{ id: 'delivered-1', friendly_id: 'ORD-42', auto_completed_at: null }],
+      query: 'Asha',
+      page: 2,
+      nextPage: null,
+    };
+    hoisted.readCompletedOrders.mockResolvedValueOnce({ success: true, data: completedPayload });
+
+    const res = await GET(makeRequest('view=completed&q=Asha&page=2'));
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ success: true, data: completedPayload });
+    expect(hoisted.readOwnerOrders).not.toHaveBeenCalled();
+    expect(hoisted.readCancelledOrders).not.toHaveBeenCalled();
+    expect(hoisted.readCompletedOrders).toHaveBeenCalledWith({
+      query: 'Asha',
+      page: '2',
+    });
+  });
+
+  it('returns 500 without leaking DB internals when readCompletedOrders fails', async () => {
+    hoisted.readCompletedOrders.mockResolvedValueOnce({
+      success: false,
+      error: 'Could not load completed orders',
+    });
+
+    const res = await GET(makeRequest('view=completed'));
 
     expect(res.status).toBe(500);
     await expect(res.json()).resolves.toEqual({ success: false, error: 'Failed to load orders' });

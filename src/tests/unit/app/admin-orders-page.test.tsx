@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   ownerClient: vi.fn(() => null),
   readCancelledOrders: vi.fn(),
+  readCompletedOrders: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: mocks.verifyAdminSession }));
@@ -20,6 +21,16 @@ vi.mock('@/lib/cancelledOrdersRead', async () => {
   return {
     ...actual,
     readCancelledOrders: mocks.readCancelledOrders,
+  };
+});
+
+vi.mock('@/lib/completedOrdersRead', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/completedOrdersRead')>(
+    '@/lib/completedOrdersRead',
+  );
+  return {
+    ...actual,
+    readCompletedOrders: mocks.readCompletedOrders,
   };
 });
 
@@ -95,6 +106,12 @@ function capturedProps() {
       highlightedId: string | null;
       query: string;
     };
+    initialCompletedData?: {
+      orders: Array<{ id: string }>;
+      query: string;
+      page: number;
+      nextPage: number | null;
+    };
   };
 }
 
@@ -114,6 +131,15 @@ describe('/admin/orders page data loader', () => {
         linkedOrder: null,
         highlightedId: null,
         returns: {},
+        query: '',
+        page: 1,
+        nextPage: null,
+      },
+    });
+    mocks.readCompletedOrders.mockResolvedValue({
+      success: true,
+      data: {
+        orders: [],
         query: '',
         page: 1,
         nextPage: null,
@@ -394,6 +420,87 @@ describe('/admin/orders page data loader', () => {
       linkedOrder: null,
       highlightedId: null,
       returns: {},
+      query: 'Asha',
+      page: 1,
+      nextPage: null,
+    });
+    expect(mocks.readCompletedOrders).not.toHaveBeenCalled();
+    expect(capturedProps().initialCompletedData).toBeUndefined();
+  });
+
+  it('does not query completed orders SSR on default load or ?view=cancelled', async () => {
+    mocks.from.mockImplementation((table: string) => {
+      const result =
+        table === 'orders'
+          ? { data: [], error: null }
+          : { data: { delivery_enabled: true }, error: null };
+      return createQueryRecorder(result).builder;
+    });
+
+    const page = await AdminOrdersPage({
+      searchParams: Promise.resolve({ view: 'cancelled', q: 'Asha' }),
+    });
+    render(page);
+
+    expect(mocks.readCompletedOrders).not.toHaveBeenCalled();
+    expect(capturedProps().initialCompletedData).toBeUndefined();
+  });
+
+  it('SSR-loads initial completed page concurrently when ?view=completed and passes initialCompletedData', async () => {
+    const completedPayload = {
+      orders: [{ id: 'del-1', friendly_id: 'ORD-009', auto_completed_at: null }],
+      query: 'Asha',
+      page: 2,
+      nextPage: null,
+    };
+    mocks.readCompletedOrders.mockResolvedValueOnce({
+      success: true,
+      data: completedPayload,
+    });
+    mocks.from.mockImplementation((table: string) => {
+      const result =
+        table === 'orders'
+          ? { data: [], error: null }
+          : { data: { delivery_enabled: true }, error: null };
+      return createQueryRecorder(result).builder;
+    });
+
+    const page = await AdminOrdersPage({
+      searchParams: Promise.resolve({
+        view: 'completed',
+        q: 'Asha',
+        page: '2',
+      }),
+    });
+    render(page);
+
+    expect(mocks.readCompletedOrders).toHaveBeenCalledWith({
+      query: 'Asha',
+      page: '2',
+    });
+    expect(capturedProps().initialCompletedData).toEqual(completedPayload);
+  });
+
+  it('falls back to an empty completed page when readCompletedOrders fails on ?view=completed', async () => {
+    mocks.readCompletedOrders.mockResolvedValueOnce({
+      success: false,
+      error: 'Could not load completed orders',
+    });
+    mocks.from.mockImplementation((table: string) => {
+      const result =
+        table === 'orders'
+          ? { data: [], error: null }
+          : { data: { delivery_enabled: true }, error: null };
+      return createQueryRecorder(result).builder;
+    });
+
+    const page = await AdminOrdersPage({
+      searchParams: Promise.resolve({ view: 'completed', q: 'Asha' }),
+    });
+    render(page);
+
+    expect(capturedProps().initialCompletedData).toEqual({
+      orders: [],
       query: 'Asha',
       page: 1,
       nextPage: null,

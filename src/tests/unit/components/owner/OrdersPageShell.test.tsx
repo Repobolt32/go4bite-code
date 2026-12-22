@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { CancelledOrdersPage } from '@/lib/cancelledOrdersRead';
+import type { CompletedOrdersPage } from '@/lib/completedOrdersRead';
 import type { OrderRecord, OrderRow } from '@/types/orders';
 import { toOrderRecord } from '@/types/orders';
 
@@ -109,6 +110,37 @@ function makeCancelledPage(overrides: Partial<CancelledOrdersPage> = {}): Cancel
   };
 }
 
+function makeCompletedPage(overrides: Partial<CompletedOrdersPage> = {}): CompletedOrdersPage {
+  return {
+    orders: [
+      {
+        id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
+        friendly_id: 'ORD-701',
+        order_status: 'delivered',
+        created_at: '2026-12-21T08:00:00.000Z',
+        delivered_at: '2026-12-21T08:35:00.000Z',
+        auto_completed_at: null,
+        customer_name: 'Delivered Asha',
+        customer_phone: '9876543210',
+        delivery_address: '10 Main St',
+        items: [{ id: 'item-1', name: 'Dosa', quantity: 1, price: 120 }],
+        total_amount: 120,
+        payment_method: 'online',
+        payment_status: 'paid',
+        rider_id: '22222222-2222-4222-8222-222222222222',
+        rider_phone: '9111111111',
+        manual_dispatch: false,
+        delivery_override_at: null,
+        riders: { name: 'Ravi', phone: '9111111111' },
+      },
+    ],
+    query: '',
+    page: 1,
+    nextPage: null,
+    ...overrides,
+  };
+}
+
 describe('Orders page shell: stacked sections, Completed tab slot, and deep links', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -190,9 +222,34 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
     ).toHaveLength(0);
   });
 
-  it('switches to Completed tab slot at ?view=completed preserving ?q= and switches back cleanly', () => {
+  it('switches to Completed tab at ?view=completed preserving ?q=, fetches once without SSR data, and switches back cleanly', async () => {
     mocks.searchParams = new URLSearchParams('q=Asha');
     window.history.replaceState(null, '', '/admin/orders?q=Asha');
+
+    mocks.fetchMock.mockImplementation((url: string) => {
+      if (String(url).startsWith('/api/admin/orders?view=completed')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: makeCompletedPage({ query: 'Asha' }),
+          }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            orders: [],
+            recommendations: [],
+            lostBatchAlerts: [],
+            pendingReturnIds: [],
+            usage: null,
+          },
+        }),
+      });
+    });
 
     render(
       <OwnerDashboardClient
@@ -202,16 +259,131 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
       />,
     );
 
+    // No /api/admin/orders call on initial Orders mount
+    expect(
+      mocks.fetchMock.mock.calls.filter(
+        ([u]) => new URL(String(u), 'http://localhost').pathname === '/api/admin/orders',
+      ),
+    ).toHaveLength(0);
+
     fireEvent.click(screen.getByRole('tab', { name: 'Completed' }));
 
     expect(window.location.search).toBe('?q=Asha&view=completed');
-    expect(screen.getByTestId('completed-orders-placeholder')).toBeInTheDocument();
+    expect(screen.getByTestId('completed-orders-section')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: /Current Orders/i })).not.toBeInTheDocument();
+
+    await waitFor(() => expect(screen.getByText('Delivered Asha')).toBeInTheDocument());
+    expect(
+      mocks.fetchMock.mock.calls.filter(([u]) =>
+        String(u).startsWith('/api/admin/orders?view=completed&q=Asha'),
+      ),
+    ).toHaveLength(1);
 
     fireEvent.click(screen.getByRole('tab', { name: 'Orders' }));
 
     expect(window.location.search).toBe('?q=Asha');
     expect(screen.getByRole('heading', { name: /Current Orders/i })).toBeInTheDocument();
+  });
+
+  it('renders SSR initialCompletedData on ?view=completed with Auto-completed badge and 0 extra mount GETs', () => {
+    mocks.searchParams = new URLSearchParams('view=completed');
+    window.history.replaceState(null, '', '/admin/orders?view=completed');
+
+    const autoCompletedOrder = {
+      ...makeCompletedPage().orders[0],
+      id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd9',
+      friendly_id: 'ORD-999',
+      customer_name: 'Auto Delivered User',
+      auto_completed_at: '2026-12-21T09:10:00.000Z',
+    };
+
+    render(
+      <OwnerDashboardClient
+        initialOrders={[]}
+        initialOnlineStatus={true}
+        initialCancelledData={makeCancelledPage()}
+        initialCompletedData={makeCompletedPage({ orders: [autoCompletedOrder] })}
+      />,
+    );
+
+    expect(screen.getByText('Auto Delivered User')).toBeInTheDocument();
+    expect(screen.getByText('Auto-completed')).toBeInTheDocument();
+    expect(
+      mocks.fetchMock.mock.calls.filter(
+        ([u]) => new URL(String(u), 'http://localhost').pathname === '/api/admin/orders',
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('shows Retry when switching to Completed fails and loads rows on retry + supports Load more', async () => {
+    let attempt = 0;
+    const page2Order = {
+      ...makeCompletedPage().orders[0],
+      id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2',
+      friendly_id: 'ORD-702',
+      customer_name: 'Completed Page Two',
+    };
+
+    mocks.fetchMock.mockImplementation((url: string) => {
+      const urlStr = String(url);
+      if (urlStr.startsWith('/api/admin/orders?view=completed')) {
+        attempt += 1;
+        if (attempt === 1) {
+          return Promise.resolve({ ok: false, status: 500, json: async () => ({ success: false }) });
+        }
+        if (urlStr.includes('page=2')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: makeCompletedPage({ orders: [page2Order], page: 2, nextPage: null }),
+            }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: makeCompletedPage({ nextPage: 2 }),
+          }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            orders: [],
+            recommendations: [],
+            lostBatchAlerts: [],
+            pendingReturnIds: [],
+            usage: null,
+          },
+        }),
+      });
+    });
+
+    render(
+      <OwnerDashboardClient
+        initialOrders={[]}
+        initialOnlineStatus={true}
+        initialCancelledData={makeCancelledPage()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Completed' }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/Failed to load completed orders/i)).toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
+
+    await waitFor(() => expect(screen.getByText('Delivered Asha')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /Load more/i }));
+
+    await waitFor(() => expect(screen.getByText('Completed Page Two')).toBeInTheDocument());
   });
 
   it('renders an out-of-page linkedOrder, highlights it, opens its details, and scrolls to it', () => {

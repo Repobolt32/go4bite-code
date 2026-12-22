@@ -11,6 +11,7 @@ import PickupCodePanel from './PickupCodePanel';
 import ReturnControl from './ReturnControl';
 import ReturnOtpPanel from './ReturnOtpPanel';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
+import { getPaymentBadge } from '@/lib/orderBadges';
 import RapidoDispatch from './RapidoDispatch';
 
 
@@ -52,16 +53,6 @@ const statusBadge = (status: string | null) => {
   };
   return `px-3 py-1 rounded-full text-[9px] font-semibold uppercase tracking-wide border ${colors[status || 'confirmed'] || colors.confirmed}`;
 };
-
-function getPaymentBadge(paymentMethod: string | null | undefined, paymentStatus: string | null | undefined) {
-  if (paymentMethod === 'cod') {
-    return { label: 'COD', className: 'bg-amber-50 text-amber-700 border-amber-200' };
-  }
-  if (paymentStatus === 'paid') {
-    return { label: 'PAID', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
-  }
-  return { label: 'UNPAID', className: 'bg-red-50 text-red-600 border-red-200' };
-}
 
 function OFDElapsedTimer({ startedAt, isRapido, overdueAfter = 60, remindPhone, orderId }: { startedAt: string | null; isRapido: boolean; overdueAfter?: number; remindPhone?: string | null; orderId?: string }) {
   const [elapsedMin, setElapsedMin] = useState(0);
