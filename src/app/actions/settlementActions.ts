@@ -97,7 +97,7 @@ async function executeSettlement(payload: SettlePayload) {
 
   const { data: orders, error: ordersError } = await supabaseAdmin
     .from('orders')
-    .select('id, rider_id, rider_earning, distance_km, delivered_at, batch_id')
+    .select('id, rider_id, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, distance_km, delivered_at, batch_id')
     .is('deleted_at', null)
     .eq('order_status', 'delivered')
     .eq('rider_id', riderId)
@@ -135,6 +135,9 @@ async function executeSettlement(payload: SettlePayload) {
   interface SettlementOrder {
     id?: string;
     rider_earning?: number | null;
+    rider_base_pay?: number | null;
+    rider_return_pay?: number | null;
+    rider_peak_pay?: number | null;
     distance_km?: number | null;
     delivered_at?: string | null;
     batch_id?: string | null;
@@ -245,6 +248,9 @@ async function executeSettlement(payload: SettlePayload) {
     p_total_earnings: totalEarnings,
     p_total_bonus: totalBonus,
     p_notes: notes || existingSettlement?.notes || null,
+    p_delivered_base_pay: breakdown.deliveredBasePay,
+    p_delivered_return_pay: breakdown.deliveredReturnPay,
+    p_delivered_peak_pay: breakdown.deliveredPeakPay,
   });
 
   if (rpcError) {
@@ -275,6 +281,9 @@ interface SettlementHistoryRow {
   week_start: string;
   total_earnings: number;
   total_amount: number;
+  delivered_base_pay?: number | null;
+  delivered_return_pay?: number | null;
+  delivered_peak_pay?: number | null;
   [key: string]: unknown;
 }
 
@@ -285,6 +294,9 @@ interface SettlementHistoryEntry extends SettlementHistoryRow {
   penalties_applied: number;
   /** Shortfall this settlement could not absorb, carried into later weeks. */
   debt_carried: number;
+  delivered_base_pay: number;
+  delivered_return_pay: number;
+  delivered_peak_pay: number;
 }
 
 export async function getSettlementHistory(riderId?: string) {
@@ -353,6 +365,9 @@ export async function getSettlementHistory(riderId?: string) {
     cash_paid: Number(row.total_amount ?? 0),
     penalties_applied: penaltiesBySettlement.get(row.id) ?? 0,
     debt_carried: debtCarriedBySettlement.get(row.id) ?? 0,
+    delivered_base_pay: Number(row.delivered_base_pay ?? 0),
+    delivered_return_pay: Number(row.delivered_return_pay ?? 0),
+    delivered_peak_pay: Number(row.delivered_peak_pay ?? 0),
   }));
 
   return { success: true, data: entries };

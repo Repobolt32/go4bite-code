@@ -101,6 +101,9 @@ describe('computeSettlementBreakdown', () => {
     );
     expect(result).toEqual({
       deliveredEarnings: 100,
+      deliveredBasePay: 100,
+      deliveredReturnPay: 0,
+      deliveredPeakPay: 0,
       cancelledLegEarnings: 49,
       returnLegEarnings: 49,
       penaltyTotal: 510,
@@ -350,6 +353,9 @@ describe('settleWeeklyPayout', () => {
       p_total_earnings: 0,
       p_total_bonus: 0,
       p_notes: null,
+      p_delivered_base_pay: 0,
+      p_delivered_return_pay: 0,
+      p_delivered_peak_pay: 0,
     });
   });
 
@@ -403,6 +409,9 @@ describe('settleWeeklyPayout', () => {
       p_total_earnings: 0,
       p_total_bonus: 0,
       p_notes: null,
+      p_delivered_base_pay: 0,
+      p_delivered_return_pay: 0,
+      p_delivered_peak_pay: 0,
     });
   });
 
@@ -547,6 +556,9 @@ describe('settleWeeklyPayout', () => {
       p_total_earnings: 246,
       p_total_bonus: 0,
       p_notes: null,
+      p_delivered_base_pay: 246,
+      p_delivered_return_pay: 0,
+      p_delivered_peak_pay: 0,
     });
 
     // No separate upsert or ledger write from the app layer.
@@ -608,6 +620,9 @@ describe('settleWeeklyPayout', () => {
       p_total_earnings: 101,
       p_total_bonus: 0,
       p_notes: null,
+      p_delivered_base_pay: 101,
+      p_delivered_return_pay: 0,
+      p_delivered_peak_pay: 0,
     });
   });
 
@@ -848,6 +863,9 @@ describe('settleWeeklyPayout', () => {
       p_total_earnings: 30,
       p_total_bonus: 0,
       p_notes: null,
+      p_delivered_base_pay: 10,
+      p_delivered_return_pay: 0,
+      p_delivered_peak_pay: 0,
     });
   });
 });
@@ -1044,11 +1062,99 @@ describe('getSettlementHistory', () => {
       cash_paid: 0,
       penalties_applied: 410,
       debt_carried: 145,
+      delivered_base_pay: 0,
+      delivered_return_pay: 0,
+      delivered_peak_pay: 0,
     });
     expect(week2).toMatchObject({
       cash_paid: 55,
       penalties_applied: 0,
       debt_carried: 0,
+      delivered_base_pay: 0,
+      delivered_return_pay: 0,
+      delivered_peak_pay: 0,
+    });
+  });
+
+  it('passes snapshotted delivered base, return, and peak pay sums to settle_rider_week_with_penalties', async () => {
+    mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+    const mockOrders = [
+      {
+        id: 'o-1',
+        rider_id: VALID_RIDER_ID,
+        rider_earning: 67,
+        rider_base_pay: 40,
+        rider_return_pay: 12,
+        rider_peak_pay: 15,
+        distance_km: 4.0,
+        delivered_at: '2026-06-15T10:00:00.000Z',
+      },
+      {
+        id: 'o-2',
+        rider_id: VALID_RIDER_ID,
+        rider_earning: 30,
+        rider_base_pay: null,
+        rider_return_pay: null,
+        rider_peak_pay: null,
+        distance_km: 2.5,
+        delivered_at: '2026-06-15T12:00:00.000Z',
+      },
+    ];
+
+    const ordersChain: Record<string, unknown> = {
+      select: () => ordersChain,
+      is: () => ordersChain,
+      eq: () => ordersChain,
+      not: () => ordersChain,
+      gte: () => ordersChain,
+      lte: () => ordersChain,
+      order: () => Promise.resolve({ data: mockOrders, error: null }),
+      then: (resolve: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(resolve),
+    };
+    const settlementChain = {
+      select: () => settlementChain,
+      eq: () => settlementChain,
+      neq: () => settlementChain,
+      lt: () => settlementChain,
+      gt: () => settlementChain,
+      limit: () => Promise.resolve({ data: [], error: null }),
+      maybeSingle: () => Promise.resolve({ data: null, error: null }),
+      single: () => Promise.resolve({
+        data: {
+          id: 'settlement-1',
+          delivered_base_pay: 70,
+          delivered_return_pay: 12,
+          delivered_peak_pay: 15,
+        },
+        error: null,
+      }),
+    };
+
+    supabaseMocks.mockFrom.mockImplementation((table: string) => {
+      if (table === 'orders') return ordersChain;
+      if (table === 'rider_settlements') return settlementChain;
+      return emptyChain;
+    });
+    supabaseMocks.mockRpc.mockResolvedValueOnce({ error: null });
+
+    const result = await settleWeeklyPayout({
+      riderId: VALID_RIDER_ID,
+      weekStart: '2026-06-15',
+      weekEnd: '2026-06-21',
+    });
+
+    expect(result.success).toBe(true);
+    expect(supabaseMocks.mockRpc).toHaveBeenCalledWith('settle_rider_week_with_penalties', {
+      p_rider_id: VALID_RIDER_ID,
+      p_week_start: '2026-06-15',
+      p_week_end: '2026-06-21',
+      p_total_deliveries: 2,
+      p_total_earnings: 97,
+      p_total_bonus: 0,
+      p_notes: null,
+      p_delivered_base_pay: 70,
+      p_delivered_return_pay: 12,
+      p_delivered_peak_pay: 15,
     });
   });
 

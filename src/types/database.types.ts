@@ -1492,6 +1492,9 @@ export type Database = {
       rider_settlements: {
         Row: {
           created_at: string
+          delivered_base_pay: number
+          delivered_peak_pay: number
+          delivered_return_pay: number
           id: string
           notes: string | null
           rider_id: string
@@ -1505,6 +1508,9 @@ export type Database = {
         }
         Insert: {
           created_at?: string
+          delivered_base_pay?: number
+          delivered_peak_pay?: number
+          delivered_return_pay?: number
           id?: string
           notes?: string | null
           rider_id: string
@@ -1518,6 +1524,9 @@ export type Database = {
         }
         Update: {
           created_at?: string
+          delivered_base_pay?: number
+          delivered_peak_pay?: number
+          delivered_return_pay?: number
           id?: string
           notes?: string | null
           rider_id?: string

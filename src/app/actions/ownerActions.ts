@@ -1325,7 +1325,7 @@ export async function getWeeklyRiderPayouts() {
 
   const { data: orders, error: ordersError } = await supabaseAdmin
     .from('orders')
-    .select('rider_id, rider_earning, distance_km, delivered_at, batch_id')
+    .select('rider_id, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, distance_km, delivered_at, batch_id')
     .is('deleted_at', null)
     .eq('order_status', 'delivered')
     .not('rider_id', 'is', null)
@@ -1566,6 +1566,9 @@ export async function getWeeklyRiderPayouts() {
         weekDeliveries: stats.deliveries,
         weekDeliveryFees: breakdown.deliveredEarnings,
         deliveredEarnings: breakdown.deliveredEarnings,
+        deliveredBasePay: breakdown.deliveredBasePay,
+        deliveredReturnPay: breakdown.deliveredReturnPay,
+        deliveredPeakPay: breakdown.deliveredPeakPay,
         cancelledLegEarnings: breakdown.cancelledLegEarnings,
         returnLegEarnings: breakdown.returnLegEarnings,
         weekPickupPay: stats.pickupPay,

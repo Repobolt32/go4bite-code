@@ -342,6 +342,31 @@ describe('reportActions', () => {
     expect(todayRow?.netMargin).toBe(198);
   });
 
+  it('sums full trip payouts (base + return + peak) in riderPayout and subtracts from netMargin', async () => {
+    const orders = [
+      {
+        id: 'o-trip',
+        order_status: 'delivered',
+        payment_status: 'paid',
+        total_amount: 340,
+        delivery_fee: 40,
+        created_at: FIXED_NOW.toISOString(),
+        rider_id: 'rider-1',
+        rider_earning: 67, // base 40 + return 12 + peak 15
+      },
+    ];
+
+    mocks.mockRange.mockResolvedValueOnce({ data: orders, error: null });
+
+    const result = await getDailyReport();
+    const todayRow = result.data?.days.find(d => d.date === TODAY_IST);
+
+    expect(todayRow?.revenue).toBe(300);
+    expect(todayRow?.riderPayout).toBe(67);
+    // 340 (gross) - 67 (trip payout) = 273
+    expect(todayRow?.netMargin).toBe(273);
+  });
+
   it('rider payout sums only delivered orders with an assigned rider', async () => {
     const nowIso = FIXED_NOW.toISOString();
     const orders = [

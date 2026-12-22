@@ -139,19 +139,21 @@ describe('RiderPayoutsPanel', () => {
     expect(thead).toBeTruthy();
     expect(within(thead!).getByText('Rider')).toBeInTheDocument();
     expect(within(thead!).getByText('Orders')).toBeInTheDocument();
-    expect(within(thead!).getByText('Delivery')).toBeInTheDocument();
+    expect(within(thead!).getByText('Base pay')).toBeInTheDocument();
+    expect(within(thead!).getByText('Return pay')).toBeInTheDocument();
+    expect(within(thead!).getByText('Peak pay')).toBeInTheDocument();
     expect(within(thead!).getByText('Cancelled')).toBeInTheDocument();
     expect(within(thead!).getByText('Returns')).toBeInTheDocument();
     expect(within(thead!).getByText('Penalty')).toBeInTheDocument();
     expect(within(thead!).getByText('Debt')).toBeInTheDocument();
-    expect(within(thead!).getByText('Balance')).toBeInTheDocument();
-    expect(within(thead!).getByText('Cash Paid')).toBeInTheDocument();
+    expect(within(thead!).getByText('Final payable')).toBeInTheDocument();
+    expect(within(thead!).getByText('Cash paid')).toBeInTheDocument();
     expect(within(thead!).getByText('Action')).toBeInTheDocument();
     expect(within(thead!).queryByText('Pickup')).not.toBeInTheDocument();
     expect(within(thead!).queryByText('Bonus')).not.toBeInTheDocument();
   });
 
-  it('should calculate correct totals row', async () => {
+  it('should calculate correct totals row across Base pay, Return pay, Peak pay, and Final payable', async () => {
     mocks.getWeeklyRiderPayouts.mockResolvedValue({
       success: true,
       data: [
@@ -162,6 +164,9 @@ describe('RiderPayoutsPanel', () => {
           weekDeliveries: 10,
           weekDeliveryFees: 500,
           deliveredEarnings: 500,
+          deliveredBasePay: 400,
+          deliveredReturnPay: 60,
+          deliveredPeakPay: 40,
           cancelledLegEarnings: 100,
           returnLegEarnings: 50,
           weekTotalDue: 650,
@@ -175,6 +180,9 @@ describe('RiderPayoutsPanel', () => {
           weekDeliveries: 20,
           weekDeliveryFees: 1000,
           deliveredEarnings: 1000,
+          deliveredBasePay: 800,
+          deliveredReturnPay: 140,
+          deliveredPeakPay: 60,
           cancelledLegEarnings: 200,
           returnLegEarnings: 150,
           weekTotalDue: 1350,
@@ -192,9 +200,10 @@ describe('RiderPayoutsPanel', () => {
     expect(tfoot).toBeTruthy();
     expect(within(tfoot!).getByText('Total')).toBeInTheDocument();
     expect(within(tfoot!).getByText('30')).toBeInTheDocument();
-    expect(within(tfoot!).getByText('₹1,500')).toBeInTheDocument();
+    expect(within(tfoot!).getByText('₹1,200')).toBeInTheDocument();
+    expect(within(tfoot!).getAllByText('₹200').length).toBeGreaterThanOrEqual(2);
+    expect(within(tfoot!).getByText('₹100')).toBeInTheDocument();
     expect(within(tfoot!).getByText('₹300')).toBeInTheDocument();
-    expect(within(tfoot!).getByText('₹200')).toBeInTheDocument();
     expect(within(tfoot!).getByText('₹2,000')).toBeInTheDocument();
   });
 
@@ -249,7 +258,7 @@ describe('RiderPayoutsPanel', () => {
 
     expect(screen.getByText('Solo Rider')).toBeInTheDocument();
     expect(screen.getAllByText('42').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByTestId('delivery-sol-rider')).toHaveTextContent('₹3,500');
+    expect(screen.getByTestId('base-pay-sol-rider')).toHaveTextContent('₹3,500');
     expect(screen.getByTestId('cancelled-sol-rider')).toHaveTextContent('₹400');
     expect(screen.getByTestId('returns-sol-rider')).toHaveTextContent('₹200');
     expect(screen.getAllByText('₹4,100').length).toBeGreaterThanOrEqual(1);
@@ -332,7 +341,7 @@ describe('RiderPayoutsPanel', () => {
     await act(async () => { render(<RiderPayoutsPanel />); });
 
     expect(screen.getByText('Penalty')).toBeInTheDocument();
-    expect(screen.getByText('Balance')).toBeInTheDocument();
+    expect(screen.getByText('Final payable')).toBeInTheDocument();
     expect(screen.getByTestId('penalty-rider-1')).toHaveTextContent('₹410');
     expect(screen.getByTestId('balance-rider-1')).toHaveTextContent('-₹214');
   });
@@ -563,7 +572,7 @@ describe('RiderPayoutsPanel', () => {
 
     await act(async () => { render(<RiderPayoutsPanel />); });
 
-    expect(screen.getByTestId('delivery-settled-reconciled')).toHaveTextContent('₹92');
+    expect(screen.getByTestId('base-pay-settled-reconciled')).toHaveTextContent('₹92');
     expect(screen.getByTestId('cancelled-settled-reconciled')).toHaveTextContent('₹300');
     expect(screen.getByTestId('returns-settled-reconciled')).toHaveTextContent('₹50');
     expect(screen.getByTestId('penalty-settled-reconciled')).toHaveTextContent('₹0');
@@ -615,7 +624,7 @@ describe('RiderPayoutsPanel', () => {
 
     await act(async () => { render(<RiderPayoutsPanel />); });
 
-    expect(screen.getByTestId('delivery-debt-absorbed')).toHaveTextContent('₹500');
+    expect(screen.getByTestId('base-pay-debt-absorbed')).toHaveTextContent('₹500');
     expect(screen.getByTestId('penalty-debt-absorbed')).toHaveTextContent('₹0');
     expect(screen.getByTestId('debt-debt-absorbed')).toHaveTextContent('₹60');
     expect(screen.getByTestId('balance-debt-absorbed')).toHaveTextContent('₹0');

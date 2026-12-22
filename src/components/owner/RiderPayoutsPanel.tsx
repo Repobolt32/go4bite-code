@@ -15,6 +15,9 @@ interface RiderPayout {
   weekDeliveryFees: number;
   /** Earnings components: delivered + cancelled-after-pickup legs + return legs. */
   deliveredEarnings?: number;
+  deliveredBasePay?: number;
+  deliveredReturnPay?: number;
+  deliveredPeakPay?: number;
   cancelledLegEarnings?: number;
   returnLegEarnings?: number;
   weekTotalDue: number;
@@ -91,12 +94,16 @@ function debtForRow(payout: RiderPayout): number {
 }
 
 function earningsComponents(payout: RiderPayout): {
-  delivered: number;
+  basePay: number;
+  returnPay: number;
+  peakPay: number;
   cancelled: number;
   returns: number;
 } {
   return {
-    delivered: payout.deliveredEarnings ?? payout.weekDeliveryFees ?? 0,
+    basePay: payout.deliveredBasePay ?? payout.deliveredEarnings ?? payout.weekDeliveryFees ?? 0,
+    returnPay: payout.deliveredReturnPay ?? 0,
+    peakPay: payout.deliveredPeakPay ?? 0,
     cancelled: payout.cancelledLegEarnings ?? 0,
     returns: payout.returnLegEarnings ?? 0,
   };
@@ -220,7 +227,9 @@ export default function RiderPayoutsPanel() {
       const earnings = earningsComponents(p);
       return {
         deliveries: acc.deliveries + p.weekDeliveries,
-        delivered: acc.delivered + earnings.delivered,
+        basePay: acc.basePay + earnings.basePay,
+        returnPay: acc.returnPay + earnings.returnPay,
+        peakPay: acc.peakPay + earnings.peakPay,
         cancelled: acc.cancelled + earnings.cancelled,
         returns: acc.returns + earnings.returns,
         penalties: acc.penalties + penaltiesForRow(p),
@@ -229,7 +238,7 @@ export default function RiderPayoutsPanel() {
         balance: acc.balance + displayedBalance(p),
       };
     },
-    { deliveries: 0, delivered: 0, cancelled: 0, returns: 0, penalties: 0, debt: 0, paid: 0, balance: 0 }
+    { deliveries: 0, basePay: 0, returnPay: 0, peakPay: 0, cancelled: 0, returns: 0, penalties: 0, debt: 0, paid: 0, balance: 0 }
   );
 
   return (
@@ -255,13 +264,15 @@ export default function RiderPayoutsPanel() {
             <tr className="border-b border-slate-100">
               <th className="text-left px-6 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Rider</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Orders</th>
-              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Delivery</th>
+              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Base pay</th>
+              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Return pay</th>
+              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Peak pay</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Cancelled</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Returns</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Penalty</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Debt</th>
-              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Balance</th>
-              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Cash Paid</th>
+              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Final payable</th>
+              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Cash paid</th>
               <th className="text-center px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Action</th>
             </tr>
           </thead>
@@ -286,10 +297,22 @@ export default function RiderPayoutsPanel() {
                   </td>
                   <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">{p.weekDeliveries}</td>
                   <td
-                    data-testid={`delivery-${p.riderId}`}
+                    data-testid={`base-pay-${p.riderId}`}
                     className="text-right px-4 py-3 text-sm font-bold text-slate-600"
                   >
-                    {formatCurrency(earnings.delivered)}
+                    {formatCurrency(earnings.basePay)}
+                  </td>
+                  <td
+                    data-testid={`return-pay-${p.riderId}`}
+                    className="text-right px-4 py-3 text-sm font-bold text-slate-600"
+                  >
+                    {formatCurrency(earnings.returnPay)}
+                  </td>
+                  <td
+                    data-testid={`peak-pay-${p.riderId}`}
+                    className="text-right px-4 py-3 text-sm font-bold text-slate-600"
+                  >
+                    {formatCurrency(earnings.peakPay)}
                   </td>
                   <td
                     data-testid={`cancelled-${p.riderId}`}
@@ -372,7 +395,9 @@ export default function RiderPayoutsPanel() {
             <tr className="bg-slate-50 border-t-2 border-slate-200">
               <td className="px-6 py-3 text-xs font-semibold text-slate-600 uppercase">Total</td>
               <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{totals.deliveries}</td>
-              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.delivered)}</td>
+              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.basePay)}</td>
+              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.returnPay)}</td>
+              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.peakPay)}</td>
               <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.cancelled)}</td>
               <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.returns)}</td>
               <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.penalties)}</td>

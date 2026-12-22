@@ -55,6 +55,9 @@ const delivered: DbRow[] = [
     rider_id: RIDER_ID,
     order_status: 'delivered',
     rider_earning: 167,
+    rider_base_pay: 120,
+    rider_return_pay: 27,
+    rider_peak_pay: 20,
     distance_km: 2.0,
     delivered_at: weekIso(0),
     batch_id: null,
@@ -294,6 +297,9 @@ describe('rider/owner settlement parity', () => {
     expect(ownerRow.weekDeliveries).toBe(2);
     expect(ownerRow.weekDeliveryFees).toBe(215);
     expect(ownerRow.deliveredEarnings).toBe(215);
+    expect(ownerRow.deliveredBasePay).toBe(168);
+    expect(ownerRow.deliveredReturnPay).toBe(27);
+    expect(ownerRow.deliveredPeakPay).toBe(20);
     expect(ownerRow.cancelledLegEarnings).toBe(49);
     expect(ownerRow.returnLegEarnings).toBe(49);
     expect(ownerRow.penaltyTotal).toBe(410);

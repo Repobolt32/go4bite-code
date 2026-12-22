@@ -106,4 +106,43 @@ describe('SettlementHistory', () => {
     expect(await screen.findByTestId('settlement-paid-s2')).toHaveTextContent('₹55');
     expect(screen.getByTestId('settlement-debt-s2')).toHaveTextContent('₹0');
   });
+
+  it('displays snapshotted Base pay, Return pay, and Peak pay columns alongside existing columns', async () => {
+    mocks.getSettlementHistory.mockResolvedValue({
+      success: true,
+      data: [{
+        id: 's3',
+        rider_id: 'r1',
+        week_start: '2026-01-19',
+        week_end: '2026-01-25',
+        total_deliveries: 3,
+        total_earnings: 185,
+        total_bonus: 0,
+        total_amount: 185,
+        delivered_base_pay: 120,
+        delivered_return_pay: 35,
+        delivered_peak_pay: 30,
+        settled_at: '2026-01-25T10:00:00.000Z',
+        notes: null,
+        riders: { name: 'Rider One', phone: '1' },
+        cash_paid: 185,
+        penalties_applied: 0,
+        debt_carried: 0,
+      }],
+    });
+
+    render(<SettlementHistory />);
+
+    expect(await screen.findByTestId('settlement-base-pay-s3')).toHaveTextContent('₹120');
+    expect(screen.getByTestId('settlement-return-pay-s3')).toHaveTextContent('₹35');
+    expect(screen.getByTestId('settlement-peak-pay-s3')).toHaveTextContent('₹30');
+    expect(screen.getByTestId('settlement-paid-s3')).toHaveTextContent('₹185');
+    expect(screen.getByText('Base pay')).toBeInTheDocument();
+    expect(screen.getByText('Return pay')).toBeInTheDocument();
+    expect(screen.getByText('Peak pay')).toBeInTheDocument();
+    expect(screen.getByText('Earnings')).toBeInTheDocument();
+    expect(screen.getByText('Penalties')).toBeInTheDocument();
+    expect(screen.getByText('Cash Paid')).toBeInTheDocument();
+    expect(screen.getByText('Debt Carried')).toBeInTheDocument();
+  });
 });

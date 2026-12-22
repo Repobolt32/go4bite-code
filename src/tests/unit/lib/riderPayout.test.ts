@@ -5,6 +5,7 @@ import {
   calculateReturnPay,
   calculateRiderPayout,
   calculateTripPayout,
+  computeSettlementBreakdown,
   hasSettlementActivity,
   isInPeakWindow,
   payoutConfigFromRow,
@@ -469,5 +470,61 @@ describe('hasSettlementActivity', () => {
     expect(hasSettlementActivity([], [], [], [{ penalty_amount: 0 }])).toBe(false);
     expect(hasSettlementActivity([], [], [], [{ penalty_amount: null }])).toBe(false);
     expect(hasSettlementActivity([], [], [], [])).toBe(false);
+  });
+});
+
+describe('computeSettlementBreakdown', () => {
+  it('sums delivered base, return, and peak pay components and falls back legacy rows to base pay', () => {
+    const result = computeSettlementBreakdown(
+      [
+        {
+          rider_earning: 59,
+          rider_base_pay: 32,
+          rider_return_pay: 12,
+          rider_peak_pay: 15,
+          distance_km: 4,
+        },
+        // Legacy row with no breakdown columns -> stored earning is base pay
+        {
+          rider_earning: 40,
+          rider_base_pay: null,
+          rider_return_pay: null,
+          rider_peak_pay: null,
+          distance_km: 3,
+        },
+        // Legacy row with no earning or breakdown -> distance slab fallback is base pay
+        {
+          rider_earning: null,
+          rider_base_pay: null,
+          rider_return_pay: null,
+          rider_peak_pay: null,
+          distance_km: 4,
+        },
+      ],
+      [{ rider_earning: 25 }],
+      [{ status: 'returned', return_leg_earning: 20, penalty_amount: 10 }],
+      {
+        ...DEFAULT_RIDER_PAYOUT,
+        flatUpTo2Km: 20,
+        perKmAbove2: 12,
+        returnPayEnabled: true,
+        returnPayPerKm: 3,
+        peakPayEnabled: true,
+        peakPayStart: '18:00',
+        peakPayEnd: '22:00',
+        peakPayAmount: 15,
+      },
+    );
+
+    expect(result).toEqual({
+      deliveredEarnings: 59 + 40 + 48,
+      deliveredBasePay: 32 + 40 + 48,
+      deliveredReturnPay: 12,
+      deliveredPeakPay: 15,
+      cancelledLegEarnings: 25,
+      returnLegEarnings: 20,
+      penaltyTotal: 10,
+      netTotal: 59 + 40 + 48 + 25 + 20 - 10,
+    });
   });
 });
