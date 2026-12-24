@@ -173,6 +173,20 @@ describe('settingsActions', () => {
       expect(mocks.mockUpdate).not.toHaveBeenCalled();
     });
 
+    it('accepts the 2 * rate === flat boundary for the customer delivery charge pair', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      const result = await updateAppSettings({
+        delivery_flat_upto_2_km: 20,
+        delivery_per_km_above_2: 10,
+      });
+      expect(result.success, result.error).toBe(true);
+      expect(mocks.mockUpdate.mock.calls[0][0]).toMatchObject({
+        delivery_flat_upto_2_km: 20,
+        delivery_per_km_above_2: 10,
+      });
+    });
+
     it('saves return_pay_enabled and return_pay_per_km and revalidates cache tags and paths', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
       mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));

@@ -11,7 +11,7 @@ export async function getRiderPayoutConfig(): Promise<RiderPayoutConfig> {
     const { data, error } = await supabaseAdmin
       .from('app_settings')
       .select(
-        'delivery_flat_upto_2_km, delivery_per_km_above_2, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount',
+        'rider_base_flat_upto_2_km, rider_base_per_km_above_2, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount',
       )
       .eq('id', 'global')
       .maybeSingle();

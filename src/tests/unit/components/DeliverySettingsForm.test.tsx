@@ -20,7 +20,12 @@ describe('DeliverySettingsForm', () => {
     vi.clearAllMocks();
     mocks.getAppSettings.mockResolvedValue({
       success: true,
-      data: { delivery_flat_upto_2_km: 20, delivery_per_km_above_2: 12 },
+      data: {
+        delivery_flat_upto_2_km: 20,
+        delivery_per_km_above_2: 12,
+        rider_base_flat_upto_2_km: 20,
+        rider_base_per_km_above_2: 12,
+      },
     });
     mocks.getRestaurantSettings.mockResolvedValue({
       success: true,
@@ -28,7 +33,7 @@ describe('DeliverySettingsForm', () => {
     });
   });
 
-  it('loads unified delivery rates, normalizes HH:MM:SS → HH:MM, and shows live preview', async () => {
+  it('loads customer delivery charge and rider payout from separate columns, normalizes HH:MM:SS → HH:MM, and shows live preview', async () => {
     render(<DeliverySettingsForm />);
     await waitFor(() => expect(screen.getByLabelText('Opens at')).toHaveValue('09:00'));
     expect(screen.getByLabelText('Closes at')).toHaveValue('22:00');
@@ -48,6 +53,39 @@ describe('DeliverySettingsForm', () => {
     );
   });
 
+  it('previews customer charge and rider payout independently from their own columns', async () => {
+    mocks.getAppSettings.mockResolvedValue({
+      success: true,
+      data: {
+        delivery_flat_upto_2_km: 30,
+        delivery_per_km_above_2: 20,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
+      },
+    });
+
+    render(<DeliverySettingsForm />);
+    await waitFor(() => expect(screen.getByLabelText('Flat charge up to 2 km (₹)')).toHaveValue(30));
+
+    const preview = screen.getByTestId('delivery-rate-preview');
+    expect(preview).toHaveTextContent(
+      'Customer pays ₹30 · Rider earns ₹25 (Base ₹25 + Return ₹0 + Peak ₹0)',
+    );
+    expect(preview).toHaveTextContent(
+      'Customer pays ₹66 · Rider earns ₹50 (Base ₹50 + Return ₹0 + Peak ₹0)',
+    );
+
+    fireEvent.change(screen.getByLabelText('Flat charge up to 2 km (₹)'), { target: { value: '40' } });
+    fireEvent.change(screen.getByLabelText('Per-km rate above 2 km (₹/km)'), { target: { value: '25' } });
+
+    expect(preview).toHaveTextContent(
+      'Customer pays ₹40 · Rider earns ₹25 (Base ₹25 + Return ₹0 + Peak ₹0)',
+    );
+    expect(preview).toHaveTextContent(
+      'Customer pays ₹83 · Rider earns ₹50 (Base ₹50 + Return ₹0 + Peak ₹0)',
+    );
+  });
+
   it('updates live preview as rates change and rejects 2 * rate < flat without calling the server', async () => {
     render(<DeliverySettingsForm />);
     const flat = await screen.findByLabelText('Flat charge up to 2 km (₹)');
@@ -61,7 +99,7 @@ describe('DeliverySettingsForm', () => {
     expect(mocks.updateOperatingHours).not.toHaveBeenCalled();
   });
 
-  it('saves unified delivery settings then operating hours and toasts success', async () => {
+  it('saves customer delivery settings then operating hours and toasts success', async () => {
     mocks.updateAppSettings.mockResolvedValue({ success: true });
     mocks.updateOperatingHours.mockResolvedValue({ success: true });
     render(<DeliverySettingsForm />);
@@ -69,7 +107,10 @@ describe('DeliverySettingsForm', () => {
 
     fireEvent.change(screen.getByLabelText('Flat charge up to 2 km (₹)'), { target: { value: '30' } });
     fireEvent.change(screen.getByLabelText('Per-km rate above 2 km (₹/km)'), { target: { value: '20' } });
-    expect(screen.getByTestId('delivery-rate-preview')).toHaveTextContent('Customer pays ₹66 · Rider earns ₹66');
+    // Customer charge rises to ₹66 at 3.3 km while rider payout stays on its own columns.
+    expect(screen.getByTestId('delivery-rate-preview')).toHaveTextContent(
+      'Customer pays ₹66 · Rider earns ₹40',
+    );
 
     fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
     await waitFor(() => expect(mocks.updateAppSettings).toHaveBeenCalledWith({
@@ -92,6 +133,8 @@ describe('DeliverySettingsForm', () => {
       data: {
         delivery_flat_upto_2_km: 20,
         delivery_per_km_above_2: 12,
+        rider_base_flat_upto_2_km: 20,
+        rider_base_per_km_above_2: 12,
         return_pay_enabled: false,
         return_pay_per_km: 3,
       },

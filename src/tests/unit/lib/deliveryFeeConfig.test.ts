@@ -22,9 +22,14 @@ describe('getDeliveryFeeConfig', () => {
     mocks.mockEq.mockReturnValue({ maybeSingle: mocks.mockMaybeSingle });
   });
 
-  it('reads the two unified delivery charge columns from app_settings id=global', async () => {
+  it('reads only the customer delivery charge columns from app_settings id=global', async () => {
     mocks.mockMaybeSingle.mockResolvedValue({
-      data: { delivery_flat_upto_2_km: '30', delivery_per_km_above_2: '20' },
+      data: {
+        delivery_flat_upto_2_km: '30',
+        delivery_per_km_above_2: '20',
+        rider_base_flat_upto_2_km: '50',
+        rider_base_per_km_above_2: '25',
+      },
       error: null,
     });
     const cfg = await getDeliveryFeeConfig();

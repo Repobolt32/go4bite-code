@@ -2,6 +2,8 @@ import { supabaseAdmin, resolveRestaurantId } from './db';
 
 export const TEST_DELIVERY_FLAT_UP_TO_2_KM = 20;
 export const TEST_DELIVERY_PER_KM_ABOVE_2 = 12;
+export const TEST_RIDER_BASE_FLAT_UP_TO_2_KM = 20;
+export const TEST_RIDER_BASE_PER_KM_ABOVE_2 = 12;
 
 export function expectedDeliveryFee(distanceKm: number): number {
   if (distanceKm <= 2) return TEST_DELIVERY_FLAT_UP_TO_2_KM;
@@ -80,6 +82,8 @@ export async function acquireStorefrontBaseline(): Promise<() => Promise<void>> 
       max_delivery_radius: 50,
       delivery_flat_upto_2_km: TEST_DELIVERY_FLAT_UP_TO_2_KM,
       delivery_per_km_above_2: TEST_DELIVERY_PER_KM_ABOVE_2,
+      rider_base_flat_upto_2_km: TEST_RIDER_BASE_FLAT_UP_TO_2_KM,
+      rider_base_per_km_above_2: TEST_RIDER_BASE_PER_KM_ABOVE_2,
       return_pay_enabled: false,
       return_pay_per_km: 3,
       peak_pay_enabled: false,

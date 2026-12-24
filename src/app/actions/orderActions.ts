@@ -210,7 +210,7 @@ async function computeOrderPricing(
     supabaseAdmin.from('restaurant_settings').select('min_order_amount, open_time, close_time').eq('id', 1).single(),
     supabaseAdmin
       .from('app_settings')
-      .select('delivery_enabled, max_delivery_radius, delivery_flat_upto_2_km, delivery_per_km_above_2, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount')
+      .select('delivery_enabled, max_delivery_radius, delivery_flat_upto_2_km, delivery_per_km_above_2, rider_base_flat_upto_2_km, rider_base_per_km_above_2, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount')
       .eq('id', 'global')
       .single(),
     profilePromise,

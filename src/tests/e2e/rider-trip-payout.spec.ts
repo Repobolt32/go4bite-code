@@ -21,6 +21,8 @@ const PEAK_PAY_AMOUNT = 15;
 interface AppSettingsSnapshot {
   delivery_flat_upto_2_km: number;
   delivery_per_km_above_2: number;
+  rider_base_flat_upto_2_km: number;
+  rider_base_per_km_above_2: number;
   return_pay_enabled: boolean;
   return_pay_per_km: number;
   peak_pay_enabled: boolean;
@@ -74,7 +76,7 @@ test.describe('Rider trip payout — return pay and peak pay acceptance', () => 
     const { data: appSnap, error: appErr } = await supabase
       .from('app_settings')
       .select(
-        'delivery_flat_upto_2_km, delivery_per_km_above_2, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount',
+        'delivery_flat_upto_2_km, delivery_per_km_above_2, rider_base_flat_upto_2_km, rider_base_per_km_above_2, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount',
       )
       .eq('id', 'global')
       .single();
@@ -366,6 +368,8 @@ test.describe('Rider trip payout — return pay and peak pay acceptance', () => 
         .update({
           delivery_flat_upto_2_km: originalApp.delivery_flat_upto_2_km,
           delivery_per_km_above_2: originalApp.delivery_per_km_above_2,
+          rider_base_flat_upto_2_km: originalApp.rider_base_flat_upto_2_km,
+          rider_base_per_km_above_2: originalApp.rider_base_per_km_above_2,
           return_pay_enabled: originalApp.return_pay_enabled,
           return_pay_per_km: originalApp.return_pay_per_km,
           peak_pay_enabled: originalApp.peak_pay_enabled,

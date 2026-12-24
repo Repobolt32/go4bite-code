@@ -1,10 +1,11 @@
 import {
-  DEFAULT_DELIVERY_FEE_CONFIG,
-  calculateDeliveryFee,
-  deliveryFeeConfigFromRow,
-  validateDeliveryFeeConfig,
-  type DeliveryFeeConfig,
-} from '@/lib/deliveryFee';
+  calculateRatePair,
+  defaultRatePairFromEnv,
+  pickRateValue,
+  validateRatePair,
+  validateRatePairUpdate,
+  type FlatPerKmRate,
+} from '@/lib/ratePair';
 
 export const DEFAULT_RETURN_PAY_ENABLED = false;
 export const DEFAULT_RETURN_PAY_PER_KM = 3;
@@ -19,7 +20,7 @@ const MAX_PEAK_PAY_AMOUNT = 1000;
 const IST_OFFSET_MS = 330 * 60 * 1000;
 const TIME_24H_RE = /^([01][0-9]|2[0-3]):([0-5][0-9])$/;
 
-export interface RiderPayoutConfig extends DeliveryFeeConfig {
+export interface RiderPayoutConfig extends FlatPerKmRate {
   returnPayEnabled: boolean;
   returnPayPerKm: number;
   peakPayEnabled: boolean;
@@ -28,8 +29,16 @@ export interface RiderPayoutConfig extends DeliveryFeeConfig {
   peakPayAmount: number;
 }
 
+export const DEFAULT_RIDER_BASE_CONFIG: FlatPerKmRate = defaultRatePairFromEnv({
+  logTag: 'riderPayout',
+  flatEnv: 'RIDER_BASE_FLAT_UPTO_2KM',
+  perKmEnv: 'RIDER_BASE_PER_KM_ABOVE_2',
+  defaultFlat: 20,
+  defaultPerKm: 12,
+});
+
 export const DEFAULT_RIDER_PAYOUT: RiderPayoutConfig = {
-  ...DEFAULT_DELIVERY_FEE_CONFIG,
+  ...DEFAULT_RIDER_BASE_CONFIG,
   returnPayEnabled: DEFAULT_RETURN_PAY_ENABLED,
   returnPayPerKm: DEFAULT_RETURN_PAY_PER_KM,
   peakPayEnabled: DEFAULT_PEAK_PAY_ENABLED,
@@ -115,9 +124,9 @@ export function calculatePeakPay(
  */
 export function calculateRiderPayout(
   distanceKm: number,
-  config: DeliveryFeeConfig = DEFAULT_RIDER_PAYOUT,
+  config: FlatPerKmRate = DEFAULT_RIDER_PAYOUT,
 ): number {
-  return calculateDeliveryFee(distanceKm, config);
+  return calculateRatePair(distanceKm, config);
 }
 
 /**
@@ -210,7 +219,7 @@ export function computeSettlementBreakdown(
   delivered: SettlementDeliveredRow[],
   cancelledAfterPickup: Array<{ rider_earning?: number | null }> = [],
   returns: SettlementReturnRow[] = [],
-  payoutConfig: DeliveryFeeConfig = DEFAULT_RIDER_PAYOUT,
+  payoutConfig: FlatPerKmRate = DEFAULT_RIDER_PAYOUT,
 ): SettlementBreakdown {
   let deliveredEarnings = 0;
   let deliveredBasePay = 0;
@@ -337,9 +346,17 @@ export function validatePeakPayConfig(
   return null;
 }
 
+export function validateRiderBaseConfig(config: FlatPerKmRate): string | null {
+  return validateRatePair(config, 'rider');
+}
+
+export function validateRiderBaseUpdate(flatValue: unknown, perKmValue: unknown): string | null {
+  return validateRatePairUpdate(flatValue, perKmValue, 'rider');
+}
+
 export function validateRiderPayoutConfig(config: RiderPayoutConfig): string | null {
   return (
-    validateDeliveryFeeConfig(config) ??
+    validateRiderBaseConfig(config) ??
     validateReturnPayConfig(config) ??
     validatePeakPayConfig(config)
   );
@@ -428,17 +445,25 @@ function parsePeakPayFromRow(row: Record<string, unknown>) {
 export function payoutConfigFromRow(
   row: Record<string, unknown> | null | undefined,
 ): RiderPayoutConfig {
-  const feeConfig = deliveryFeeConfigFromRow(row);
   if (!row) {
     return {
-      ...feeConfig,
+      ...DEFAULT_RIDER_PAYOUT,
       ...DEFAULT_RETURN_FIELDS,
       ...DEFAULT_PEAK_FIELDS,
     };
   }
 
+  const baseCandidate: FlatPerKmRate = {
+    flatUpTo2Km: pickRateValue(row.rider_base_flat_upto_2_km, DEFAULT_RIDER_BASE_CONFIG.flatUpTo2Km),
+    perKmAbove2: pickRateValue(row.rider_base_per_km_above_2, DEFAULT_RIDER_BASE_CONFIG.perKmAbove2),
+  };
+  const base =
+    validateRiderBaseConfig(baseCandidate) === null
+      ? baseCandidate
+      : { ...DEFAULT_RIDER_BASE_CONFIG };
+
   return {
-    ...feeConfig,
+    ...base,
     ...parseReturnPayFromRow(row),
     ...parsePeakPayFromRow(row),
   };
