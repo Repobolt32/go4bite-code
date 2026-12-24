@@ -305,4 +305,65 @@ describe('Header location chip (#191)', () => {
     expect(quoteDeliveryFee).toHaveBeenCalledTimes(callsAfterSave);
     expect(renderedScriptIds).not.toContain('google-maps-js');
   });
+
+  it('portals the sheet backdrop and dialog to document.body outside the header stacking context', async () => {
+    render(
+      <header data-testid="header-container" className="absolute z-50">
+        <HeaderLocationChip variant="light" />
+      </header>,
+    );
+    await openChipSheet();
+
+    const dialog = screen.getByTestId('add-address-sheet');
+    const backdrop = screen.getByTestId('address-sheet-backdrop');
+    const header = screen.getByTestId('header-container');
+    expect(header.contains(dialog)).toBe(false);
+    expect(header.contains(backdrop)).toBe(false);
+    expect(dialog.closest('[data-testid="header-container"]')).toBeNull();
+    expect(backdrop.parentElement).toBe(document.body);
+    expect(dialog.parentElement).toBe(backdrop);
+    expect(document.body.contains(dialog)).toBe(true);
+  });
+
+  it('ignores a partial typed address after confirming a pin and persists once a valid address is entered', async () => {
+    installGoogleMaps();
+    installGeolocation((success) => {
+      success({ coords: { latitude: 28.5355, longitude: 77.391 } });
+    });
+
+    render(<HeaderLocationChip variant="dark" />);
+    await openChipSheet();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Use current location/i }));
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Location Verified (In Range)')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('header-location-chip')).toHaveTextContent('Choose location');
+    expect(readCustomerCache()).toBeNull();
+
+    const textarea = screen.getByLabelText(/Complete Delivery Address/i);
+    fireEvent.change(textarea, { target: { value: 'A' } });
+    expect(screen.getByTestId('header-location-chip')).toHaveTextContent('Choose location');
+    expect(readCustomerCache()).toBeNull();
+
+    fireEvent.change(textarea, { target: { value: '221B Baker Street' } });
+    expect(screen.getByTestId('header-location-chip')).toHaveTextContent('Delivery at 221B Baker Street');
+    expect(readCustomerCache()).toMatchObject({
+      address: '221B Baker Street',
+      lat: 28.5355,
+      lng: 77.391,
+    });
+  });
+
+  it('ignores an invalid cached address during hydration and falls back to saved book or Choose location', () => {
+    seedCustomer(28.5355, 77.391, 'A');
+    const first = render(<HeaderLocationChip variant="dark" />);
+    expect(screen.getByTestId('header-location-chip')).toHaveTextContent('Choose location');
+    first.unmount();
+
+    seedBook(HOME);
+    render(<HeaderLocationChip variant="dark" />);
+    expect(screen.getByTestId('header-location-chip')).toHaveTextContent('Delivery at Home');
+  });
 });

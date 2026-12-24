@@ -19,7 +19,7 @@ import { estimateRoadRoute } from '@/lib/batch';
 import { getRestoCoordinates } from '@/lib/validation';
 import { restaurant } from '../../config/restaurant';
 import { logger } from '@/lib/logger';
-import { readAddressBook, type SavedAddress } from '@/lib/addressBook';
+import { readAddressBook, isValidDeliveryAddress, type SavedAddress } from '@/lib/addressBook';
 import AddAddressSheet, { type DeliveryLocationState, type LocationStatus } from '@/components/AddAddressSheet';
 // BUG-055 fix lives in AddAddressSheet: store the google.maps.MapsEventListener handle and remove it on cleanup.
 
@@ -31,11 +31,6 @@ type OnlineCheckoutMode = 'upi' | 'full';
 
 const DELIVERY_ADDRESS_ERROR =
   'Please enter your complete delivery address (5–500 characters).';
-
-function isValidDeliveryAddress(address: string): boolean {
-  const trimmed = address.trim();
-  return trimmed.length >= 5 && trimmed.length <= 500;
-}
 
 function isFiniteCoordinate(value: number | null): value is number {
   return typeof value === 'number' && Number.isFinite(value);
@@ -714,6 +709,17 @@ export default function CheckoutForm({
         orderId = pendingOrderRef.current.orderId;
         console.log('[CheckoutForm] STEP 1 REUSE: Dismissed-popup order', orderId);
       } else {
+        const stalePending = pendingOrderRef.current;
+        if (stalePending) {
+          pendingOrderRef.current = null;
+          clearCheckoutIdempotencyKey();
+          cancelOrder(
+            stalePending.orderId,
+            'Delivery details changed — order not confirmed by customer',
+          ).catch((err: unknown) =>
+            console.error('[CheckoutForm] failed to cancel stranded order:', stalePending.orderId, err)
+          );
+        }
         // A4b: consent BEFORE creation — quote the server total with no DB write.
         const quote = await quoteOrder(buildOrderPayload('online'));
         if (!quote.success) {

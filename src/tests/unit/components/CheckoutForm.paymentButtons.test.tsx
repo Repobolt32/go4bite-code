@@ -517,6 +517,14 @@ describe('CheckoutForm payment buttons & cancellation policy (#194)', () => {
     expect(orderActions.createOrder.mock.calls[1][0]).toEqual(
       expect.objectContaining({ delivery_address: '99 New Park Avenue' }),
     );
+    expect(orderActions.cancelOrder).toHaveBeenCalledWith(
+      'order-1',
+      expect.stringContaining('Delivery details changed'),
+    );
+    const firstKey = orderActions.createOrder.mock.calls[0][0].idempotency_key;
+    const secondKey = orderActions.createOrder.mock.calls[1][0].idempotency_key;
+    expect(secondKey).toBeTruthy();
+    expect(secondKey).not.toBe(firstKey);
   });
 
   it('accepts finite lat/lng of 0 as a valid confirmed location', async () => {

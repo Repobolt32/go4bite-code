@@ -1,5 +1,16 @@
 export const ADDRESS_BOOK_KEY = 'resto_addresses_v1';
 export const ADDRESS_BOOK_CAP = 5;
+export const DELIVERY_ADDRESS_MIN_LENGTH = 5;
+export const DELIVERY_ADDRESS_MAX_LENGTH = 500;
+
+export function isValidDeliveryAddress(address: unknown): address is string {
+  if (typeof address !== 'string') return false;
+  const trimmed = address.trim();
+  return (
+    trimmed.length >= DELIVERY_ADDRESS_MIN_LENGTH &&
+    trimmed.length <= DELIVERY_ADDRESS_MAX_LENGTH
+  );
+}
 
 export interface SavedAddress {
   id: string;
@@ -55,7 +66,7 @@ export function upsertAddress(input: {
   const label = typeof input.label === 'string' ? input.label.trim() : '';
   const address = typeof input.address === 'string' ? input.address.trim() : '';
   if (
-    !label || label.length > 30 || !address ||
+    !label || label.length > 30 || !isValidDeliveryAddress(address) ||
     !Number.isFinite(input.lat) || input.lat < -90 || input.lat > 90 ||
     !Number.isFinite(input.lng) || input.lng < -180 || input.lng > 180 ||
     !Number.isFinite(input.distanceKm) || input.distanceKm < 0
