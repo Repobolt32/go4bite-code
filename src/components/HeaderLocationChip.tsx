@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { MapPin } from 'lucide-react';
 import AddAddressSheet, { type DeliveryLocationState } from '@/components/AddAddressSheet';
-import { readAddressBook, type SavedAddress } from '@/lib/addressBook';
+import { isValidDeliveryAddress, readAddressBook, type SavedAddress } from '@/lib/addressBook';
 import { readCustomerCache, saveSelectedDeliveryLocation } from '@/lib/customerCache';
 import { calculateDeliveryFee, DEFAULT_DELIVERY_FEE_CONFIG, type DeliveryFeeConfig } from '@/lib/deliveryFee';
 
@@ -34,8 +34,9 @@ export default function HeaderLocationChip({
     const book = readAddressBook();
     setSavedAddresses(book);
     const cached = readCustomerCache();
-    const cachedLat = cached && cached.lat !== null && cached.lng !== null ? cached.lat : null;
-    const cachedLng = cached && cached.lat !== null && cached.lng !== null ? cached.lng : null;
+    const cachedAddress = cached && isValidDeliveryAddress(cached.address) ? cached.address.trim() : null;
+    const cachedLat = cached && cachedAddress !== null && cached.lat !== null && cached.lng !== null ? cached.lat : null;
+    const cachedLng = cached && cachedAddress !== null && cached.lat !== null && cached.lng !== null ? cached.lng : null;
     const matched = cachedLat !== null && cachedLng !== null
       ? book.find((a) => a.lat === cachedLat && a.lng === cachedLng) ?? null
       : null;
@@ -50,9 +51,9 @@ export default function HeaderLocationChip({
         lng: defaultEntry.lng,
         selectedAddressId: defaultEntry.id,
       });
-    } else if (cached && cachedLat !== null && cachedLng !== null && cached.address.trim()) {
+    } else if (cachedAddress !== null && cachedLat !== null && cachedLng !== null) {
       setSelection({
-        address: cached.address.trim(),
+        address: cachedAddress,
         lat: cachedLat,
         lng: cachedLng,
         selectedAddressId: null,
@@ -62,8 +63,8 @@ export default function HeaderLocationChip({
 
   const handleLocationChange = useCallback((next: DeliveryLocationState) => {
     if (!next.confirmed || next.lat === null || next.lng === null) return;
+    if (!isValidDeliveryAddress(next.address)) return;
     const address = next.address.trim();
-    if (!address) return;
     setSelection({
       address,
       lat: next.lat,

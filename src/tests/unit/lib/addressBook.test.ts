@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { ADDRESS_BOOK_KEY, ADDRESS_BOOK_CAP, readAddressBook, upsertAddress, removeAddress, findAddressByCoords } from '@/lib/addressBook';
+import { ADDRESS_BOOK_KEY, ADDRESS_BOOK_CAP, readAddressBook, upsertAddress, removeAddress, findAddressByCoords, isValidDeliveryAddress } from '@/lib/addressBook';
 
 const invalids = [
   { label: '', address: 'A', lat: 1, lng: 2, distanceKm: 1 },
@@ -56,14 +56,35 @@ describe('addressBook', () => {
   });
 
   it('removes by id', () => {
-    const a = upsertAddress({ label: 'Home', address: 'A', lat: 28.6, lng: 77.2, distanceKm: 1 })!;
+    const a = upsertAddress({ label: 'Home', address: '12 Main Street', lat: 28.6, lng: 77.2, distanceKm: 1 })!;
     removeAddress(a.id);
     expect(readAddressBook()).toEqual([]);
   });
 
   it('finds by exact coords', () => {
-    upsertAddress({ label: 'Home', address: 'A', lat: 28.7041, lng: 77.1025, distanceKm: 4.6 });
+    upsertAddress({ label: 'Home', address: '12 Main Street', lat: 28.7041, lng: 77.1025, distanceKm: 4.6 });
     expect(findAddressByCoords(28.7041, 77.1025)!.label).toBe('Home');
     expect(findAddressByCoords(28.7042, 77.1025)).toBeNull();
+  });
+
+  it('rejects short and overlong addresses when saving', () => {
+    expect(upsertAddress({ label: 'Home', address: 'abcd', lat: 28.6, lng: 77.2, distanceKm: 1 })).toBeNull();
+    expect(upsertAddress({ label: 'Home', address: 'a'.repeat(501), lat: 28.6, lng: 77.2, distanceKm: 1 })).toBeNull();
+    expect(localStorage.getItem(ADDRESS_BOOK_KEY)).toBeNull();
+    expect(upsertAddress({ label: 'Home', address: 'a'.repeat(500), lat: 28.6, lng: 77.2, distanceKm: 1 })).not.toBeNull();
+  });
+});
+
+describe('isValidDeliveryAddress', () => {
+  it('accepts trimmed 5..500 character addresses and rejects everything else', () => {
+    expect(isValidDeliveryAddress('12345')).toBe(true);
+    expect(isValidDeliveryAddress('  12345  ')).toBe(true);
+    expect(isValidDeliveryAddress('a'.repeat(500))).toBe(true);
+    expect(isValidDeliveryAddress('a'.repeat(501))).toBe(false);
+    expect(isValidDeliveryAddress('abcd')).toBe(false);
+    expect(isValidDeliveryAddress('     ')).toBe(false);
+    expect(isValidDeliveryAddress('')).toBe(false);
+    expect(isValidDeliveryAddress(null)).toBe(false);
+    expect(isValidDeliveryAddress(12345)).toBe(false);
   });
 });

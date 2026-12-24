@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Script from 'next/script';
 import { MapPin, Navigation, X } from 'lucide-react';
 import AddressPicker from '@/components/AddressPicker';
-import { readAddressBook, removeAddress, upsertAddress, type SavedAddress } from '@/lib/addressBook';
+import { isValidDeliveryAddress, readAddressBook, removeAddress, upsertAddress, type SavedAddress } from '@/lib/addressBook';
 import { calculateDeliveryFee, DEFAULT_DELIVERY_FEE_CONFIG, type DeliveryFeeConfig } from '@/lib/deliveryFee';
 import { estimateRoadRoute } from '@/lib/batch';
 import { getRestoCoordinates } from '@/lib/validation';
@@ -81,11 +82,16 @@ function readGoogleMaps(): GoogleMapsNamespace | null {
 
 export default function AddAddressSheet(props: AddAddressSheetProps) {
   const [hasOpened, setHasOpened] = useState(props.open);
+  const [portalReady, setPortalReady] = useState(false);
+  useEffect(() => {
+    setPortalReady(true);
+  }, []);
   useEffect(() => {
     if (props.open) setHasOpened(true);
   }, [props.open]);
   if (!props.open && !hasOpened) return null;
-  return <AddAddressSheetDialog {...props} />;
+  if (!portalReady || typeof document === 'undefined') return null;
+  return createPortal(<AddAddressSheetDialog {...props} />, document.body);
 }
 
 function AddAddressSheetDialog({
@@ -132,6 +138,7 @@ function AddAddressSheetDialog({
   const mountedRef = useRef(true);
   const openRef = useRef(open);
   const sessionRef = useRef(0);
+  const quoteRequestRef = useRef(0);
   const savingRef = useRef(false);
 
   useEffect(() => {
@@ -145,6 +152,17 @@ function AddAddressSheetDialog({
   const isActiveSession = useCallback(
     (session: number) => mountedRef.current && openRef.current && sessionRef.current === session,
     [],
+  );
+
+  const beginQuoteRequest = useCallback(() => {
+    quoteRequestRef.current += 1;
+    return quoteRequestRef.current;
+  }, []);
+
+  const isLatestQuoteRequest = useCallback(
+    (session: number, requestId: number) =>
+      isActiveSession(session) && quoteRequestRef.current === requestId,
+    [isActiveSession],
   );
 
   const [draft, setDraftState] = useState<DeliveryLocationState>(initialLocation);
@@ -341,7 +359,9 @@ function AddAddressSheetDialog({
       if (!newPos) return;
       const newLat = newPos.lat();
       const newLng = newPos.lng();
-      logger.log('[GoogleMap] Marker dragged', { lat: newLat, lng: newLng });
+      const requestId = beginQuoteRequest();
+      setIsLocating(false);
+      logger.log('[GoogleMap] Marker dragged');
 
       // Transient drag feedback stays local to the sheet so closing it while
       // the quote is in flight leaves the parent's confirmed location intact.
@@ -357,12 +377,13 @@ function AddAddressSheetDialog({
       try {
         const { getAppSettings } = await import('@/app/actions/settingsActions');
         const settingsRes = await getAppSettings();
+        if (!isLatestQuoteRequest(session, requestId)) return;
         const settings = settingsRes.data;
         const distance = await resolveLocationFee(newLat, newLng);
         if (distance === null) throw new Error('No distance source');
         const maxRadius = settings?.max_delivery_radius || 10;
 
-        if (!isActiveSession(session)) return;
+        if (!isLatestQuoteRequest(session, requestId)) return;
 
         if (distance > maxRadius) {
           setMapPreview({ lat: newLat, lng: newLng });
@@ -387,7 +408,7 @@ function AddAddressSheetDialog({
         });
       } catch (err) {
         console.error('[GoogleMap] dragend error:', err);
-        if (!isActiveSession(session)) return;
+        if (!isLatestQuoteRequest(session, requestId)) return;
         const msg = err instanceof Error ? err.message : 'Unknown error';
         setDraft({
           lat: newLat,
@@ -400,7 +421,7 @@ function AddAddressSheetDialog({
       }
     });
     dragListenerRef.current = handle;
-  }, [mapVisible, isMapScriptLoaded, draft.lat, draft.lng, mapPreview, resolveLocationFee, setDraft, setDraftLocal, isActiveSession]);
+  }, [mapVisible, isMapScriptLoaded, draft.lat, draft.lng, mapPreview, resolveLocationFee, setDraft, setDraftLocal, isActiveSession, beginQuoteRequest, isLatestQuoteRequest]);
 
   useEffect(() => {
     if (!mapVisible) return;
@@ -441,11 +462,12 @@ function AddAddressSheetDialog({
     if (isLocating) return;
     const session = sessionRef.current;
     if (!isActiveSession(session)) return;
+    const requestId = beginQuoteRequest();
     setIsLocating(true);
     setDraftLocal({ status: { type: 'loading', message: 'Detecting...' } });
 
     const fallbackToRestaurant = () => {
-      if (!isActiveSession(session)) return;
+      if (!isLatestQuoteRequest(session, requestId)) return;
       try {
         const { lat, lng } = (restoCoordsRef.current ?? getRestoCoordinates());
         setMapPreview({ lat, lng });
@@ -476,7 +498,7 @@ function AddAddressSheetDialog({
       } catch (err) {
         console.error('[AddAddressSheet] settings load failed:', err);
       }
-      if (!isActiveSession(session)) return;
+      if (!isLatestQuoteRequest(session, requestId)) return;
 
       if (settings && !settings.delivery_enabled) {
         setDraft({
@@ -497,12 +519,13 @@ function AddAddressSheetDialog({
       }
 
       const handleSuccess = async (position: GeolocationPosition) => {
-        if (!isActiveSession(session)) return;
+        if (!isLatestQuoteRequest(session, requestId)) return;
+        const resolutionRequestId = beginQuoteRequest();
         try {
           const userLat = position.coords.latitude;
           const userLng = position.coords.longitude;
           const distance = await resolveLocationFee(userLat, userLng);
-          if (!isActiveSession(session)) return;
+          if (!isLatestQuoteRequest(session, resolutionRequestId)) return;
           if (distance === null) {
             setDraft({
               lat: null,
@@ -542,7 +565,7 @@ function AddAddressSheetDialog({
           setIsLocating(false);
         } catch (innerErr) {
           console.error('[AddAddressSheet] geolocation resolution error:', innerErr);
-          if (!isActiveSession(session)) return;
+          if (!isLatestQuoteRequest(session, resolutionRequestId)) return;
           const msg = innerErr instanceof Error ? innerErr.message : 'Unknown error';
           setDraft({ status: { type: 'error', message: `Configuration Error: ${msg}` } });
           setIsLocating(false);
@@ -554,7 +577,7 @@ function AddAddressSheetDialog({
           (position) => { void handleSuccess(position); },
           (error) => {
             console.warn('[AddAddressSheet] Geolocation error:', error);
-            if (!isActiveSession(session)) return;
+            if (!isLatestQuoteRequest(session, requestId)) return;
             if (highAccuracy) {
               setDraftLocal({ status: { type: 'loading', message: 'Detecting (IP fallback)...' } });
               tryGeolocation(false);
@@ -633,10 +656,21 @@ function AddAddressSheetDialog({
       !current.confirmed ||
       current.lat === null ||
       current.lng === null ||
-      !current.address.trim() ||
+      !isValidDeliveryAddress(current.address) ||
       !saveLabel.trim() ||
       savingRef.current
     ) return;
+    const draftStillMatches = () => {
+      const latest = draftRef.current;
+      return (
+        openRef.current &&
+        latest.lat === current.lat &&
+        latest.lng === current.lng &&
+        latest.address === current.address &&
+        latest.selectedAddressId === current.selectedAddressId &&
+        latest.confirmed === current.confirmed
+      );
+    };
     setSaving(true);
     setSaveError(null);
     let distanceKm: number;
@@ -654,12 +688,20 @@ function AddAddressSheetDialog({
       } catch (err) {
         console.error('[AddAddressSheet] save-address estimate fallback failed:', err);
         if (!mountedRef.current) return;
+        if (!draftStillMatches()) {
+          setSaving(false);
+          return;
+        }
         setSaveError('Could not reach pricing — try again.');
         setSaving(false);
         return;
       }
     }
     if (!mountedRef.current) return;
+    if (!draftStillMatches()) {
+      setSaving(false);
+      return;
+    }
     const entry = upsertAddress({
       label: saveLabel.trim(),
       address: current.address.trim(),
@@ -692,7 +734,7 @@ function AddAddressSheetDialog({
   const canSave = draft.confirmed
     && draft.lat !== null
     && draft.lng !== null
-    && Boolean(draft.address.trim());
+    && isValidDeliveryAddress(draft.address);
 
   return (
     <div
@@ -787,6 +829,7 @@ function AddAddressSheetDialog({
                     name="address"
                     autoComplete="street-address"
                     rows={3}
+                    maxLength={500}
                     placeholder="Complete Address (Flat No, Street, Landmark)"
                     value={draft.address}
                     onChange={(e) => handleAddressChange(e.target.value)}

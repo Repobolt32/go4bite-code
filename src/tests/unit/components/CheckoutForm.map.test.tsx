@@ -2,6 +2,7 @@
 import React from 'react';
 import { render, act, waitFor, fireEvent, screen } from '@testing-library/react';
 import CheckoutForm from '@/components/CheckoutForm';
+import { logger } from '@/lib/logger';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('next/navigation', () => ({
@@ -203,8 +204,8 @@ describe('CheckoutForm map lifecycle', () => {
     );
   });
 
-  it('does not log raw coordinates to the console while dragging the pin', async () => {
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+  it('does not log raw coordinates while dragging the pin', async () => {
+    const logSpy = vi.spyOn(logger, 'log').mockImplementation(() => {});
     try {
       const { unmount } = render(<CheckoutForm />);
       await act(async () => {
@@ -218,11 +219,11 @@ describe('CheckoutForm map lifecycle', () => {
       const marker = FakeMarker.instances[0];
       await dragTo(marker, 24.8, 85.02);
 
-      const rawCoordLogs = logSpy.mock.calls.filter((args) => {
-        const text = JSON.stringify(args);
-        return /Marker dragged/.test(text) || /"lat"|"lng"|lat=|lng=/.test(text);
-      });
-      expect(rawCoordLogs).toEqual([]);
+      const dragCalls = logSpy.mock.calls.filter((args) => /Marker dragged/.test(JSON.stringify(args)));
+      expect(dragCalls.length).toBeGreaterThan(0);
+      const serialized = JSON.stringify(dragCalls);
+      expect(serialized).not.toMatch(/24\.8|85\.02/);
+      expect(serialized).not.toMatch(/"lat"|"lng"|lat=|lng=/);
       unmount();
     } finally {
       logSpy.mockRestore();
