@@ -11,9 +11,11 @@ import { getPublicLicenseState } from '@/app/actions/licenseActions';
 export default function CheckoutPageClient({
   restoCoords,
   feeConfig,
+  cancelFreeWindowSeconds,
 }: {
   restoCoords: { lat: number; lng: number } | null;
   feeConfig: import('@/lib/deliveryFee').DeliveryFeeConfig | null;
+  cancelFreeWindowSeconds: number;
 }) {
   const [locked, setLocked] = useState(false);
 
@@ -56,7 +58,11 @@ export default function CheckoutPageClient({
         </section>
 
         <section>
-          <CheckoutForm restoCoords={restoCoords} feeConfig={feeConfig} />
+          <CheckoutForm
+            restoCoords={restoCoords}
+            feeConfig={feeConfig}
+            cancelFreeWindowSeconds={cancelFreeWindowSeconds}
+          />
         </section>
       </main>
 

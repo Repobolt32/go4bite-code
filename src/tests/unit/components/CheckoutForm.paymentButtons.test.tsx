@@ -94,15 +94,15 @@ const CUSTOMER_CACHE_KEY = 'resto_customer_v1';
 const POLICY_TEXT =
   'Cancel within 30 seconds if you entered a wrong address. Once a rider is assigned, cancelling retains the delivery fee and any cancellation fee.';
 
-const seedCustomer = () =>
+const seedCustomer = (lat = 28.5355, lng = 77.391, address = '45 Lake View Road') =>
   localStorage.setItem(
     CUSTOMER_CACHE_KEY,
     JSON.stringify({
       name: 'Priya Sharma',
       phone: '9876543210',
-      address: '45 Lake View Road',
-      lat: 28.5355,
-      lng: 77.391,
+      address,
+      lat,
+      lng,
       savedAt: Date.now(),
     }),
   );
@@ -414,5 +414,166 @@ describe('CheckoutForm payment buttons & cancellation policy (#194)', () => {
     await waitFor(() => expect(razorpay.captured).toHaveLength(1));
     expect(razorpay.captured[0].options.method?.upi).toBe(true);
     expect(razorpay.captured[0].options.config?.display?.preferences?.show_default_blocks).toBe(false);
+  });
+
+  it('submitting the form opens Razorpay in full mode, not UPI-only', async () => {
+    const { razorpay } = await renderOnlineReady();
+    expect(placeOrderButton()).toHaveAttribute('type', 'submit');
+    expect(upiButton()).toHaveAttribute('type', 'button');
+
+    const form = placeOrderButton().closest('form');
+    expect(form).not.toBeNull();
+    await act(async () => {
+      fireEvent.submit(form!);
+    });
+
+    await waitFor(() => expect(razorpay.captured).toHaveLength(1));
+    const options = razorpay.captured[0].options;
+    expect(options.method).toBeUndefined();
+    expect(options.config?.display?.preferences?.show_default_blocks).toBe(true);
+    expect(orderActions.quoteOrder).toHaveBeenCalledTimes(1);
+    expect(orderActions.createOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it('pressing Enter in the Add Address sheet nickname input never starts checkout', async () => {
+    const { razorpay } = await renderOnlineReady();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('delivery-location-row'));
+    });
+
+    const nickname = screen.getByLabelText(/Save this pin as/i);
+    expect(nickname.closest('form')).toBeNull();
+    fireEvent.keyDown(nickname, { key: 'Enter', code: 'Enter' });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(orderActions.quoteOrder).not.toHaveBeenCalled();
+    expect(orderActions.createOrder).not.toHaveBeenCalled();
+    expect(orderActions.generateRazorpayOrder).not.toHaveBeenCalled();
+    expect(razorpay.ctor).not.toHaveBeenCalled();
+  });
+
+  it('renders the env-configured cancellation window passed from the server', async () => {
+    seedCustomer();
+    installRazorpay();
+    let view: ReturnType<typeof render>;
+    await act(async () => {
+      view = render(<CheckoutForm cancelFreeWindowSeconds={60} />);
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'Cancel within 60 seconds if you entered a wrong address. Once a rider is assigned, cancelling retains the delivery fee and any cancellation fee.',
+        ),
+      ).toBeInTheDocument(),
+    );
+    view!.unmount();
+  });
+
+  it('changing the delivery address after a dismissed popup creates a fresh order', async () => {
+    orderActions.createOrder
+      .mockResolvedValueOnce({ success: true, data: { id: 'order-1', total_amount: 500 } })
+      .mockResolvedValueOnce({ success: true, data: { id: 'order-2', total_amount: 500 } });
+    orderActions.generateRazorpayOrder.mockImplementation((orderId: string) =>
+      Promise.resolve({
+        success: true,
+        razorpayOrderId: `rzp_${orderId}`,
+        amount: 50000,
+        currency: 'INR',
+      }),
+    );
+    const { razorpay } = await renderOnlineReady();
+
+    await act(async () => {
+      fireEvent.click(upiButton());
+    });
+    await waitFor(() => expect(razorpay.captured).toHaveLength(1));
+    await act(async () => {
+      razorpay.captured[0].options.modal?.ondismiss?.();
+    });
+    await waitFor(() => expect(placeOrderButton()).toBeEnabled());
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('delivery-location-row'));
+    });
+    fireEvent.change(screen.getByLabelText(/Complete Delivery Address/i), {
+      target: { value: '99 New Park Avenue' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('address-sheet-close'));
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(placeOrderButton());
+    });
+    await waitFor(() => expect(razorpay.captured).toHaveLength(2));
+
+    expect(orderActions.quoteOrder).toHaveBeenCalledTimes(2);
+    expect(orderActions.createOrder).toHaveBeenCalledTimes(2);
+    expect(orderActions.generateRazorpayOrder).toHaveBeenNthCalledWith(1, 'order-1');
+    expect(orderActions.generateRazorpayOrder).toHaveBeenNthCalledWith(2, 'order-2');
+    expect(orderActions.createOrder.mock.calls[1][0]).toEqual(
+      expect.objectContaining({ delivery_address: '99 New Park Avenue' }),
+    );
+  });
+
+  it('accepts finite lat/lng of 0 as a valid confirmed location', async () => {
+    seedCustomer(0, 0, 'Prime Meridian Road');
+    installRazorpay();
+    let view: ReturnType<typeof render>;
+    await act(async () => {
+      view = render(<CheckoutForm />);
+    });
+    await waitFor(() => expect(screen.getByTestId('delivery-location-row')).toHaveTextContent('Prime Meridian Road'));
+
+    const cod = screen.getByRole('button', { name: /Cash on Delivery/i });
+    expect(cod).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(cod);
+    });
+    await waitFor(() =>
+      expect(orderActions.createOrder).toHaveBeenCalledWith(expect.objectContaining({ lat: 0, lng: 0 })),
+    );
+    view!.unmount();
+  });
+
+  it('requires a valid delivery address (5–500 chars) before enabling payment buttons', async () => {
+    seedCustomer(28.5355, 77.391, 'No');
+    installRazorpay();
+    let view: ReturnType<typeof render>;
+    await act(async () => {
+      view = render(<CheckoutForm />);
+    });
+    await waitFor(() => expect(screen.getByTestId('delivery-location-row')).toHaveTextContent('No'));
+
+    expect(placeOrderButton()).toBeDisabled();
+    expect(upiButton()).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Cash on Delivery/i })).toBeDisabled();
+    view!.unmount();
+  });
+
+  it('blocks form submission with an invalid delivery address before any quote or order call', async () => {
+    seedCustomer(28.5355, 77.391, 'No');
+    installRazorpay();
+    let view: ReturnType<typeof render>;
+    await act(async () => {
+      view = render(<CheckoutForm />);
+    });
+    await waitFor(() => expect(screen.getByTestId('delivery-location-row')).toHaveTextContent('No'));
+
+    const form = placeOrderButton().closest('form')!;
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+
+    expect(
+      await screen.findByText('Please enter your complete delivery address (5–500 characters).'),
+    ).toBeInTheDocument();
+    expect(orderActions.quoteOrder).not.toHaveBeenCalled();
+    expect(orderActions.createOrder).not.toHaveBeenCalled();
+    expect(orderActions.generateRazorpayOrder).not.toHaveBeenCalled();
+    view!.unmount();
   });
 });
