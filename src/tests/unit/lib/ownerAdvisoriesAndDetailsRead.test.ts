@@ -324,6 +324,103 @@ describe('ownerAdvisoriesRead & ownerOrderDetailsRead', () => {
     ]);
   });
 
+  it('readLostBatchAlerts prices solo and trip amounts from a non-default rider payout config plus frozen peak, never customer delivery fees', async () => {
+    mocks.getRiderPayoutConfig.mockResolvedValueOnce({
+      flatUpTo2Km: 30,
+      perKmAbove2: 20,
+      returnPayEnabled: true,
+      returnPayPerKm: 4,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    });
+    const rowA = {
+      id: ORDER_A,
+      order_status: 'preparing',
+      rider_id: RIDER_1,
+      batch_id: null,
+      lat: 24.85,
+      lng: 85.07,
+      distance_km: 3.3,
+      duration_seconds: 480,
+      delivery_fee: 0,
+      rider_peak_pay: 15,
+      prep_deadline: null,
+      rider_accepted_at: '2026-05-31T10:00:00.000Z',
+      food_ready_at: null,
+    };
+    const rowB = {
+      id: ORDER_B,
+      order_status: 'ready',
+      rider_id: RIDER_1,
+      batch_id: null,
+      lat: 24.791,
+      lng: 85.012,
+      distance_km: 1.5,
+      duration_seconds: 240,
+      delivery_fee: 10,
+      rider_peak_pay: 20,
+      prep_deadline: '2099-01-01T00:00:00.000Z',
+      rider_accepted_at: null,
+      food_ready_at: null,
+    };
+
+    mocks.from.mockImplementation((table: string) => {
+      if (table === 'orders') {
+        return {
+          select: () => ({
+            in: () => ({
+              not: () => ({
+                is: () => ({
+                  is: () => ({
+                    is: () => Promise.resolve({ data: [rowA, rowB], error: null }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === 'riders') {
+        return {
+          select: () => ({
+            in: () =>
+              Promise.resolve({
+                data: [{ id: RIDER_1, name: 'Rider One', is_active: true, is_online: true }],
+                error: null,
+              }),
+          }),
+        };
+      }
+      throw new Error(`Unexpected table ${table}`);
+    });
+
+    const gateFn = vi.fn().mockResolvedValue(
+      new Map([
+        [
+          `${ORDER_A}:${ORDER_B}`,
+          { feasible: true, firstIsA: false, tripKm: 3.6, distA: 3.3, distB: 1.5 },
+        ],
+      ]),
+    );
+
+    const res = await readLostBatchAlerts(gateFn as never);
+    expect(res.success).toBe(true);
+    // Solo A (3.3 km): base 66 + return 13 + peak 15 = 94.
+    // Solo B (1.5 km): base 30 + return 6 + peak 20 = 56.
+    // Trip (B stop 1 -> A stop 2): (30 + 20) + (66 + 13 + 15) = 144.
+    expect(res.data).toEqual([
+      expect.objectContaining({
+        orderAId: ORDER_A,
+        orderBId: ORDER_B,
+        soloA: 94,
+        soloB: 56,
+        tripEarning: 144,
+      }),
+    ]);
+  });
+
   it('readPendingReturnOrderIds returns pending order ids', async () => {
     mocks.from.mockReturnValue({
       select: () => ({

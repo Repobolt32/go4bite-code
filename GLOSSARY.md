@@ -15,10 +15,10 @@ the business level; how each rule is implemented lives in the code and ADRs.
 | **Report day** | A single IST calendar date inside a report range, to which non-soft-deleted orders are attributed by creation timestamp converted to IST. Days with no orders appear as zero rows. |
 | **Report revenue** | Sales takings from captured (paid), non-cancelled orders in the period, calculated as order total minus delivery charge (so tax included in order totals is retained while delivery charges are excluded). |
 | **Rider payout** | The sum of rider earnings across delivered orders that have an assigned rider in the report period. |
-| **Base pay** | The distance-based part of the payout for one delivery leg, set by the owner's flat and per-km delivery rates. |
+| **Base pay** | The distance-based part of the payout for one delivery leg, set by the owner's rider payout base rates (flat up to 2 km and per-km above 2 km). |
 | **Return pay** | Pay for the rider's return distance from a delivery's final drop point back to the restaurant, at an owner-set per-km rate when the owner enables it. In a batched trip only the final stop earns it. |
 | **Peak pay** | A fixed bonus added to an order's payout when the order was placed inside the owner's peak time window and the owner enables peak pay. |
 | **Trip payout** | The total payout fixed on one order when it is placed: base pay plus return pay (when applicable) plus peak pay (when applicable). Cancelled orders do not earn return pay or peak pay. |
-| **Return leg pay** | Pay for bringing food from a cancelled-after-pickup order back to the restaurant; distinct from return pay. |
+| **Return leg pay** | Pay for bringing food from a cancelled-after-pickup order back to the restaurant, priced with the rider base-pay rules; distinct from return pay. |
 | **Net margin** | Gross order total (including delivery charge) of paid, non-cancelled orders minus rider payout for the report period, ensuring delivery charges are never subtracted twice. |
 | **Customer delivery charge** | The delivery fee shown to and paid by the customer at checkout. The owner sets it independently of rider payout; a free-delivery offer can reduce it to zero (owner-funded) without changing what the rider is paid. |

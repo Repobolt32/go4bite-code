@@ -642,6 +642,55 @@ describe('ownerActions', () => {
       expect(payout.weekPickupPay).toBe(0);
     });
 
+    it('prices weekly payouts from frozen rider breakdown and rider payout config fallback, never customer delivery fees', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        flatUpTo2Km: 30,
+        perKmAbove2: 20,
+        returnPayEnabled: false,
+        returnPayPerKm: 3,
+      });
+      ownerChains({
+        delivered: {
+          data: [
+            {
+              rider_id: 'rider-1',
+              rider_earning: 98,
+              rider_base_pay: 66,
+              rider_return_pay: 17,
+              rider_peak_pay: 15,
+              distance_km: 3.3,
+              delivery_fee: 0,
+              delivered_at: '2026-05-31T10:00:00.000Z',
+            },
+            {
+              rider_id: 'rider-1',
+              rider_earning: null,
+              rider_base_pay: null,
+              rider_return_pay: null,
+              rider_peak_pay: null,
+              distance_km: 3.3,
+              delivery_fee: 10,
+              delivered_at: '2026-05-31T11:00:00.000Z',
+            },
+          ],
+          error: null,
+        },
+        riders: { data: [riderRow], error: null },
+      });
+
+      const result = await getWeeklyRiderPayouts();
+      const row = result.data![0];
+
+      expect(row).toMatchObject({
+        weekDeliveries: 2,
+        weekDeliveryFees: 164,
+        deliveredEarnings: 164,
+        deliveredBasePay: 132,
+        deliveredReturnPay: 17,
+        deliveredPeakPay: 15,
+      });
+    });
+
     it('should include settlement status for already-settled riders', async () => {
       // Use mockImplementation to handle multiple tables properly
       const mockOrders = [
@@ -1924,6 +1973,51 @@ describe('ownerActions', () => {
           p_return_pay_a: 0,
           p_base_pay_b: 40,
           p_return_pay_b: 10,
+        }),
+      );
+    });
+
+    it('prices both stops from a non-default rider payout config and frozen peak, ignoring each order customer delivery fee', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        flatUpTo2Km: 30,
+        perKmAbove2: 20,
+        returnPayEnabled: true,
+        returnPayPerKm: 4,
+        peakPayEnabled: false,
+        peakPayStart: null,
+        peakPayEnd: null,
+        peakPayAmount: 0,
+      });
+      const orderA = { ...orderARow, delivery_fee: 0, rider_peak_pay: 15 };
+      const orderB = { ...orderBRow, delivery_fee: 10, rider_peak_pay: 20 };
+      mocks.mockSingle
+        .mockResolvedValueOnce({ data: orderA, error: null })
+        .mockResolvedValueOnce({ data: orderB, error: null })
+        .mockResolvedValueOnce({ data: riderRow, error: null });
+      tripMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce({
+        ...tripRoute,
+        distanceKm: 3.0,
+        durationSeconds: 600,
+      });
+      mocks.mockRpc.mockResolvedValueOnce({ error: null });
+      mocks.mockIn.mockResolvedValueOnce({ error: null });
+
+      const result = await combineAndDispatch(ORDER_A_ID, ORDER_B_ID);
+      expect(result.success).toBe(true);
+      // Stop A (1.5 km): base 30 + return 0 + frozen peak 15 = 45
+      // Stop B (2.2 km): base 44 + return round(2.2 * 4) = 9 + frozen peak 20 = 73
+      expect(mocks.mockRpc).toHaveBeenCalledWith(
+        'join_batch',
+        expect.objectContaining({
+          p_order_a_id: ORDER_A_ID,
+          p_order_b_id: ORDER_B_ID,
+          p_stop_order: [ORDER_A_ID, ORDER_B_ID],
+          p_earning_a: 45,
+          p_earning_b: 73,
+          p_base_pay_a: 30,
+          p_return_pay_a: 0,
+          p_base_pay_b: 44,
+          p_return_pay_b: 9,
         }),
       );
     });

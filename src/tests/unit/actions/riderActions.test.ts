@@ -148,6 +148,7 @@ import {
 } from '@/app/actions/riderActions';
 
 import { calculateRiderPayout, computeSettlementBreakdown } from '@/lib/riderPayout';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { clearTripRouteCaches, matrixLegKey } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
 import { estimateRoadRoute } from '@/lib/batch';
@@ -623,6 +624,46 @@ describe('riderActions', () => {
       expect((result as unknown as AcceptOrderSuccess).distanceKm).toBe(5.2);
       // unified payout for 5.2 km: Math.round(12 × 5.2) = 62
       expect((result as unknown as AcceptOrderSuccess).earning).toBe(62);
+    });
+
+    it('uses the non-default rider payout config when computing accept earning, never the customer delivery fee', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        flatUpTo2Km: 30,
+        perKmAbove2: 20,
+      });
+      const mockOrder = {
+        distance_km: 5.2,
+        duration_seconds: 600,
+        lat: 24.79,
+        lng: 85.01,
+        delivery_fee: 0,
+      };
+      const mockRider = { phone: '8888888888' };
+
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: null, error: null }) }) }) }) })
+        .mockReturnValueOnce({
+          update: () => ({
+            eq: () => ({
+              is: () => ({
+                is: () => ({
+                  in: () => ({
+                    select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        });
+
+      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
+
+      expect(result.success).toBe(true);
+      // Rider config 30/20: round(5.2 * 20) = 104 (default 20/12 would pay 62).
+      expect((result as unknown as AcceptOrderSuccess).earning).toBe(104);
     });
 
     it('should use estimateRoadRoute when distance_km is missing (zero Google calls)', async () => {
@@ -1471,6 +1512,43 @@ describe('riderActions', () => {
       });
     });
 
+    it('recomputes a missing payout from distance using the non-default rider payout config', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        flatUpTo2Km: 30,
+        perKmAbove2: 20,
+      });
+      mocks.mockFrom.mockReturnValueOnce({
+        select: () => ({
+          eq: () => ({
+            single: () => Promise.resolve({
+              data: {
+                rider_id: VALID_RIDER_ID,
+                order_status: 'out_for_delivery',
+                rider_earning: 0,
+                distance_km: 3.3,
+                delivery_fee: 0,
+                lat: 24.79,
+                lng: 85.01,
+                pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
+              },
+              error: null,
+            }),
+          }),
+        }),
+      });
+      mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
+
+      mocks.mockRpc.mockResolvedValueOnce({ error: null });
+
+      await markOrderAsDeliveredRider('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
+
+      expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
+        p_order_id: VALID_ORDER_ID,
+        p_rider_id: VALID_RIDER_ID,
+        p_rider_earning: 66,
+      });
+    });
+
     it('should return error on RPC failure', async () => {
       mocks.mockFrom.mockReturnValueOnce({
         select: () => ({
@@ -1804,6 +1882,28 @@ describe('riderActions', () => {
       expect(result.todayDeliveries).toBe(2);
       expect(result.todayEarnings).toBe(77);
       expect(result.todayDistanceKm).toBe(5);
+    });
+
+    it('uses the non-default rider payout config for a null rider_earning week row', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        flatUpTo2Km: 30,
+        perKmAbove2: 20,
+      });
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: { total_deliveries: 1, total_earnings: 66 },
+        error: null,
+      });
+      const todayIso = new Date().toISOString();
+      mocks.mockGte.mockResolvedValueOnce({
+        data: [{ rider_earning: null, distance_km: 3.3, delivery_fee: 0, delivered_at: todayIso }],
+        error: null,
+      });
+
+      const result = await getRiderStats(VALID_RIDER_ID, 'valid_token');
+
+      expect(result.weekEarnings).toBe(66);
+      expect(result.todayEarnings).toBe(66);
+      expect(result.todayDistanceKm).toBe(3.3);
     });
 
     it('excludes soft-deleted delivered orders from the week read', async () => {
@@ -2521,6 +2621,42 @@ describe('riderActions', () => {
       expect(data.recentOrders).toEqual([
         expect.objectContaining({ orderId: 'd-stored', amount: 84 }),
         expect.objectContaining({ orderId: 'd-null', amount: 36 }),
+      ]);
+    });
+
+    it('recomputes a null rider_earning fallback from the non-default rider payout config', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        flatUpTo2Km: 30,
+        perKmAbove2: 20,
+        returnPayEnabled: false,
+        returnPayPerKm: 3,
+      });
+      vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+      mocks.mockFrom
+        .mockReturnValueOnce(historyChain({
+          data: [
+            {
+              id: 'd-null',
+              friendly_id: 'D1',
+              rider_earning: null,
+              distance_km: 3.3,
+              delivery_fee: 0,
+              delivered_at: '2026-11-09T04:00:00.000Z',
+            },
+          ],
+        }))
+        .mockReturnValueOnce(returnsChain({ data: [] }))
+        .mockReturnValueOnce(cancelledChain({ data: [] }))
+        .mockReturnValueOnce(settlementChain({ data: null }))
+        .mockReturnValueOnce(riderDebtChain({ data: { outstanding_penalty_debt: 0 } }))
+        .mockReturnValueOnce(unappliedPenaltiesChain({ data: [] }));
+
+      const result = await getRiderEarningHistory(VALID_RIDER_ID, 'valid_token');
+      expect(result.success).toBe(true);
+      // round(3.3 * 20) = 66; default 20/12 would recompute 40.
+      expect(result.data!.weekDays[0].deliveredEarnings).toBe(66);
+      expect(result.data!.recentOrders).toEqual([
+        expect.objectContaining({ orderId: 'd-null', amount: 66 }),
       ]);
     });
   });
