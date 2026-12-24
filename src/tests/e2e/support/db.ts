@@ -327,14 +327,14 @@ function isValidWholeRupee(value: number): boolean {
 export async function readPayoutConfig(): Promise<PayoutConfig> {
   const { data, error } = await supabase
     .from('app_settings')
-    .select('delivery_flat_upto_2_km, delivery_per_km_above_2')
+    .select('rider_base_flat_upto_2_km, rider_base_per_km_above_2')
     .eq('id', 'global')
     .maybeSingle();
   if (error || !data) return DEFAULT_PAYOUT;
   const row = data as Record<string, unknown>;
   const config: PayoutConfig = {
-    flatUpTo2Km: Number(row.delivery_flat_upto_2_km ?? DEFAULT_PAYOUT.flatUpTo2Km),
-    perKmAbove2: Number(row.delivery_per_km_above_2 ?? DEFAULT_PAYOUT.perKmAbove2),
+    flatUpTo2Km: Number(row.rider_base_flat_upto_2_km ?? DEFAULT_PAYOUT.flatUpTo2Km),
+    perKmAbove2: Number(row.rider_base_per_km_above_2 ?? DEFAULT_PAYOUT.perKmAbove2),
   };
   const valid =
     isValidWholeRupee(config.flatUpTo2Km) &&

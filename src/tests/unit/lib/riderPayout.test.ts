@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
+  DEFAULT_RIDER_BASE_CONFIG,
   DEFAULT_RIDER_PAYOUT,
   calculatePeakPay,
   calculateReturnPay,
@@ -11,10 +12,14 @@ import {
   payoutConfigFromRow,
   stripReturnPayOnCancel,
   validatePeakPayConfig,
+  validateRiderBaseUpdate,
   validateRiderPayoutConfig,
   type RiderPayoutConfig,
 } from '@/lib/riderPayout';
-import { calculateDeliveryFee } from '@/lib/deliveryFee';
+import {
+  calculateDeliveryFee,
+  type DeliveryFeeConfig,
+} from '@/lib/deliveryFee';
 
 const BASE_CONFIG: RiderPayoutConfig = {
   ...DEFAULT_RIDER_PAYOUT,
@@ -23,28 +28,39 @@ const BASE_CONFIG: RiderPayoutConfig = {
 };
 
 describe('calculateRiderPayout', () => {
-  it('matches calculateDeliveryFee identically across distances and custom configs', () => {
-    const distances = [0, 1.5, 2.0, 2.01, 2.1, 3.3, 5.01, 7.2, 210];
-    for (const d of distances) {
-      expect(calculateRiderPayout(d)).toBe(calculateDeliveryFee(d));
-    }
-
-    const config: RiderPayoutConfig = {
-      ...BASE_CONFIG,
-      flatUpTo2Km: 30,
-      perKmAbove2: 20,
-    };
-    expect(calculateRiderPayout(1, config)).toBe(30);
-    expect(calculateRiderPayout(3.3, config)).toBe(66);
-    expect(calculateRiderPayout(3.3, config)).toBe(calculateDeliveryFee(3.3, config));
-  });
-
-  it('matches the #68 worked verification table', () => {
+  it('pays the rider base pair at <=2 km, above 2 km, and at the 2 km boundary', () => {
+    expect(calculateRiderPayout(0)).toBe(20);
+    expect(calculateRiderPayout(1.5)).toBe(20);
     expect(calculateRiderPayout(2.0)).toBe(20);
     expect(calculateRiderPayout(2.01)).toBe(24);
     expect(calculateRiderPayout(2.1)).toBe(25);
     expect(calculateRiderPayout(3.3)).toBe(40);
     expect(calculateRiderPayout(5.01)).toBe(60);
+    expect(calculateRiderPayout(7.2)).toBe(86);
+    expect(calculateRiderPayout(210)).toBe(2520);
+  });
+
+  it('uses only the rider base config and ignores the customer delivery charge config', () => {
+    const customer: DeliveryFeeConfig = { flatUpTo2Km: 55, perKmAbove2: 30 };
+    const rider: RiderPayoutConfig = {
+      ...BASE_CONFIG,
+      flatUpTo2Km: 30,
+      perKmAbove2: 20,
+    };
+
+    expect(calculateDeliveryFee(1, customer)).toBe(55);
+    expect(calculateDeliveryFee(3.3, customer)).toBe(99);
+    expect(calculateRiderPayout(1, rider)).toBe(30);
+    expect(calculateRiderPayout(3.3, rider)).toBe(66);
+
+    const tripBefore = calculateTripPayout(3.3, rider, {
+      placedAt: '2026-12-22T14:00:00.000Z',
+    });
+    const changedCustomer: DeliveryFeeConfig = { flatUpTo2Km: 10, perKmAbove2: 5 };
+    expect(calculateDeliveryFee(3.3, changedCustomer)).toBe(17);
+    expect(calculateRiderPayout(1, rider)).toBe(30);
+    expect(calculateRiderPayout(3.3, rider)).toBe(66);
+    expect(calculateTripPayout(3.3, rider, { placedAt: '2026-12-22T14:00:00.000Z' })).toEqual(tripBefore);
   });
 
   it('rejects invalid distances', () => {
@@ -184,14 +200,38 @@ describe('isInPeakWindow & calculatePeakPay', () => {
 });
 
 describe('validateRiderPayoutConfig', () => {
-  it('accepts the defaults and rejects boundary drops (2 * rate < flat)', () => {
+  it('accepts the defaults and rejects boundary drops (2 * rate < flat) with rider base messages', () => {
+    expect(DEFAULT_RIDER_BASE_CONFIG).toEqual({ flatUpTo2Km: 20, perKmAbove2: 12 });
     expect(validateRiderPayoutConfig(DEFAULT_RIDER_PAYOUT)).toBeNull();
     expect(
       validateRiderPayoutConfig({ ...DEFAULT_RIDER_PAYOUT, flatUpTo2Km: 20, perKmAbove2: 9 }),
-    ).toMatch(/at least ₹10\/km/i);
+    ).toMatch(/rider base pay per-km rate must be at least ₹10\/km/i);
     expect(
       validateRiderPayoutConfig({ ...DEFAULT_RIDER_PAYOUT, flatUpTo2Km: 20, perKmAbove2: 10 }),
     ).toBeNull();
+  });
+
+  it('rejects invalid rider base pair values independently with clear messages', () => {
+    for (const bad of [{ flatUpTo2Km: 0 }, { flatUpTo2Km: 20.5 }, { flatUpTo2Km: 10001 }]) {
+      expect(validateRiderPayoutConfig({ ...DEFAULT_RIDER_PAYOUT, ...bad })).toMatch(
+        /rider base pay flat up to 2 km must be a whole number between ₹1 and ₹10,000/i,
+      );
+    }
+    for (const bad of [{ perKmAbove2: 0 }, { perKmAbove2: -1 }, { perKmAbove2: 5.5 }, { perKmAbove2: 1001 }]) {
+      expect(validateRiderPayoutConfig({ ...DEFAULT_RIDER_PAYOUT, ...bad })).toMatch(
+        /rider base pay per-km rate above 2 km must be a whole number between ₹1 and ₹1,000/i,
+      );
+    }
+    // A valid base pair is unaffected by invalid return/peak fields and vice versa.
+    expect(
+      validateRiderBaseUpdate(25, 15),
+    ).toBeNull();
+    expect(
+      validateRiderBaseUpdate(undefined, 15),
+    ).toBe('Both rider base pay rate fields are required together.');
+    expect(
+      validateRiderBaseUpdate(25, undefined),
+    ).toBe('Both rider base pay rate fields are required together.');
   });
 
   it('validates returnPayPerKm as a whole rupee between 1 and 1000', () => {
@@ -291,11 +331,11 @@ describe('validateRiderPayoutConfig', () => {
 });
 
 describe('payoutConfigFromRow', () => {
-  it('maps unified DB column names, return pay, and peak pay settings, falling back on invalid rows', () => {
+  it('maps rider base DB column names, return pay, and peak pay settings, falling back on invalid rows', () => {
     expect(
       payoutConfigFromRow({
-        delivery_flat_upto_2_km: 25,
-        delivery_per_km_above_2: 15,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
         return_pay_enabled: true,
         return_pay_per_km: 5,
         peak_pay_enabled: true,
@@ -317,8 +357,8 @@ describe('payoutConfigFromRow', () => {
     // Legacy row without return/peak pay columns uses safe defaults
     expect(
       payoutConfigFromRow({
-        delivery_flat_upto_2_km: 25,
-        delivery_per_km_above_2: 15,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
       }),
     ).toEqual({
       flatUpTo2Km: 25,
@@ -334,8 +374,8 @@ describe('payoutConfigFromRow', () => {
     // Invalid return pay rate falls back safely to return pay off + ₹3/km
     expect(
       payoutConfigFromRow({
-        delivery_flat_upto_2_km: 25,
-        delivery_per_km_above_2: 15,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
         return_pay_enabled: true,
         return_pay_per_km: 0,
       }),
@@ -353,8 +393,8 @@ describe('payoutConfigFromRow', () => {
     // Invalid peak pay window/amount falls back safely to peak pay off without breaking return pay
     expect(
       payoutConfigFromRow({
-        delivery_flat_upto_2_km: 25,
-        delivery_per_km_above_2: 15,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
         return_pay_enabled: true,
         return_pay_per_km: 5,
         peak_pay_enabled: true,
@@ -375,8 +415,8 @@ describe('payoutConfigFromRow', () => {
 
     expect(
       payoutConfigFromRow({
-        delivery_flat_upto_2_km: 25,
-        delivery_per_km_above_2: 15,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
         return_pay_enabled: true,
         return_pay_per_km: 3.5,
         peak_pay_enabled: true,
@@ -401,6 +441,28 @@ describe('payoutConfigFromRow', () => {
       payoutConfigFromRow({
         delivery_flat_upto_2_km: 30,
         delivery_per_km_above_2: 10,
+      }),
+    ).toEqual(DEFAULT_RIDER_PAYOUT);
+  });
+
+  it('ignores customer delivery charge columns and falls back on an invalid rider base pair', () => {
+    expect(
+      payoutConfigFromRow({
+        delivery_flat_upto_2_km: 40,
+        delivery_per_km_above_2: 25,
+        rider_base_flat_upto_2_km: 30,
+        rider_base_per_km_above_2: 20,
+      }),
+    ).toEqual({
+      ...DEFAULT_RIDER_PAYOUT,
+      flatUpTo2Km: 30,
+      perKmAbove2: 20,
+    });
+
+    expect(
+      payoutConfigFromRow({
+        rider_base_flat_upto_2_km: 20,
+        rider_base_per_km_above_2: 9,
       }),
     ).toEqual(DEFAULT_RIDER_PAYOUT);
   });
@@ -474,6 +536,20 @@ describe('hasSettlementActivity', () => {
 });
 
 describe('computeSettlementBreakdown', () => {
+  it('falls back missing stored earnings to the rider payout config default, never the customer charge default', () => {
+    const breakdown = computeSettlementBreakdown([
+      {
+        rider_earning: null,
+        rider_base_pay: null,
+        rider_return_pay: null,
+        rider_peak_pay: null,
+        distance_km: 3.3,
+      },
+    ]);
+    expect(breakdown.deliveredEarnings).toBe(40);
+    expect(breakdown.deliveredBasePay).toBe(40);
+  });
+
   it('sums delivered base, return, and peak pay components and falls back legacy rows to base pay', () => {
     const result = computeSettlementBreakdown(
       [
@@ -526,5 +602,43 @@ describe('computeSettlementBreakdown', () => {
       penaltyTotal: 10,
       netTotal: 59 + 40 + 48 + 25 + 20 - 10,
     });
+  });
+});
+
+describe('rider payout default config separation from customer delivery env', () => {
+  const originalEnv = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    vi.resetModules();
+  });
+
+  it('builds DEFAULT_RIDER_PAYOUT from rider base env/defaults, not customer delivery env', async () => {
+    process.env.DELIVERY_FLAT_UPTO_2KM = '55';
+    process.env.DELIVERY_PER_KM_ABOVE_2 = '30';
+    delete process.env.RIDER_BASE_FLAT_UPTO_2KM;
+    delete process.env.RIDER_BASE_PER_KM_ABOVE_2;
+    vi.resetModules();
+
+    const riderMod = await import('@/lib/riderPayout');
+    const feeMod = await import('@/lib/deliveryFee');
+
+    expect(feeMod.DEFAULT_DELIVERY_FEE_CONFIG).toEqual({ flatUpTo2Km: 55, perKmAbove2: 30 });
+    expect(riderMod.DEFAULT_RIDER_PAYOUT).toMatchObject({ flatUpTo2Km: 20, perKmAbove2: 12 });
+    const breakdown = riderMod.computeSettlementBreakdown([
+      { rider_earning: null, distance_km: 1.5 },
+    ]);
+    expect(breakdown.deliveredEarnings).toBe(20);
+  });
+
+  it('reads the rider base env pair independently of the customer delivery env', async () => {
+    process.env.DELIVERY_FLAT_UPTO_2KM = '55';
+    process.env.DELIVERY_PER_KM_ABOVE_2 = '30';
+    process.env.RIDER_BASE_FLAT_UPTO_2KM = '25';
+    process.env.RIDER_BASE_PER_KM_ABOVE_2 = '15';
+    vi.resetModules();
+
+    const riderMod = await import('@/lib/riderPayout');
+    expect(riderMod.DEFAULT_RIDER_PAYOUT).toMatchObject({ flatUpTo2Km: 25, perKmAbove2: 15 });
   });
 });

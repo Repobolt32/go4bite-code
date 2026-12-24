@@ -7,7 +7,7 @@ import { headers } from 'next/headers';
 import { logger } from '@/lib/logger';
 import { getClientIp } from '@/lib/clientIp';
 import { rateLimit } from '@/lib/rateLimit';
-import { validateDeliveryFeeConfig } from '@/lib/deliveryFee';
+import { validateDeliveryFeeUpdate } from '@/lib/deliveryFee';
 import { validatePeakPayConfig, validateReturnPayConfig } from '@/lib/riderPayout';
 
 export async function getAppSettings() {
@@ -67,18 +67,11 @@ export async function updateAppSettings(updates: {
     }
   }
 
-  const hasFlat = updates.delivery_flat_upto_2_km !== undefined;
-  const hasRate = updates.delivery_per_km_above_2 !== undefined;
-  if (hasFlat !== hasRate) {
-    return { success: false, error: 'Both delivery rate fields are required together.' };
-  }
-  if (hasFlat && hasRate) {
-    const feeError = validateDeliveryFeeConfig({
-      flatUpTo2Km: updates.delivery_flat_upto_2_km as number,
-      perKmAbove2: updates.delivery_per_km_above_2 as number,
-    });
-    if (feeError) return { success: false, error: feeError };
-  }
+  const feeError = validateDeliveryFeeUpdate(
+    updates.delivery_flat_upto_2_km,
+    updates.delivery_per_km_above_2,
+  );
+  if (feeError) return { success: false, error: feeError };
 
   if (updates.return_pay_enabled !== undefined && typeof updates.return_pay_enabled !== 'boolean') {
     return { success: false, error: 'Return pay toggle must be enabled or disabled.' };

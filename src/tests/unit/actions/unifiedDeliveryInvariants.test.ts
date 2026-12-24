@@ -89,11 +89,15 @@ const BASE_INPUT: OrderInput = {
   lng: 85.01,
 };
 
-function setupOrderDb(opts: {
-  flat: number;
-  rate: number;
+interface OrderDbOptions {
+  customerFlat: number;
+  customerRate: number;
+  riderBaseFlat: number;
+  riderBaseRate: number;
   offers?: Array<{ id: string; type: string; config: Record<string, unknown>; active: boolean }>;
-}) {
+}
+
+function setupOrderDb(opts: OrderDbOptions) {
   mocks.mockFrom.mockImplementation((table: string) => {
     if (table === 'menu_items') {
       return {
@@ -125,8 +129,10 @@ function setupOrderDb(opts: {
               data: {
                 delivery_enabled: true,
                 max_delivery_radius: 50,
-                delivery_flat_upto_2_km: opts.flat,
-                delivery_per_km_above_2: opts.rate,
+                delivery_flat_upto_2_km: opts.customerFlat,
+                delivery_per_km_above_2: opts.customerRate,
+                rider_base_flat_upto_2_km: opts.riderBaseFlat,
+                rider_base_per_km_above_2: opts.riderBaseRate,
               },
               error: null,
             }),
@@ -138,7 +144,7 @@ function setupOrderDb(opts: {
   });
 }
 
-describe('Issue #68 unified delivery money invariants', () => {
+describe('Customer delivery charge and rider payout independence invariants (#183)', () => {
   const prevEnv = { ...process.env };
 
   beforeEach(() => {
@@ -159,26 +165,31 @@ describe('Issue #68 unified delivery money invariants', () => {
     process.env = { ...prevEnv };
   });
 
-  it('stores equal delivery_fee and rider_earning (40) for a 3.3 km order, then freezes earning when rate changes to ₹20/km (66)', async () => {
-    setupOrderDb({ flat: 20, rate: 12 });
+  it('prices customer fee from customer columns and rider payout from rider base columns, freezing changing customer config', async () => {
+    setupOrderDb({ customerFlat: 20, customerRate: 12, riderBaseFlat: 20, riderBaseRate: 12 });
     const firstRes = await createOrder(BASE_INPUT);
     expect(firstRes.success).toBe(true);
     const firstPayload = mocks.mockRpc.mock.calls[0][1].p_order;
     expect(firstPayload.delivery_fee).toBe(40);
     expect(firstPayload.rider_earning).toBe(40);
+    expect(firstPayload.rider_base_pay).toBe(40);
+    expect(firstPayload.rider_return_pay).toBe(0);
+    expect(firstPayload.rider_peak_pay).toBe(0);
 
-    // Owner changes per-km rate to ₹20/km; new 3.3 km order gets 66
+    // Owner raises only the customer delivery charge to ₹30 flat / ₹20 per km.
+    // New order: customer pays 66, rider still earns 40 from rider base columns.
     mocks.mockRpc.mockClear();
     clearTripRouteCaches();
-    setupOrderDb({ flat: 20, rate: 20 });
+    setupOrderDb({ customerFlat: 30, customerRate: 20, riderBaseFlat: 20, riderBaseRate: 12 });
     const secondRes = await createOrder(BASE_INPUT);
     expect(secondRes.success).toBe(true);
     const secondPayload = mocks.mockRpc.mock.calls[0][1].p_order;
     expect(secondPayload.delivery_fee).toBe(66);
-    expect(secondPayload.rider_earning).toBe(66);
+    expect(secondPayload.rider_earning).toBe(40);
+    expect(secondPayload.rider_base_pay).toBe(40);
 
-    // Accepting the first order after the rate hike must keep its stored 40, not 66
-    mocks.mockPayoutConfig.mockResolvedValue({ flatUpTo2Km: 20, perKmAbove2: 20 });
+    // Accepting the first order after the customer charge hike must keep its stored 40.
+    mocks.mockPayoutConfig.mockResolvedValue({ flatUpTo2Km: 20, perKmAbove2: 12 });
     let capturedAcceptUpdate: Record<string, unknown> | null = null;
     const updateMock = vi.fn((payload: Record<string, unknown>) => {
       capturedAcceptUpdate = payload;
@@ -221,6 +232,24 @@ describe('Issue #68 unified delivery money invariants', () => {
     const acceptRes = await acceptOrder('valid-token', ORDER_ID, RIDER_ID);
     expect(acceptRes.success).toBe(true);
     expect(capturedAcceptUpdate).toMatchObject({ rider_earning: 40 });
+  });
+
+  it('keeps rider payout on rider base columns when the customer charge is lower or zero', async () => {
+    setupOrderDb({
+      customerFlat: 10,
+      customerRate: 5,
+      riderBaseFlat: 30,
+      riderBaseRate: 20,
+      offers: [{ id: 'offer-free', type: 'free_delivery', config: { threshold: 100 }, active: true }],
+    });
+
+    const res = await createOrder(BASE_INPUT);
+    expect(res.success).toBe(true);
+    const payload = mocks.mockRpc.mock.calls[0][1].p_order;
+    // Free delivery zeroes only the customer charge; rider earns 3.3 km * ₹20 = ₹66.
+    expect(payload.delivery_fee).toBe(0);
+    expect(payload.rider_earning).toBe(66);
+    expect(payload.rider_base_pay).toBe(66);
   });
 
   it('keeps the stored earning when the order has coordinates but no route distance', async () => {
@@ -269,21 +298,7 @@ describe('Issue #68 unified delivery money invariants', () => {
     expect(capturedAcceptUpdate).toMatchObject({ rider_earning: 40 });
   });
 
-  it('keeps rider_earning at 40 when a 100%-off delivery offer zeroes customer delivery_fee', async () => {
-    setupOrderDb({
-      flat: 20,
-      rate: 12,
-      offers: [{ id: 'offer-free', type: 'free_delivery', config: { threshold: 100 }, active: true }],
-    });
-
-    const res = await createOrder(BASE_INPUT);
-    expect(res.success).toBe(true);
-    const payload = mocks.mockRpc.mock.calls[0][1].p_order;
-    expect(payload.delivery_fee).toBe(0);
-    expect(payload.rider_earning).toBe(40);
-  });
-
-  it('settlement pays stored 40 and recomputes rider_earning=null from distance using unified formula', () => {
+  it('settlement pays stored earnings and recomputes missing earnings from the rider payout base config only', () => {
     const breakdown = computeSettlementBreakdown(
       [
         { rider_earning: 40, distance_km: 3.3 },
@@ -295,5 +310,14 @@ describe('Issue #68 unified delivery money invariants', () => {
     );
     expect(breakdown.deliveredEarnings).toBe(80);
     expect(breakdown.netTotal).toBe(80);
+
+    const riderOnly = computeSettlementBreakdown(
+      [{ rider_earning: null, distance_km: 3.3 }],
+      [],
+      [],
+      { flatUpTo2Km: 30, perKmAbove2: 20 },
+    );
+    expect(riderOnly.deliveredEarnings).toBe(66);
+    expect(riderOnly.deliveredBasePay).toBe(66);
   });
 });

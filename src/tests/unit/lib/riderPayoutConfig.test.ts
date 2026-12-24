@@ -27,11 +27,13 @@ describe('getRiderPayoutConfig', () => {
     mocks.mockEq.mockReturnValue({ maybeSingle: mocks.mockMaybeSingle });
   });
 
-  it('reads the unified, return pay, and peak pay columns from app_settings id=global', async () => {
+  it('reads only rider base pay, return pay, and peak pay columns from app_settings id=global', async () => {
     mocks.mockMaybeSingle.mockResolvedValue({
       data: {
-        delivery_flat_upto_2_km: 25,
-        delivery_per_km_above_2: 15,
+        delivery_flat_upto_2_km: 50,
+        delivery_per_km_above_2: 25,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
         return_pay_enabled: true,
         return_pay_per_km: 5,
         peak_pay_enabled: true,
@@ -54,16 +56,28 @@ describe('getRiderPayoutConfig', () => {
     });
     expect(mocks.mockFrom).toHaveBeenCalledWith('app_settings');
     expect(mocks.mockSelect).toHaveBeenCalledWith(
-      'delivery_flat_upto_2_km, delivery_per_km_above_2, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount',
+      'rider_base_flat_upto_2_km, rider_base_per_km_above_2, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount',
     );
     expect(mocks.mockEq).toHaveBeenCalledWith('id', 'global');
+  });
+
+  it('ignores the customer delivery charge columns and falls back to rider defaults when rider base is absent', async () => {
+    mocks.mockMaybeSingle.mockResolvedValue({
+      data: {
+        delivery_flat_upto_2_km: 50,
+        delivery_per_km_above_2: 25,
+      },
+      error: null,
+    });
+
+    await expect(getRiderPayoutConfig()).resolves.toEqual(DEFAULT_RIDER_PAYOUT);
   });
 
   it('falls back safely to return pay off when return pay rate is invalid', async () => {
     mocks.mockMaybeSingle.mockResolvedValue({
       data: {
-        delivery_flat_upto_2_km: 25,
-        delivery_per_km_above_2: 15,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
         return_pay_enabled: true,
         return_pay_per_km: 0,
       },
@@ -85,8 +99,8 @@ describe('getRiderPayoutConfig', () => {
   it('falls back safely to peak pay off when stored peak window is invalid', async () => {
     mocks.mockMaybeSingle.mockResolvedValue({
       data: {
-        delivery_flat_upto_2_km: 25,
-        delivery_per_km_above_2: 15,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
         return_pay_enabled: true,
         return_pay_per_km: 4,
         peak_pay_enabled: true,
@@ -118,7 +132,7 @@ describe('getRiderPayoutConfig', () => {
 
   it('falls back to defaults on invalid stored values', async () => {
     mocks.mockMaybeSingle.mockResolvedValue({
-      data: { delivery_flat_upto_2_km: 30, delivery_per_km_above_2: 10 },
+      data: { rider_base_flat_upto_2_km: 30, rider_base_per_km_above_2: 10 },
       error: null,
     });
 

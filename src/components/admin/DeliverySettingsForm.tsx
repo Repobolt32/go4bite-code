@@ -4,7 +4,11 @@ import { useEffect, useState } from 'react';
 import { getAppSettings, updateAppSettings } from '@/app/actions/settingsActions';
 import { getRestaurantSettings, updateOperatingHours } from '@/app/actions/ownerActions';
 import {
+  DEFAULT_DELIVERY_FEE_CONFIG,
   calculateDeliveryFee,
+  deliveryFeeConfigFromRow,
+  validateDeliveryFeeConfig,
+  type DeliveryFeeConfig,
 } from '@/lib/deliveryFee';
 import {
   DEFAULT_RIDER_PAYOUT,
@@ -17,7 +21,8 @@ import { useToast } from '@/components/ui/ToastProvider';
 
 export default function DeliverySettingsForm() {
   const { push } = useToast();
-  const [config, setConfig] = useState<RiderPayoutConfig>(DEFAULT_RIDER_PAYOUT);
+  const [customerConfig, setCustomerConfig] = useState<DeliveryFeeConfig>(DEFAULT_DELIVERY_FEE_CONFIG);
+  const [payoutConfig, setPayoutConfig] = useState<RiderPayoutConfig>(DEFAULT_RIDER_PAYOUT);
   const [openAt, setOpenAt] = useState('');
   const [closeAt, setCloseAt] = useState('');
   const [loading, setLoading] = useState(true);
@@ -39,7 +44,9 @@ export default function DeliverySettingsForm() {
           failLoad();
           return;
         }
-        setConfig(payoutConfigFromRow(appRes.data as Record<string, unknown>));
+        const row = appRes.data as Record<string, unknown>;
+        setCustomerConfig(deliveryFeeConfigFromRow(row));
+        setPayoutConfig(payoutConfigFromRow(row));
         const r = restoRes.data as { open_time?: string | null; close_time?: string | null };
         setOpenAt(r.open_time ? r.open_time.slice(0, 5) : '');
         setCloseAt(r.close_time ? r.close_time.slice(0, 5) : '');
@@ -49,19 +56,28 @@ export default function DeliverySettingsForm() {
     return () => { cancelled = true; };
   }, []);
 
-  const setNumericField = (key: 'flatUpTo2Km' | 'perKmAbove2' | 'returnPayPerKm' | 'peakPayAmount') => (
+  const setCustomerNumericField = (key: 'flatUpTo2Km' | 'perKmAbove2') => (
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
     const raw = event.target.value;
-    setConfig((prev) => ({ ...prev, [key]: raw === '' ? NaN : Number(raw) }));
+    setCustomerConfig((prev) => ({ ...prev, [key]: raw === '' ? NaN : Number(raw) }));
+  };
+
+  const setPayoutNumericField = (key: 'returnPayPerKm' | 'peakPayAmount') => (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const raw = event.target.value;
+    setPayoutConfig((prev) => ({ ...prev, [key]: raw === '' ? NaN : Number(raw) }));
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (loadError) return;
     setError('');
-    const validation = validateRiderPayoutConfig(config);
-    if (validation) { setError(validation); return; }
+    const customerValidation = validateDeliveryFeeConfig(customerConfig);
+    if (customerValidation) { setError(customerValidation); return; }
+    const payoutValidation = validateRiderPayoutConfig(payoutConfig);
+    if (payoutValidation) { setError(payoutValidation); return; }
     const openNorm = openAt.trim();
     const closeNorm = closeAt.trim();
     if ((openNorm && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(openNorm)) || (closeNorm && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(closeNorm))) {
@@ -79,14 +95,14 @@ export default function DeliverySettingsForm() {
     setSubmitting(true);
     try {
       const feeRes = await updateAppSettings({
-        delivery_flat_upto_2_km: config.flatUpTo2Km,
-        delivery_per_km_above_2: config.perKmAbove2,
-        return_pay_enabled: config.returnPayEnabled,
-        return_pay_per_km: config.returnPayPerKm,
-        peak_pay_enabled: config.peakPayEnabled,
-        peak_pay_start: config.peakPayStart || null,
-        peak_pay_end: config.peakPayEnd || null,
-        peak_pay_amount: config.peakPayAmount,
+        delivery_flat_upto_2_km: customerConfig.flatUpTo2Km,
+        delivery_per_km_above_2: customerConfig.perKmAbove2,
+        return_pay_enabled: payoutConfig.returnPayEnabled,
+        return_pay_per_km: payoutConfig.returnPayPerKm,
+        peak_pay_enabled: payoutConfig.peakPayEnabled,
+        peak_pay_start: payoutConfig.peakPayStart || null,
+        peak_pay_end: payoutConfig.peakPayEnd || null,
+        peak_pay_amount: payoutConfig.peakPayAmount,
       });
       if (!feeRes.success) { setError(feeRes.error ?? 'Failed to save delivery settings'); return; }
       const hoursRes = await updateOperatingHours(openNorm || null, closeNorm || null);
@@ -101,25 +117,30 @@ export default function DeliverySettingsForm() {
 
   const controlsDisabled = loading || submitting || !!loadError;
   const previewValid =
-    Number.isFinite(config.flatUpTo2Km) &&
-    config.flatUpTo2Km > 0 &&
-    Number.isFinite(config.perKmAbove2) &&
-    config.perKmAbove2 > 0 &&
-    (!config.returnPayEnabled || (Number.isFinite(config.returnPayPerKm) && config.returnPayPerKm >= 1));
+    Number.isFinite(customerConfig.flatUpTo2Km) &&
+    customerConfig.flatUpTo2Km > 0 &&
+    Number.isFinite(customerConfig.perKmAbove2) &&
+    customerConfig.perKmAbove2 > 0 &&
+    Number.isFinite(payoutConfig.flatUpTo2Km) &&
+    payoutConfig.flatUpTo2Km > 0 &&
+    Number.isFinite(payoutConfig.perKmAbove2) &&
+    payoutConfig.perKmAbove2 > 0 &&
+    (!payoutConfig.returnPayEnabled ||
+      (Number.isFinite(payoutConfig.returnPayPerKm) && payoutConfig.returnPayPerKm >= 1));
   const previewPeakPay =
-    config.peakPayEnabled &&
-    Number.isInteger(config.peakPayAmount) &&
-    config.peakPayAmount >= 1 &&
-    config.peakPayAmount <= 1000
-      ? config.peakPayAmount
+    payoutConfig.peakPayEnabled &&
+    Number.isInteger(payoutConfig.peakPayAmount) &&
+    payoutConfig.peakPayAmount >= 1 &&
+    payoutConfig.peakPayAmount <= 1000
+      ? payoutConfig.peakPayAmount
       : 0;
-  const preview2KmFee = previewValid ? calculateDeliveryFee(2, config) : null;
+  const preview2KmFee = previewValid ? calculateDeliveryFee(2, customerConfig) : null;
   const preview2KmTrip = previewValid
-    ? calculateTripPayout(2, config, { frozenPeakPay: previewPeakPay })
+    ? calculateTripPayout(2, payoutConfig, { frozenPeakPay: previewPeakPay })
     : null;
-  const preview33KmFee = previewValid ? calculateDeliveryFee(3.3, config) : null;
+  const preview33KmFee = previewValid ? calculateDeliveryFee(3.3, customerConfig) : null;
   const preview33KmTrip = previewValid
-    ? calculateTripPayout(3.3, config, { frozenPeakPay: previewPeakPay })
+    ? calculateTripPayout(3.3, payoutConfig, { frozenPeakPay: previewPeakPay })
     : null;
 
   return (
@@ -151,8 +172,8 @@ export default function DeliverySettingsForm() {
           min={1}
           max={10000}
           step={1}
-          value={Number.isNaN(config.flatUpTo2Km) ? '' : config.flatUpTo2Km}
-          onChange={setNumericField('flatUpTo2Km')}
+          value={Number.isNaN(customerConfig.flatUpTo2Km) ? '' : customerConfig.flatUpTo2Km}
+          onChange={setCustomerNumericField('flatUpTo2Km')}
           disabled={controlsDisabled}
           className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
         />
@@ -166,8 +187,8 @@ export default function DeliverySettingsForm() {
           min={1}
           max={1000}
           step={1}
-          value={Number.isNaN(config.perKmAbove2) ? '' : config.perKmAbove2}
-          onChange={setNumericField('perKmAbove2')}
+          value={Number.isNaN(customerConfig.perKmAbove2) ? '' : customerConfig.perKmAbove2}
+          onChange={setCustomerNumericField('perKmAbove2')}
           disabled={controlsDisabled}
           className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
         />
@@ -184,8 +205,8 @@ export default function DeliverySettingsForm() {
           <input
             aria-label="Enable return pay"
             type="checkbox"
-            checked={config.returnPayEnabled}
-            onChange={(e) => setConfig((prev) => ({ ...prev, returnPayEnabled: e.target.checked }))}
+            checked={payoutConfig.returnPayEnabled}
+            onChange={(e) => setPayoutConfig((prev) => ({ ...prev, returnPayEnabled: e.target.checked }))}
             disabled={controlsDisabled}
             className="h-5 w-5 rounded border-slate-300 text-primary focus:ring-primary"
           />
@@ -199,8 +220,8 @@ export default function DeliverySettingsForm() {
             min={1}
             max={1000}
             step={1}
-            value={Number.isNaN(config.returnPayPerKm) ? '' : config.returnPayPerKm}
-            onChange={setNumericField('returnPayPerKm')}
+            value={Number.isNaN(payoutConfig.returnPayPerKm) ? '' : payoutConfig.returnPayPerKm}
+            onChange={setPayoutNumericField('returnPayPerKm')}
             disabled={controlsDisabled}
             className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
           />
@@ -218,8 +239,8 @@ export default function DeliverySettingsForm() {
           <input
             aria-label="Enable peak pay"
             type="checkbox"
-            checked={config.peakPayEnabled}
-            onChange={(e) => setConfig((prev) => ({ ...prev, peakPayEnabled: e.target.checked }))}
+            checked={payoutConfig.peakPayEnabled}
+            onChange={(e) => setPayoutConfig((prev) => ({ ...prev, peakPayEnabled: e.target.checked }))}
             disabled={controlsDisabled}
             className="h-5 w-5 rounded border-slate-300 text-primary focus:ring-primary"
           />
@@ -231,8 +252,8 @@ export default function DeliverySettingsForm() {
             <input
               aria-label="Peak pay start time"
               type="time"
-              value={config.peakPayStart ?? ''}
-              onChange={(e) => setConfig((prev) => ({ ...prev, peakPayStart: e.target.value || null }))}
+              value={payoutConfig.peakPayStart ?? ''}
+              onChange={(e) => setPayoutConfig((prev) => ({ ...prev, peakPayStart: e.target.value || null }))}
               disabled={controlsDisabled}
               className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
             />
@@ -242,8 +263,8 @@ export default function DeliverySettingsForm() {
             <input
               aria-label="Peak pay end time"
               type="time"
-              value={config.peakPayEnd ?? ''}
-              onChange={(e) => setConfig((prev) => ({ ...prev, peakPayEnd: e.target.value || null }))}
+              value={payoutConfig.peakPayEnd ?? ''}
+              onChange={(e) => setPayoutConfig((prev) => ({ ...prev, peakPayEnd: e.target.value || null }))}
               disabled={controlsDisabled}
               className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
             />
@@ -258,8 +279,8 @@ export default function DeliverySettingsForm() {
             min={0}
             max={1000}
             step={1}
-            value={Number.isNaN(config.peakPayAmount) ? '' : config.peakPayAmount}
-            onChange={setNumericField('peakPayAmount')}
+            value={Number.isNaN(payoutConfig.peakPayAmount) ? '' : payoutConfig.peakPayAmount}
+            onChange={setPayoutNumericField('peakPayAmount')}
             disabled={controlsDisabled}
             className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
           />

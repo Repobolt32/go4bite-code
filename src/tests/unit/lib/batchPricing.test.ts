@@ -72,6 +72,29 @@ describe('priceTrip', () => {
     });
   });
 
+  it('prices every stop from the rider base config independently of the customer delivery config', () => {
+    const cfg: RiderPayoutConfig = {
+      ...DEFAULT_RIDER_PAYOUT,
+      flatUpTo2Km: 30,
+      perKmAbove2: 20,
+      returnPayEnabled: false,
+    };
+
+    // Stop 1: 1.5 km -> base 30; Stop 2: 3.3 km -> base 66.
+    expect(priceTrip(1.5, 3.3, cfg)).toEqual({
+      feeA: 30,
+      feeB: 66,
+      basePayA: 30,
+      returnPayA: 0,
+      peakPayA: 0,
+      basePayB: 66,
+      returnPayB: 0,
+      peakPayB: 0,
+      tripDeadMiles: 0,
+      tripEarning: 96,
+    });
+  });
+
   it('preserves each stop frozen peak pay independently of return pay or current peak config', () => {
     const cfg: RiderPayoutConfig = {
       ...DEFAULT_RIDER_PAYOUT,
