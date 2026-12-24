@@ -97,3 +97,32 @@ export function writeCustomerCache(data: {
 }
 
 export const saveCustomerCache = writeCustomerCache;
+
+export function saveSelectedDeliveryLocation(data: {
+  address: string;
+  lat: number;
+  lng: number;
+}): void {
+  if (typeof window === 'undefined') return;
+  const address = typeof data.address === 'string' ? data.address.trim() : '';
+  if (
+    !address ||
+    !Number.isFinite(data.lat) || data.lat < -90 || data.lat > 90 ||
+    !Number.isFinite(data.lng) || data.lng < -180 || data.lng > 180
+  ) return;
+  try {
+    const existing = readCustomerCache();
+    const payload: CustomerCache = {
+      name: existing?.name ?? '',
+      phone: existing?.phone ?? '',
+      address,
+      lat: data.lat,
+      lng: data.lng,
+      savedAt: Date.now(),
+    };
+    localStorage.setItem(CACHE_KEY, JSON.stringify(payload));
+    localStorage.removeItem(OLD_KEY);
+  } catch {
+    // storage quota / private mode — silent fail
+  }
+}
