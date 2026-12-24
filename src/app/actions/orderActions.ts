@@ -291,7 +291,11 @@ async function computeOrderPricing(
   }
 
   // Check app-level serviceability settings (delivery toggle + radius)
-  const { data: appSettings } = appSettingsRes;
+  const { data: appSettings, error: appSettingsError } = appSettingsRes;
+  if (appSettingsError) {
+    logger.error('[computeOrderPricing] app_settings read error:', appSettingsError);
+    return { ok: false, error: 'Unable to load delivery settings. Please try again.' };
+  }
   const feeConfig = appSettings ? deliveryFeeConfigFromRow(appSettings) : undefined;
   const payoutConfig = payoutConfigFromRow(appSettings as Record<string, unknown> | null);
 

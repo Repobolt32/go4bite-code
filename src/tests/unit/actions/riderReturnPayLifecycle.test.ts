@@ -118,6 +118,8 @@ const BASE_INPUT: OrderInput = {
 function setupOrderDb(opts: {
   flat: number;
   rate: number;
+  riderFlat?: number;
+  riderRate?: number;
   returnPayEnabled: boolean;
   returnPayPerKm: number;
   peakPayEnabled?: boolean;
@@ -159,6 +161,8 @@ function setupOrderDb(opts: {
                 max_delivery_radius: 50,
                 delivery_flat_upto_2_km: opts.flat,
                 delivery_per_km_above_2: opts.rate,
+                rider_base_flat_upto_2_km: opts.riderFlat ?? opts.flat,
+                rider_base_per_km_above_2: opts.riderRate ?? opts.rate,
                 return_pay_enabled: opts.returnPayEnabled,
                 return_pay_per_km: opts.returnPayPerKm,
                 peak_pay_enabled: opts.peakPayEnabled ?? false,
@@ -233,6 +237,28 @@ describe('Ticket #178 solo order placement freeze', () => {
     expect(payload.rider_base_pay).toBe(40);
     expect(payload.rider_return_pay).toBe(0);
     expect(payload.rider_earning).toBe(40);
+  });
+
+  it('uses rider_base_* rates for frozen rider payout, not the customer charge or defaults (#186)', async () => {
+    mocks.mockRoute.mockResolvedValue({ distanceKm: 3.3, durationSeconds: 600 });
+    setupOrderDb({
+      flat: 20,
+      rate: 12,
+      riderFlat: 24,
+      riderRate: 14,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+    });
+
+    const res = await createOrder(BASE_INPUT);
+    expect(res.success).toBe(true);
+    const payload = mocks.mockRpc.mock.calls[0][1].p_order;
+    // Customer fee: round(3.3 * 12) = 40
+    expect(payload.delivery_fee).toBe(40);
+    // Rider base from rider_base_*: round(3.3 * 14) = 46 (defaults would give 40)
+    expect(payload.rider_base_pay).toBe(46);
+    expect(payload.rider_return_pay).toBe(10); // round(3.3 * 3)
+    expect(payload.rider_earning).toBe(56);
   });
 
   it('keeps base + return pay frozen even when a free-delivery offer zeroes customer delivery_fee', async () => {

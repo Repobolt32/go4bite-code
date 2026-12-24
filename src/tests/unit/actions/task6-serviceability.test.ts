@@ -243,22 +243,24 @@ describe('Task 6: Enforce serviceability server-side', () => {
     expect(result.data?.id).toBe('order-1');
   });
 
-  it('should degrade gracefully when app_settings row is missing (treat as enabled, no radius limit)', async () => {
-    // This ensures existing tests without app_settings mocks don't break
-    distanceMocks.getGoogleMapsRouteData.mockResolvedValue({ distanceKm: 50, durationSeconds: 3000 });
+  it('should fail closed when app_settings read errors instead of pricing with defaults', async () => {
+    distanceMocks.getGoogleMapsRouteData.mockResolvedValue({ distanceKm: 2.5, durationSeconds: 300 });
 
     mocks.mockSingle.mockImplementation(() => {
       if (currentTable === 'restaurant_settings') {
         return Promise.resolve({ data: { online_status: true }, error: null });
       }
       if (currentTable === 'app_settings') {
-        return Promise.resolve({ data: null, error: { message: 'Row not found' } });
+        return Promise.resolve({ data: null, error: { message: 'app_settings unavailable' } });
       }
       return Promise.resolve({ data: { id: 'order-1' }, error: null });
     });
 
     const result = await createOrder(validInput);
-    expect(result.success).toBe(true);
-    expect(result.data?.id).toBe('order-1');
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toBe('Unable to load delivery settings. Please try again.');
+    }
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
   });
 });
