@@ -576,6 +576,66 @@ describe('combineHeldPair', () => {
     );
   });
 
+  it('prices held-pair merge from a non-default rider payout config and frozen peak, never customer delivery fees', async () => {
+    vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+      flatUpTo2Km: 30,
+      perKmAbove2: 20,
+      returnPayEnabled: true,
+      returnPayPerKm: 4,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    });
+    const farA = {
+      ...heldRowA,
+      lat: 24.85,
+      lng: 85.07,
+      distance_km: 3.3,
+      duration_seconds: 480,
+      delivery_fee: 0,
+      rider_peak_pay: 20,
+    };
+    const nearB = {
+      ...heldRowB,
+      lat: 24.791,
+      lng: 85.012,
+      distance_km: 1.5,
+      duration_seconds: 240,
+      delivery_fee: 10,
+      rider_peak_pay: 15,
+    };
+    mocks.mockSingle
+      .mockResolvedValueOnce({ data: farA, error: null })
+      .mockResolvedValueOnce({ data: nearB, error: null })
+      .mockResolvedValueOnce({ data: activeRiderRow, error: null });
+    tripMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce({
+      distanceKm: 3.0,
+      durationSeconds: 400,
+      polyline: null,
+    });
+    mocks.mockRpc.mockResolvedValueOnce({ error: null });
+
+    const result = await combineHeldPair(ORDER_A_ID, ORDER_B_ID);
+    expect(result.success).toBe(true);
+
+    // Stop 1 (B, 1.5 km): base 30 + return 0 + frozen peak 15 = 45
+    // Stop 2 (A, 3.3 km): base 66 + return round(3.3 * 4) = 13 + frozen peak 20 = 99
+    expect(mocks.mockRpc).toHaveBeenCalledWith(
+      'join_batch_held_pair',
+      expect.objectContaining({
+        p_order_a_id: ORDER_B_ID,
+        p_order_b_id: ORDER_A_ID,
+        p_earning_a: 45,
+        p_earning_b: 99,
+        p_base_pay_a: 30,
+        p_return_pay_a: 0,
+        p_base_pay_b: 66,
+        p_return_pay_b: 13,
+      }),
+    );
+  });
+
   it('maps a raw join_batch_held_pair RPC error (owner-owner + startRiding races) to a human message', async () => {
     mocks.mockSingle
       .mockResolvedValueOnce({ data: heldRowA, error: null })

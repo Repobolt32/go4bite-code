@@ -32,6 +32,7 @@ vi.mock('@/lib/riderPayoutConfig', () => ({
 }));
 
 import { computeSettlementBreakdown } from '@/lib/riderPayout';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import {
   getRiderSettlementHistory,
   getSettlementHistory,
@@ -623,6 +624,89 @@ describe('settleWeeklyPayout', () => {
       p_delivered_base_pay: 101,
       p_delivered_return_pay: 0,
       p_delivered_peak_pay: 0,
+    });
+  });
+
+  it('settles frozen rider breakdown and NULL-earning fallback from the rider payout config, unaffected by customer delivery fees', async () => {
+    vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+      flatUpTo2Km: 30,
+      perKmAbove2: 20,
+    });
+    const mockOrders = [
+      {
+        id: 'order-frozen',
+        rider_id: VALID_RIDER_ID,
+        rider_earning: 98,
+        rider_base_pay: 66,
+        rider_return_pay: 17,
+        rider_peak_pay: 15,
+        distance_km: 3.3,
+        delivery_fee: 0,
+        total_amount: 400,
+        delivered_at: '2026-06-15T10:00:00.000Z',
+      },
+      {
+        id: 'order-legacy',
+        rider_id: VALID_RIDER_ID,
+        rider_earning: null,
+        distance_km: 3.3,
+        delivery_fee: 10,
+        total_amount: 410,
+        delivered_at: '2026-06-15T11:00:00.000Z',
+      },
+    ];
+
+    const ordersChain: Record<string, unknown> = {
+      select: () => ordersChain,
+      is: () => ordersChain,
+      eq: () => ordersChain,
+      not: () => ordersChain,
+      gte: () => ordersChain,
+      lte: () => ordersChain,
+      order: () => Promise.resolve({ data: mockOrders, error: null }),
+      then: (resolve: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(resolve),
+    };
+
+    const settlementChain = {
+      select: () => settlementChain,
+      eq: () => settlementChain,
+      neq: () => settlementChain,
+      lt: () => settlementChain,
+      gt: () => settlementChain,
+      limit: () => Promise.resolve({ data: [], error: null }),
+      maybeSingle: () => Promise.resolve({ data: null, error: null }),
+      single: () => Promise.resolve({ data: { id: 'settlement-1' }, error: null }),
+    };
+
+    supabaseMocks.mockFrom.mockImplementation((table: string) => {
+      if (table === 'orders') return ordersChain;
+      if (table === 'rider_settlements') return settlementChain;
+      return emptyChain;
+    });
+
+    supabaseMocks.mockRpc.mockResolvedValueOnce({ error: null });
+
+    const result = await settleWeeklyPayout({
+      riderId: VALID_RIDER_ID,
+      weekStart: '2026-06-15',
+      weekEnd: '2026-06-21',
+    });
+
+    expect(result.success).toBe(true);
+    // Frozen: base 66 + return 17 + peak 15 = 98.
+    // Legacy fallback: round(3.3 * 20) = 66 from rider config, not customer fee 10.
+    expect(supabaseMocks.mockRpc).toHaveBeenCalledTimes(1);
+    expect(supabaseMocks.mockRpc).toHaveBeenCalledWith('settle_rider_week_with_penalties', {
+      p_rider_id: VALID_RIDER_ID,
+      p_week_start: '2026-06-15',
+      p_week_end: '2026-06-21',
+      p_total_deliveries: 2,
+      p_total_earnings: 164,
+      p_total_bonus: 0,
+      p_notes: null,
+      p_delivered_base_pay: 132,
+      p_delivered_return_pay: 17,
+      p_delivered_peak_pay: 15,
     });
   });
 

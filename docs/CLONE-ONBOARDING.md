@@ -154,7 +154,7 @@ run it as postgres/service role in the clone project's SQL editor.
 | 5 | Seed the menu | `db reset` uses [seed.sql](../supabase/seed.sql); hosted clones paste it manually |
 | 6 | Run the two verification SELECTs | Confirm coordinates and the restaurant row |
 
-Rider payout slab defaults come from migrations; edit them per clone in Admin Settings.
+Customer delivery charge and rider payout base defaults come from migrations; edit them per clone in Admin Settings (Delivery & payouts).
 
 ## Verification checklist
 

@@ -367,6 +367,27 @@ describe('reportActions', () => {
     expect(todayRow?.netMargin).toBe(273);
   });
 
+  it('keeps rider payout intact for a free-delivery offer and reflects the owner-funded gap in netMargin', async () => {
+    const nowIso = FIXED_NOW.toISOString();
+    const orders = [
+      // Free-delivery offer: customer pays no delivery fee, rider still earns ₹98.
+      { id: 'o-free', order_status: 'delivered', payment_status: 'paid', total_amount: 400, delivery_fee: 0, created_at: nowIso, rider_id: 'rider-1', rider_earning: 98 },
+      // Lower customer delivery charge: rider payout is the same frozen ₹98.
+      { id: 'o-low', order_status: 'delivered', payment_status: 'paid', total_amount: 410, delivery_fee: 10, created_at: nowIso, rider_id: 'rider-1', rider_earning: 98 },
+    ];
+
+    mocks.mockRange.mockResolvedValueOnce({ data: orders, error: null });
+
+    const result = await getDailyReport();
+    const todayRow = result.data?.days.find(d => d.date === TODAY_IST);
+
+    // Revenue excludes delivery fee: 400 + 400 = 800. Payout is frozen: 98 + 98 = 196.
+    expect(todayRow?.revenue).toBe(800);
+    expect(todayRow?.riderPayout).toBe(196);
+    // Gross revenue 810 - 196 payout = 614; owner absorbs the 196 gap against ₹10 fees collected.
+    expect(todayRow?.netMargin).toBe(614);
+  });
+
   it('rider payout sums only delivered orders with an assigned rider', async () => {
     const nowIso = FIXED_NOW.toISOString();
     const orders = [
