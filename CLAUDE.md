@@ -88,7 +88,7 @@ Proof, not claims. Run smallest tier that proves the change.
 1. **Always (once per spec):** `npm run verify:spec` (`lint` + `typecheck` + `verify:static` + `npm run test` + `build`).
 2. **Conditional — run only what the spec's `## Testing Decisions` requires:**
    - Touches SQL, RLS, money, auth, or order-state → `npx vitest run --config vitest.integration.config.ts <spec-file-or-dir>` (leave full `npm run test:integration` for nightly CI or release batch).
-   - Touches live App Router navigation/runtime, request-queue, auth redirects, or cross-role journeys that `jsdom` cannot run → `npx playwright test <spec-file>` (React component UI stays in Vitest/RTL; leave `npm run test:e2e:smoke` for PR merge / release batch and `npm run verify:predeploy` for deploy).
+   - Touches live App Router navigation/runtime, request-queue, auth redirects, cross-role journeys, or customer-facing UI flows → `npx playwright test <spec-file>`.
 3. **Review:** run an independent review subagent on money, tenancy, auth, concurrency, or shared-interface specs (skip for simple copy/wiring).
 4. **Batch / release gate:** when CI is unavailable or before deploying a multi-spec batch, run `npm run test:e2e:smoke` + `npm run test:integration` (or `npm run verify:predeploy`) once for the batch — never per spec.
 
