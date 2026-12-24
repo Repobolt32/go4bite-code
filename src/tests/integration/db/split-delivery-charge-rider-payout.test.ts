@@ -1,18 +1,49 @@
 import { describe, it, expect, beforeAll, afterEach, afterAll } from 'vitest';
-import { supabaseAdmin } from '../support/db';
+import {
+  createRider,
+  deleteCustomerByPhones,
+  deleteOrder,
+  deleteRider,
+  getOrder,
+  seedOrder,
+  supabaseAdmin,
+  uniquePhone,
+  uniqueSuffix,
+} from '../support/db';
 import { calculateDeliveryFee } from '@/lib/deliveryFee';
 import { getDeliveryFeeConfig } from '@/lib/deliveryFeeConfig';
 import { calculateTripPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 
-const PRE_MIGRATION_UNIFIED_FLAT = 20;
-const PRE_MIGRATION_UNIFIED_PER_KM = 12;
+const TAG = `IT-SPLITCFG-${uniqueSuffix()}`;
 
-const EXISTING_ORDER_WITH_BREAKDOWN_ID = '14275f88-ab97-4383-9f75-c565a9847743';
-const EXISTING_ORDER_WITHOUT_BREAKDOWN_ID = '9e73461a-2609-44bc-9014-771f9052f19e';
-const EXISTING_SETTLEMENT_ID = '91f81f8e-3723-47c0-a849-cdeacaf50ad2';
+const CUSTOMER_INITIAL = { flat: 31, perKm: 19 } as const;
+const RIDER_INITIAL = { flat: 26, perKm: 14 } as const;
+const CUSTOMER_CHANGED = { flat: 30, perKm: 20 } as const;
+const RIDER_CHANGED = { flat: 33, perKm: 17 } as const;
+
+const ORDER_FIXTURE = {
+  deliveryFee: 31,
+  riderBasePay: 26,
+  riderReturnPay: 9,
+  riderPeakPay: 7,
+  riderEarning: 42,
+} as const;
+const SETTLEMENT_FIXTURE = {
+  totalDeliveries: 4,
+  totalEarnings: 168,
+  totalBonus: 12,
+  totalAmount: 180,
+  deliveredBasePay: 104,
+  deliveredReturnPay: 36,
+  deliveredPeakPay: 28,
+} as const;
 
 let appSettingsSnapshot: Array<Record<string, unknown>> = [];
+const createdOrderIds: string[] = [];
+const createdSettlementIds: string[] = [];
+const createdRiderIds: string[] = [];
+const phones: string[] = [];
 
 async function restoreAppSettings(): Promise<void> {
   if (appSettingsSnapshot.length === 0) return;
@@ -20,59 +51,157 @@ async function restoreAppSettings(): Promise<void> {
   if (error) throw new Error(`[integration] restore app_settings failed: ${error.message}`);
 }
 
-describe('Ticket #186 split delivery charge / rider base payout migration and backfill', () => {
+async function cleanupCreatedRows(): Promise<void> {
+  for (const id of createdSettlementIds.splice(0)) {
+    await supabaseAdmin.from('rider_settlements').delete().eq('id', id);
+  }
+  for (const id of createdOrderIds.splice(0)) {
+    await deleteOrder(id);
+  }
+  for (const riderId of createdRiderIds.splice(0)) {
+    await deleteRider(riderId);
+  }
+  for (const phone of phones.splice(0)) {
+    await deleteCustomerByPhones([phone]);
+  }
+}
+
+async function writeRates(update: Record<string, unknown>): Promise<void> {
+  const { error } = await supabaseAdmin.from('app_settings').update(update).eq('id', 'global');
+  if (error) throw new Error(`[integration] update app_settings failed: ${error.message}`);
+}
+
+async function writePricing(options: {
+  customerFlat: number;
+  customerPerKm: number;
+  riderFlat: number;
+  riderPerKm: number;
+}): Promise<void> {
+  await writeRates({
+    delivery_flat_upto_2_km: options.customerFlat,
+    delivery_per_km_above_2: options.customerPerKm,
+    rider_base_flat_upto_2_km: options.riderFlat,
+    rider_base_per_km_above_2: options.riderPerKm,
+    return_pay_enabled: false,
+    return_pay_per_km: 3,
+    peak_pay_enabled: false,
+    peak_pay_start: null,
+    peak_pay_end: null,
+    peak_pay_amount: 0,
+  });
+}
+
+describe('Split delivery charge / rider base payout config against real DB', () => {
   beforeAll(async () => {
     const { data, error } = await supabaseAdmin.from('app_settings').select('*');
     if (error || !data) {
       throw new Error(`[integration] snapshot app_settings failed: ${error?.message ?? 'no rows'}`);
     }
     appSettingsSnapshot = data as Array<Record<string, unknown>>;
+    if (!appSettingsSnapshot.some((row) => row.id === 'global')) {
+      throw new Error('[integration] app_settings global row missing');
+    }
   });
 
   afterEach(async () => {
+    await cleanupCreatedRows();
     await restoreAppSettings();
   });
 
   afterAll(async () => {
+    await cleanupCreatedRows();
     await restoreAppSettings();
   });
 
-  it('adds rider base columns and backfills them from the prior unified delivery values', async () => {
-    const { data, error } = await supabaseAdmin
+  it('persists both independent rate pairs and serves customer and rider readers independently', async () => {
+    await writePricing({
+      customerFlat: CUSTOMER_INITIAL.flat,
+      customerPerKm: CUSTOMER_INITIAL.perKm,
+      riderFlat: RIDER_INITIAL.flat,
+      riderPerKm: RIDER_INITIAL.perKm,
+    });
+
+    const { data: row, error } = await supabaseAdmin
       .from('app_settings')
       .select(
-        'id, delivery_flat_upto_2_km, delivery_per_km_above_2, rider_base_flat_upto_2_km, rider_base_per_km_above_2',
+        'delivery_flat_upto_2_km, delivery_per_km_above_2, rider_base_flat_upto_2_km, rider_base_per_km_above_2',
       )
-      .in('id', ['global', '1'])
-      .order('id');
+      .eq('id', 'global')
+      .single();
     expect(error, error?.message).toBeNull();
-    expect(data?.length).toBeGreaterThanOrEqual(2);
-    for (const row of data ?? []) {
-      expect(Number(row.delivery_flat_upto_2_km)).toBe(PRE_MIGRATION_UNIFIED_FLAT);
-      expect(Number(row.delivery_per_km_above_2)).toBe(PRE_MIGRATION_UNIFIED_PER_KM);
-      expect(Number(row.rider_base_flat_upto_2_km)).toBe(PRE_MIGRATION_UNIFIED_FLAT);
-      expect(Number(row.rider_base_per_km_above_2)).toBe(PRE_MIGRATION_UNIFIED_PER_KM);
-    }
-
-    const riderConfig = await getRiderPayoutConfig();
-    expect(riderConfig.flatUpTo2Km).toBe(PRE_MIGRATION_UNIFIED_FLAT);
-    expect(riderConfig.perKmAbove2).toBe(PRE_MIGRATION_UNIFIED_PER_KM);
-    const trip = calculateTripPayout(3.3, {
-      ...riderConfig,
-      returnPayEnabled: false,
-      peakPayEnabled: false,
+    expect({
+      customerFlat: Number(row?.delivery_flat_upto_2_km),
+      customerPerKm: Number(row?.delivery_per_km_above_2),
+      riderFlat: Number(row?.rider_base_flat_upto_2_km),
+      riderPerKm: Number(row?.rider_base_per_km_above_2),
+    }).toEqual({
+      customerFlat: CUSTOMER_INITIAL.flat,
+      customerPerKm: CUSTOMER_INITIAL.perKm,
+      riderFlat: RIDER_INITIAL.flat,
+      riderPerKm: RIDER_INITIAL.perKm,
     });
-    expect(trip.basePay).toBe(40);
-    expect(trip.total).toBe(40);
+
+    const riderInitial = await getRiderPayoutConfig();
+    expect(riderInitial).toEqual({
+      flatUpTo2Km: RIDER_INITIAL.flat,
+      perKmAbove2: RIDER_INITIAL.perKm,
+      returnPayEnabled: false,
+      returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    });
+    expect(await getDeliveryFeeConfig()).toEqual({
+      flatUpTo2Km: CUSTOMER_INITIAL.flat,
+      perKmAbove2: CUSTOMER_INITIAL.perKm,
+    });
+    expect(
+      calculateDeliveryFee(3.3, {
+        flatUpTo2Km: CUSTOMER_INITIAL.flat,
+        perKmAbove2: CUSTOMER_INITIAL.perKm,
+      }),
+    ).toBe(63);
+    expect(calculateTripPayout(3.3, riderInitial).basePay).toBe(46);
+    expect(calculateTripPayout(3.3, riderInitial).total).toBe(46);
+
+    await writeRates({
+      delivery_flat_upto_2_km: CUSTOMER_CHANGED.flat,
+      delivery_per_km_above_2: CUSTOMER_CHANGED.perKm,
+    });
+    expect(await getRiderPayoutConfig()).toEqual(riderInitial);
+    expect(await getDeliveryFeeConfig()).toEqual({
+      flatUpTo2Km: CUSTOMER_CHANGED.flat,
+      perKmAbove2: CUSTOMER_CHANGED.perKm,
+    });
+    expect(
+      calculateDeliveryFee(3.3, {
+        flatUpTo2Km: CUSTOMER_CHANGED.flat,
+        perKmAbove2: CUSTOMER_CHANGED.perKm,
+      }),
+    ).toBe(66);
+
+    await writeRates({
+      rider_base_flat_upto_2_km: RIDER_CHANGED.flat,
+      rider_base_per_km_above_2: RIDER_CHANGED.perKm,
+    });
+    expect(await getDeliveryFeeConfig()).toEqual({
+      flatUpTo2Km: CUSTOMER_CHANGED.flat,
+      perKmAbove2: CUSTOMER_CHANGED.perKm,
+    });
+    const riderChanged = await getRiderPayoutConfig();
+    expect(riderChanged.flatUpTo2Km).toBe(RIDER_CHANGED.flat);
+    expect(riderChanged.perKmAbove2).toBe(RIDER_CHANGED.perKm);
+    expect(calculateTripPayout(3.3, riderChanged).basePay).toBe(56);
   });
 
-  it('enforces the rider base pay check constraint on app_settings', async () => {
+  it('enforces the rider base pay check constraint bounds and rejections', async () => {
     const invalidPairs = [
-      { rider_base_flat_upto_2_km: 20, rider_base_per_km_above_2: 9 },
-      { rider_base_flat_upto_2_km: 0, rider_base_per_km_above_2: 12 },
-      { rider_base_flat_upto_2_km: 10001, rider_base_per_km_above_2: 12 },
-      { rider_base_flat_upto_2_km: 20, rider_base_per_km_above_2: 0 },
-      { rider_base_flat_upto_2_km: 20, rider_base_per_km_above_2: 1001 },
+      { rider_base_flat_upto_2_km: 100, rider_base_per_km_above_2: 49 },
+      { rider_base_flat_upto_2_km: 0, rider_base_per_km_above_2: 50 },
+      { rider_base_flat_upto_2_km: 10001, rider_base_per_km_above_2: 50 },
+      { rider_base_flat_upto_2_km: 100, rider_base_per_km_above_2: 0 },
+      { rider_base_flat_upto_2_km: 100, rider_base_per_km_above_2: 1001 },
     ];
 
     for (const pair of invalidPairs) {
@@ -84,105 +213,109 @@ describe('Ticket #186 split delivery charge / rider base payout migration and ba
       expect(error?.message).toMatch(/chk_app_settings_rider_base_payout|check constraint/i);
     }
 
-    const { error: boundaryError } = await supabaseAdmin
-      .from('app_settings')
-      .update({ rider_base_flat_upto_2_km: 20, rider_base_per_km_above_2: 10 })
-      .eq('id', 'global');
-    expect(boundaryError, boundaryError?.message).toBeNull();
+    await writeRates({
+      rider_base_flat_upto_2_km: 100,
+      rider_base_per_km_above_2: 50,
+    });
+    const persisted = await getRiderPayoutConfig();
+    expect(persisted.flatUpTo2Km).toBe(100);
+    expect(persisted.perKmAbove2).toBe(50);
   });
 
-  it('keeps customer charge and rider payout readers independent on the real row', async () => {
-    const riderBefore = await getRiderPayoutConfig();
-    expect(riderBefore.flatUpTo2Km).toBe(PRE_MIGRATION_UNIFIED_FLAT);
-    expect(riderBefore.perKmAbove2).toBe(PRE_MIGRATION_UNIFIED_PER_KM);
-
-    const customerUpdate = await supabaseAdmin
-      .from('app_settings')
-      .update({ delivery_flat_upto_2_km: 30, delivery_per_km_above_2: 20 })
-      .eq('id', 'global');
-    expect(customerUpdate.error, customerUpdate.error?.message).toBeNull();
-
-    expect(await getRiderPayoutConfig()).toEqual(riderBefore);
-    const customerConfig = await getDeliveryFeeConfig();
-    expect(customerConfig).toEqual({ flatUpTo2Km: 30, perKmAbove2: 20 });
-    expect(calculateDeliveryFee(3.3, customerConfig)).toBe(66);
-
-    const riderUpdate = await supabaseAdmin
-      .from('app_settings')
-      .update({ rider_base_flat_upto_2_km: 25, rider_base_per_km_above_2: 15 })
-      .eq('id', 'global');
-    expect(riderUpdate.error, riderUpdate.error?.message).toBeNull();
-
-    const riderAfter = await getRiderPayoutConfig();
-    expect(riderAfter.flatUpTo2Km).toBe(25);
-    expect(riderAfter.perKmAbove2).toBe(15);
-    expect(
-      calculateTripPayout(3.3, {
-        ...riderAfter,
-        returnPayEnabled: false,
-        peakPayEnabled: false,
-      }).basePay,
-    ).toBe(50);
-    expect(await getDeliveryFeeConfig()).toEqual({ flatUpTo2Km: 30, perKmAbove2: 20 });
-  });
-
-  it('leaves existing orders and settlement history untouched', async () => {
-    const { data: breakdownOrder, error: breakdownError } = await supabaseAdmin
-      .from('orders')
-      .select('delivery_fee, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay')
-      .eq('id', EXISTING_ORDER_WITH_BREAKDOWN_ID)
-      .single();
-    expect(breakdownError, breakdownError?.message).toBeNull();
-    expect({
-      delivery_fee: Number(breakdownOrder?.delivery_fee),
-      rider_earning: Number(breakdownOrder?.rider_earning),
-      rider_base_pay: Number(breakdownOrder?.rider_base_pay),
-      rider_return_pay: Number(breakdownOrder?.rider_return_pay),
-      rider_peak_pay: Number(breakdownOrder?.rider_peak_pay),
-    }).toEqual({
-      delivery_fee: 20,
-      rider_earning: 20,
-      rider_base_pay: 20,
-      rider_return_pay: 0,
-      rider_peak_pay: 0,
+  it('leaves seeded order payout breakdown and settlement snapshots unchanged by pricing changes', async () => {
+    const phone = uniquePhone('93');
+    phones.push(phone);
+    const rider = await createRider({
+      name: `${TAG}-RIDER`,
+      phone: uniquePhone('94'),
+      isOnline: true,
     });
+    createdRiderIds.push(rider.id);
 
-    const { data: legacyOrder, error: legacyError } = await supabaseAdmin
-      .from('orders')
-      .select('delivery_fee, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay')
-      .eq('id', EXISTING_ORDER_WITHOUT_BREAKDOWN_ID)
-      .single();
-    expect(legacyError, legacyError?.message).toBeNull();
-    expect({
-      delivery_fee: Number(legacyOrder?.delivery_fee),
-      rider_earning: Number(legacyOrder?.rider_earning),
-      rider_base_pay: legacyOrder?.rider_base_pay,
-      rider_return_pay: legacyOrder?.rider_return_pay,
-      rider_peak_pay: legacyOrder?.rider_peak_pay,
-    }).toEqual({
-      delivery_fee: 48,
-      rider_earning: 48,
-      rider_base_pay: null,
-      rider_return_pay: null,
-      rider_peak_pay: null,
+    const orderId = await seedOrder({
+      customerName: `${TAG}-ORDER`,
+      phone,
+      orderStatus: 'delivered',
+      paymentMethod: 'online',
+      paymentStatus: 'paid',
+      totalAmount: 220,
+      deliveryFee: ORDER_FIXTURE.deliveryFee,
+      riderId: rider.id,
+      riderEarning: ORDER_FIXTURE.riderEarning,
+      riderBasePay: ORDER_FIXTURE.riderBasePay,
+      riderReturnPay: ORDER_FIXTURE.riderReturnPay,
+      riderPeakPay: ORDER_FIXTURE.riderPeakPay,
     });
+    createdOrderIds.push(orderId);
 
     const { data: settlement, error: settlementError } = await supabaseAdmin
       .from('rider_settlements')
-      .select('total_earnings, delivered_base_pay, delivered_return_pay, delivered_peak_pay')
-      .eq('id', EXISTING_SETTLEMENT_ID)
+      .insert({
+        rider_id: rider.id,
+        week_start: '2026-12-14',
+        week_end: '2026-12-20',
+        total_deliveries: SETTLEMENT_FIXTURE.totalDeliveries,
+        total_earnings: SETTLEMENT_FIXTURE.totalEarnings,
+        total_bonus: SETTLEMENT_FIXTURE.totalBonus,
+        total_amount: SETTLEMENT_FIXTURE.totalAmount,
+        delivered_base_pay: SETTLEMENT_FIXTURE.deliveredBasePay,
+        delivered_return_pay: SETTLEMENT_FIXTURE.deliveredReturnPay,
+        delivered_peak_pay: SETTLEMENT_FIXTURE.deliveredPeakPay,
+      })
+      .select('id')
       .single();
     expect(settlementError, settlementError?.message).toBeNull();
+    const settlementId = settlement?.id as string;
+    createdSettlementIds.push(settlementId);
+
+    await writePricing({
+      customerFlat: CUSTOMER_CHANGED.flat,
+      customerPerKm: CUSTOMER_CHANGED.perKm,
+      riderFlat: RIDER_CHANGED.flat,
+      riderPerKm: RIDER_CHANGED.perKm,
+    });
+    expect((await getRiderPayoutConfig()).flatUpTo2Km).toBe(RIDER_CHANGED.flat);
+    expect((await getDeliveryFeeConfig()).flatUpTo2Km).toBe(CUSTOMER_CHANGED.flat);
+
+    const storedOrder = await getOrder(orderId);
     expect({
-      total_earnings: Number(settlement?.total_earnings),
-      delivered_base_pay: Number(settlement?.delivered_base_pay),
-      delivered_return_pay: Number(settlement?.delivered_return_pay),
-      delivered_peak_pay: Number(settlement?.delivered_peak_pay),
+      delivery_fee: Number(storedOrder.delivery_fee),
+      rider_earning: Number(storedOrder.rider_earning),
+      rider_base_pay: Number(storedOrder.rider_base_pay),
+      rider_return_pay: Number(storedOrder.rider_return_pay),
+      rider_peak_pay: Number(storedOrder.rider_peak_pay),
     }).toEqual({
-      total_earnings: 492,
-      delivered_base_pay: 0,
-      delivered_return_pay: 0,
-      delivered_peak_pay: 0,
+      delivery_fee: ORDER_FIXTURE.deliveryFee,
+      rider_earning: ORDER_FIXTURE.riderEarning,
+      rider_base_pay: ORDER_FIXTURE.riderBasePay,
+      rider_return_pay: ORDER_FIXTURE.riderReturnPay,
+      rider_peak_pay: ORDER_FIXTURE.riderPeakPay,
+    });
+
+    const { data: storedSettlement, error: storedSettlementError } = await supabaseAdmin
+      .from('rider_settlements')
+      .select(
+        'total_deliveries, total_earnings, total_bonus, total_amount, delivered_base_pay, delivered_return_pay, delivered_peak_pay',
+      )
+      .eq('id', settlementId)
+      .single();
+    expect(storedSettlementError, storedSettlementError?.message).toBeNull();
+    expect({
+      total_deliveries: Number(storedSettlement?.total_deliveries),
+      total_earnings: Number(storedSettlement?.total_earnings),
+      total_bonus: Number(storedSettlement?.total_bonus),
+      total_amount: Number(storedSettlement?.total_amount),
+      delivered_base_pay: Number(storedSettlement?.delivered_base_pay),
+      delivered_return_pay: Number(storedSettlement?.delivered_return_pay),
+      delivered_peak_pay: Number(storedSettlement?.delivered_peak_pay),
+    }).toEqual({
+      total_deliveries: SETTLEMENT_FIXTURE.totalDeliveries,
+      total_earnings: SETTLEMENT_FIXTURE.totalEarnings,
+      total_bonus: SETTLEMENT_FIXTURE.totalBonus,
+      total_amount: SETTLEMENT_FIXTURE.totalAmount,
+      delivered_base_pay: SETTLEMENT_FIXTURE.deliveredBasePay,
+      delivered_return_pay: SETTLEMENT_FIXTURE.deliveredReturnPay,
+      delivered_peak_pay: SETTLEMENT_FIXTURE.deliveredPeakPay,
     });
   });
 });

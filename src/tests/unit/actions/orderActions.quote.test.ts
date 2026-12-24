@@ -112,6 +112,29 @@ describe('quoteOrder (price preview — no DB write)', () => {
     }
   });
 
+  it('fails closed when the app_settings read errors instead of pricing with defaults', async () => {
+    svc.from.mockImplementation((table: string) => {
+      if (table === 'app_settings') {
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () => ({ data: null, error: { message: 'app_settings unavailable' } }),
+            }),
+          }),
+        };
+      }
+      return chainFor(table);
+    });
+
+    const result = await quoteOrder(validInput);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toBe('Unable to load delivery settings. Please try again.');
+    }
+    expect(dist.getGoogleMapsRouteData).not.toHaveBeenCalled();
+    expect(svc.rpc).not.toHaveBeenCalled();
+  });
+
   it('P6: 100 quote attempts from one network reach Google at most 10 times', async () => {
     let attempts = 0;
     rateLimitMock.rateLimit.mockImplementation(() => {
