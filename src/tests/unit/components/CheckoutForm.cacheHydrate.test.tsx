@@ -150,6 +150,13 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
     expect(isValidCustomerCache([])).toBe(false);
   });
 
+  const openSheet = async () => {
+    await act(async () => { fireEvent.click(screen.getByTestId('delivery-location-row')); });
+  };
+  const closeSheet = async () => {
+    await act(async () => { fireEvent.click(screen.getByTestId('address-sheet-close')); });
+  };
+
   it('mounts with valid cache: prefills fields, estimates the delivery fee, and keeps the billable map closed', async () => {
     const cached = {
       name: 'Kailash Prasad',
@@ -168,25 +175,29 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
       view = render(<CheckoutForm />);
     });
 
-    // Check prefilled inputs
+    // Check prefilled inputs: contact fields on the page, address on the location row.
     const nameInput = screen.getByLabelText(/Full Name/i) as HTMLInputElement;
     const phoneInput = screen.getByLabelText(/Phone Number/i) as HTMLInputElement;
-    const addressInput = screen.getByLabelText(/Complete Delivery Address/i) as HTMLTextAreaElement;
+    const row = screen.getByTestId('delivery-location-row');
 
     expect(nameInput.value).toBe('Kailash Prasad');
     expect(phoneInput.value).toBe('9876543210');
-    expect(addressInput.value).toBe('Flat 402, Sector 15, Rohini');
+    expect(row).toHaveTextContent('Flat 402, Sector 15, Rohini');
 
     // Check amber info locationStatus
-    expect(screen.getByText(/Using your last delivery location — tap Other location or Detect Location to adjust the pin/i)).toBeInTheDocument();
+    expect(screen.getByText(/Using your last delivery location — tap the delivery location to adjust the pin/i)).toBeInTheDocument();
 
     expect(screen.getAllByText(/₹30(\.00)?/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Will be calculated at checkout/i)).toBeNull();
 
     // The hydrated location is confirmed, but the billable map waits for an
-    // explicit "Other location" / Detect Location request.
+    // explicit request inside the Add Address sheet.
+    await openSheet();
+    const addressInput = screen.getByLabelText(/Complete Delivery Address/i) as HTMLTextAreaElement;
+    expect(addressInput.value).toBe('Flat 402, Sector 15, Rohini');
     expect(screen.queryByText(/Drag the pin to adjust your exact location/i)).toBeNull();
     expect(mapCtor).not.toHaveBeenCalled();
+    await closeSheet();
 
     // Check legacy key was removed
     expect(localStorage.getItem(LEGACY_PHONE_KEY)).toBeNull();
@@ -213,10 +224,14 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
       view = render(<CheckoutForm />);
     });
 
-    expect(screen.getByTestId('address-radio-saved-1')).toBeChecked();
+    const row = screen.getByTestId('delivery-location-row');
+    expect(row).toHaveTextContent(/Delivery at Home/i);
     expect(screen.getByText(/Saved address selected — fee is exact/i)).toBeInTheDocument();
+    await openSheet();
+    expect(screen.getByTestId('address-radio-saved-1')).toBeChecked();
     expect(screen.queryByText(/Drag the pin to adjust/i)).toBeNull();
     expect(mapCtor).not.toHaveBeenCalled();
+    await closeSheet();
 
     view!.unmount();
   });
@@ -304,12 +319,13 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
       view = render(<CheckoutForm />);
     });
 
-    // Update name and address
+    // Update name and address (address lives inside the Add Address sheet)
     const nameInput = screen.getByLabelText(/Full Name/i);
-    const addressInput = screen.getByLabelText(/Complete Delivery Address/i);
-
     fireEvent.change(nameInput, { target: { value: 'Aman Updated' } });
+    await openSheet();
+    const addressInput = screen.getByLabelText(/Complete Delivery Address/i);
     fireEvent.change(addressInput, { target: { value: '99 MG Road, Gurgaon' } });
+    await closeSheet();
 
     mockQuoteOrder.mockResolvedValueOnce({ success: true, data: { total_amount: 480, delivery_fee: 30, distance_km: 0, discount_amount: 0 } });
     const codButton = screen.getByRole('button', { name: /Cash on Delivery/i });

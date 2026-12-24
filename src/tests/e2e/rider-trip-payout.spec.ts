@@ -164,12 +164,15 @@ test.describe('Rider trip payout — return pay and peak pay acceptance', () => 
 
       await customerPage.locator('#customer-name').fill(customerName);
       await customerPage.locator('#customer-phone').fill(customerPhone);
+      await customerPage.getByTestId('delivery-location-row').click();
+      await expect(customerPage.getByTestId('add-address-sheet')).toBeVisible();
       await customerPage.locator('#delivery-address').fill('42 E2E Trip Payout Ave');
-
-      await customerPage.getByRole('button', { name: /Detect Location/i }).click();
+      await customerPage.getByTestId('use-current-location-btn').click();
       await expect(customerPage.getByText('Location Verified (In Range)')).toBeVisible({
         timeout: 25_000,
       });
+      await customerPage.getByTestId('address-sheet-close').click();
+      await expect(customerPage.getByTestId('add-address-sheet')).toBeHidden();
 
       await customerPage.getByRole('button', { name: /Cash on Delivery/i }).click();
 

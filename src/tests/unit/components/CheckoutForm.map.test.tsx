@@ -169,10 +169,14 @@ describe('CheckoutForm map lifecycle', () => {
   it('constructs the map once and only recenters on pin moves', async () => {
     const { unmount } = render(<CheckoutForm />);
 
-    // The billable map only mounts after an explicit picker request.
+    // The billable map only mounts after an explicit picker request inside the sheet.
     expect(mapCtor).not.toHaveBeenCalled();
     await act(async () => {
-      fireEvent.click(screen.getByTestId('other-location-row'));
+      fireEvent.click(screen.getByTestId('delivery-location-row'));
+    });
+    expect(mapCtor).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('open-map-picker'));
     });
 
     await waitFor(() => expect(mapCtor).toHaveBeenCalledTimes(1));
