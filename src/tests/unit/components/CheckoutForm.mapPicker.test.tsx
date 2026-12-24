@@ -126,7 +126,7 @@ const mount = async () => {
 const latInputValue = () => (document.querySelector('input[name="lat"]') as HTMLInputElement | null)?.value ?? null;
 const codButton = () => screen.getByRole('button', { name: /Cash on Delivery/i });
 
-describe('checkout map picker — "Other location" (issue #15)', () => {
+describe('checkout add-address sheet map picker', () => {
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
@@ -157,37 +157,52 @@ describe('checkout map picker — "Other location" (issue #15)', () => {
     view = null;
   });
 
-  it('renders an Other location row below saved address rows and opens the map picker on request', async () => {
+  const openSheet = async () => {
+    await act(async () => { fireEvent.click(screen.getByTestId('delivery-location-row')); });
+    return screen.getByRole('dialog');
+  };
+  const closeSheet = async () => {
+    await act(async () => { fireEvent.click(screen.getByTestId('address-sheet-close')); });
+  };
+
+  it('renders the delivery row, opens the sheet without loading the map, and reveals the picker on request', async () => {
     seedBook(HOME);
     installGoogleMaps();
+    const geoSpy = vi.fn();
+    Object.defineProperty(window.navigator, 'geolocation', {
+      value: { getCurrentPosition: geoSpy },
+      configurable: true,
+    });
     await mount();
 
-    const row = screen.getByTestId('other-location-row');
-    const savedCardRadio = screen.getByTestId(`address-radio-${HOME.id}`);
-    expect(savedCardRadio.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(row).toHaveAttribute('aria-expanded', 'false');
-    expect(row).toHaveTextContent(/other location/i);
+    const row = screen.getByTestId('delivery-location-row');
+    expect(row).toHaveTextContent(/Delivery at Home/i);
+    expect(renderedScriptIds).not.toContain('google-maps-js');
+    expect(mapCtor).not.toHaveBeenCalled();
 
-    // Nothing billable happens before the row is used.
+    // Opening the sheet is free: no geolocation prompt, no map script, no map.
+    await openSheet();
+    expect(screen.getByTestId(`address-radio-${HOME.id}`)).toBeInTheDocument();
+    expect(screen.getByTestId('open-map-picker')).toBeInTheDocument();
+    expect(geoSpy).not.toHaveBeenCalled();
     expect(screen.queryByTestId('delivery-map')).toBeNull();
     expect(renderedScriptIds).not.toContain('google-maps-js');
     expect(mapCtor).not.toHaveBeenCalled();
 
-    await act(async () => { fireEvent.click(row); });
-
-    expect(row).toHaveAttribute('aria-expanded', 'true');
+    // Only an explicit Pick on map request loads the billable map.
+    await act(async () => { fireEvent.click(screen.getByTestId('open-map-picker')); });
     expect(screen.getByTestId('delivery-map')).toBeInTheDocument();
     expect(renderedScriptIds).toContain('google-maps-js');
     expect(mapCtor).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Detect Location' })).toBeInTheDocument();
   });
 
-  it('keeps Detect Location available with its exact label and button role, and it opens the picker', async () => {
+  it('keeps Use current location available with its exact label and button role, and it opens the picker', async () => {
     installGoogleMaps();
     mockGeolocationSuccess(28.5355, 77.391);
     await mount();
+    await openSheet();
 
-    const detectButton = screen.getByRole('button', { name: 'Detect Location' });
+    const detectButton = screen.getByRole('button', { name: 'Use current location' });
     expect(detectButton).toBeEnabled();
     expect(renderedScriptIds).not.toContain('google-maps-js');
 
@@ -209,13 +224,14 @@ describe('checkout map picker — "Other location" (issue #15)', () => {
 
     fireEvent.change(screen.getByPlaceholderText('John Doe'), { target: { value: 'Pin Customer' } });
     fireEvent.change(screen.getByPlaceholderText('9876543210'), { target: { value: '9876543210' } });
+    await openSheet();
     fireEvent.change(
       screen.getByPlaceholderText('Complete Address (Flat No, Street, Landmark)'),
       { target: { value: '123 Pin Street' } },
     );
     expect(codButton()).toBeDisabled();
 
-    await act(async () => { fireEvent.click(screen.getByTestId('other-location-row')); });
+    await act(async () => { fireEvent.click(screen.getByTestId('open-map-picker')); });
     await waitFor(() => expect(dragEndHandler).not.toBeNull());
 
     markerPosition = { lat: 28.5355, lng: 77.391 };
@@ -226,10 +242,11 @@ describe('checkout map picker — "Other location" (issue #15)', () => {
     });
     expect(latInputValue()).toBe('28.5355');
     expect(screen.getAllByText(/₹57(\.00)?/).length).toBeGreaterThan(0);
-    expect(codButton()).toBeEnabled();
     expect(
       (screen.getByLabelText(/Complete Delivery Address/i) as HTMLTextAreaElement).value,
     ).toBe('123 Pin Street');
+    await closeSheet();
+    expect(codButton()).toBeEnabled();
 
     await act(async () => { fireEvent.click(codButton()); });
 
@@ -246,19 +263,22 @@ describe('checkout map picker — "Other location" (issue #15)', () => {
     expect(mockPush).toHaveBeenCalledWith('/checkout/success?order_id=order-map-picker');
   });
 
-  it('selecting a saved address card never loads the map; only the row or Detect does', async () => {
+  it('selecting a saved address card never loads the map; only Pick on map does', async () => {
     seedBook(HOME, OFFICE);
     installGoogleMaps();
     await mount();
 
+    await openSheet();
     fireEvent.click(screen.getByTestId(`address-radio-${HOME.id}`));
 
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText(/fee is exact/i)).toBeInTheDocument();
     expect(screen.queryByTestId('delivery-map')).toBeNull();
     expect(renderedScriptIds).not.toContain('google-maps-js');
     expect(mapCtor).not.toHaveBeenCalled();
 
-    await act(async () => { fireEvent.click(screen.getByTestId('other-location-row')); });
+    await openSheet();
+    await act(async () => { fireEvent.click(screen.getByTestId('open-map-picker')); });
 
     expect(renderedScriptIds).toContain('google-maps-js');
     expect(screen.getByTestId('delivery-map')).toBeInTheDocument();
@@ -281,7 +301,11 @@ describe('checkout map picker — "Other location" (issue #15)', () => {
     expect(renderedScriptIds).not.toContain('google-maps-js');
     expect(mapCtor).not.toHaveBeenCalled();
 
-    await act(async () => { fireEvent.click(screen.getByTestId('other-location-row')); });
+    await openSheet();
+    expect(screen.queryByTestId('delivery-map')).toBeNull();
+    expect(renderedScriptIds).not.toContain('google-maps-js');
+    expect(mapCtor).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByTestId('open-map-picker')); });
 
     expect(screen.getByTestId('delivery-map')).toBeInTheDocument();
     expect(renderedScriptIds).toContain('google-maps-js');

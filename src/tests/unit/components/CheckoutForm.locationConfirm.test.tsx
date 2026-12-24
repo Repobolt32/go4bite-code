@@ -107,31 +107,30 @@ describe('CheckoutForm unconfirmed fallback location (biz-logic)', () => {
     mockGeolocationDenied();
   });
 
-  it('geo-denied fallback shows the map so the customer can drag the pin (no dead end)', async () => {
+  const openSheetAndDetect = async () => {
     render(<CheckoutForm />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Detect Location' }));
-
+    fireEvent.click(screen.getByTestId('delivery-location-row'));
+    fireEvent.click(screen.getByTestId('use-current-location-btn'));
     await waitFor(() => {
       expect(
-        screen.getByText(/manually drag the map pin/i)
+        screen.getByText(/Location blocked — drag the pin to your delivery address/i)
       ).toBeInTheDocument();
     });
+  };
+
+  it('geo-denied fallback shows the map centred on the restaurant so the customer can drag the pin (no dead end)', async () => {
+    await openSheetAndDetect();
+
     expect(
-      screen.getByText(/drag the pin to adjust/i)
+      screen.getByText(/drag the pin to adjust your exact location/i)
     ).toBeInTheDocument();
+    expect(screen.getByTestId('delivery-map')).toBeInTheDocument();
+    expect(document.querySelector('input[name="lat"]')).toBeNull();
+    expect(document.querySelector('input[name="lng"]')).toBeNull();
   });
 
   it('an unconfirmed fallback pin can never reach createOrder (no wrong-pin orders)', async () => {
-    render(<CheckoutForm />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Detect Location' }));
-
-    await waitFor(() => {
-      expect(
-        screen.getByText(/manually drag the map pin/i)
-      ).toBeInTheDocument();
-    });
+    await openSheetAndDetect();
 
     // Never-adopt-coords: fallback leaves lat/lng null, so the submit buttons
     // stay disabled until the user drags the pin (no wrong-pin orders and no

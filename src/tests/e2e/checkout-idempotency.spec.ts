@@ -42,11 +42,15 @@ test.describe('Checkout idempotency @smoke', () => {
 
     await page.locator('#customer-name').fill(customerName);
     await page.locator('#customer-phone').fill(phone);
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
     await page.locator('#delivery-address').fill('123 E2E Lane, Test City');
-    await page.getByRole('button', { name: /Detect Location/i }).click();
+    await page.getByTestId('use-current-location-btn').click();
     await expect(page.getByText('Location Verified (In Range)')).toBeVisible({
       timeout: 25_000,
     });
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
     let intercepted = false;
     let resolveAborted: () => void = () => {};

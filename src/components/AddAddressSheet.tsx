@@ -1,0 +1,811 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Script from 'next/script';
+import { MapPin, Navigation, X } from 'lucide-react';
+import AddressPicker from '@/components/AddressPicker';
+import { readAddressBook, removeAddress, upsertAddress, type SavedAddress } from '@/lib/addressBook';
+import { calculateDeliveryFee, DEFAULT_DELIVERY_FEE_CONFIG, type DeliveryFeeConfig } from '@/lib/deliveryFee';
+import { estimateRoadRoute } from '@/lib/batch';
+import { getRestoCoordinates } from '@/lib/validation';
+import { quoteDeliveryFee } from '@/app/actions/distanceActions';
+import { logger } from '@/lib/logger';
+
+export type LocationStatusType = 'success' | 'warning' | 'error' | 'info' | 'loading';
+
+export interface LocationStatus {
+  type: LocationStatusType;
+  message: string;
+}
+
+export interface DeliveryLocationState {
+  address: string;
+  lat: number | null;
+  lng: number | null;
+  deliveryFee: number;
+  confirmed: boolean;
+  selectedAddressId: string | null;
+  status: LocationStatus;
+}
+
+export interface AddAddressSheetProps {
+  open: boolean;
+  onClose: () => void;
+  restoCoords?: { lat: number; lng: number } | null;
+  feeConfig?: DeliveryFeeConfig | null;
+  initialLocation: DeliveryLocationState;
+  onLocationChange: (next: DeliveryLocationState) => void;
+  onAddressesChange?: (addresses: SavedAddress[]) => void;
+}
+
+function locationStatusClasses(type: LocationStatusType): string {
+  switch (type) {
+    case 'success':
+      return 'text-green-600';
+    case 'error':
+      return 'text-red-600';
+    default:
+      return 'text-amber-600';
+  }
+}
+
+interface GoogleMapInstance {
+  setCenter: (latLng: { lat: number; lng: number }) => void;
+}
+
+type MapsEventListener = { remove: () => void };
+
+interface GoogleMarkerInstance {
+  setPosition: (latLng: { lat: number; lng: number }) => void;
+  addListener: (event: string, cb: () => void) => MapsEventListener;
+  getPosition: () => { lat: () => number; lng: () => number } | null;
+  setMap: (map: GoogleMapInstance | null) => void;
+}
+
+interface GoogleMapsNamespace {
+  maps: {
+    Map: new (el: HTMLElement, opt: Record<string, unknown>) => GoogleMapInstance;
+    Marker: new (opt: Record<string, unknown>) => GoogleMarkerInstance;
+    event?: {
+      removeListener: (h: MapsEventListener) => void;
+      clearInstanceListeners: (obj: unknown) => void;
+    };
+  };
+}
+
+function readGoogleMaps(): GoogleMapsNamespace | null {
+  if (typeof window === 'undefined') return null;
+  const g = (window as unknown as { google?: GoogleMapsNamespace }).google;
+  return g && g.maps ? g : null;
+}
+
+export default function AddAddressSheet(props: AddAddressSheetProps) {
+  if (!props.open) return null;
+  return <AddAddressSheetDialog {...props} />;
+}
+
+function AddAddressSheetDialog({
+  onClose,
+  restoCoords,
+  feeConfig,
+  initialLocation,
+  onLocationChange,
+  onAddressesChange,
+}: AddAddressSheetProps) {
+  const feeCfg = feeConfig ?? DEFAULT_DELIVERY_FEE_CONFIG;
+  const feeCfgRef = useRef(feeCfg);
+  useEffect(() => {
+    feeCfgRef.current = feeCfg;
+  }, [feeCfg]);
+
+  const restoCoordsRef = useRef(restoCoords);
+  useEffect(() => {
+    restoCoordsRef.current = restoCoords;
+  }, [restoCoords]);
+
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  const onLocationChangeRef = useRef(onLocationChange);
+  useEffect(() => {
+    onLocationChangeRef.current = onLocationChange;
+  }, [onLocationChange]);
+
+  const onAddressesChangeRef = useRef(onAddressesChange);
+  useEffect(() => {
+    onAddressesChangeRef.current = onAddressesChange;
+  }, [onAddressesChange]);
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const [draft, setDraftState] = useState<DeliveryLocationState>(initialLocation);
+  const draftRef = useRef(draft);
+  const setDraft = useCallback((patch: Partial<DeliveryLocationState>) => {
+    const next = { ...draftRef.current, ...patch };
+    draftRef.current = next;
+    setDraftState(next);
+    onLocationChangeRef.current(next);
+  }, []);
+
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>(() => readAddressBook());
+  const [isLocating, setIsLocating] = useState(false);
+  const [mapVisible, setMapVisible] = useState(false);
+  const [mapPreview, setMapPreview] = useState<{ lat: number; lng: number } | null>(null);
+  const [isMapScriptLoaded, setIsMapScriptLoaded] = useState(
+    () => readGoogleMaps() !== null,
+  );
+  const [mapLoadError, setMapLoadError] = useState<string | null>(null);
+  const [saveLabel, setSaveLabel] = useState('');
+  const [savingAddress, setSavingAddress] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const mapRef = useRef<HTMLDivElement>(null);
+  const mapInstanceRef = useRef<GoogleMapInstance | null>(null);
+  const markerInstanceRef = useRef<GoogleMarkerInstance | null>(null);
+  const dragListenerRef = useRef<MapsEventListener | null>(null);
+
+  // Dialog accessibility: focus first control, trap Tab, close on Escape, restore focus.
+  useEffect(() => {
+    const previousActive = document.activeElement as HTMLElement | null;
+    const getFocusable = (): HTMLElement[] => {
+      const root = dialogRef.current;
+      if (!root) return [];
+      return Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+    };
+    const first = getFocusable()[0];
+    (first ?? dialogRef.current)?.focus();
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const focusables = getFocusable();
+      if (focusables.length === 0) {
+        e.preventDefault();
+        dialogRef.current?.focus();
+        return;
+      }
+      const firstEl = focusables[0];
+      const lastEl = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      const inside = active ? dialogRef.current?.contains(active) ?? false : false;
+      if (e.shiftKey) {
+        if (!inside || active === firstEl) {
+          e.preventDefault();
+          lastEl.focus();
+        }
+      } else if (!inside || active === lastEl) {
+        e.preventDefault();
+        firstEl.focus();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+      if (previousActive && typeof previousActive.focus === 'function') {
+        previousActive.focus();
+      }
+    };
+  }, []);
+
+  // Google's auth-failure hook surfaces a rejected key instead of an opaque overlay.
+  useEffect(() => {
+    const win = window as unknown as { gm_authFailure?: () => void };
+    win.gm_authFailure = () => {
+      console.error('[GoogleMap] gm_authFailure — API key rejected (invalid key, billing disabled, API not enabled, or referrer restriction).');
+      setIsMapScriptLoaded(false);
+      setMapLoadError('Map unavailable right now (configuration issue on our end). You can still drag the pin below once it loads, or place your order — our team has been notified.');
+    };
+    return () => {
+      delete win.gm_authFailure;
+    };
+  }, []);
+
+  const resolveLocationFee = useCallback(async (lat: number, lng: number): Promise<number | null> => {
+    try {
+      const res = await quoteDeliveryFee(lat, lng);
+      if (res.success) return res.data.distanceKm;
+    } catch (err) {
+      console.error('[AddAddressSheet] server quote failed, falling back to estimate:', err);
+    }
+    try {
+      const { lat: restoLat, lng: restoLng } = (restoCoordsRef.current ?? getRestoCoordinates());
+      return estimateRoadRoute({ lat: restoLat, lng: restoLng }, { lat, lng }).distanceKm;
+    } catch (err) {
+      console.error('[AddAddressSheet] estimate fallback failed:', err);
+      return null;
+    }
+  }, []);
+
+  // Mount-once map init per open sheet; coordinate updates mutate the instances.
+  useEffect(() => {
+    if (!mapVisible || !mapRef.current) return;
+    const center = draft.lat !== null && draft.lng !== null
+      ? { lat: draft.lat, lng: draft.lng }
+      : mapPreview;
+    if (!center) return;
+    if (mapInstanceRef.current) return;
+
+    const google = readGoogleMaps();
+    if (!google) {
+      console.warn('Google Maps API not loaded yet.');
+      return;
+    }
+
+    const latLng = { lat: center.lat, lng: center.lng };
+    const map = new google.maps.Map(mapRef.current, {
+      center: latLng,
+      zoom: 16,
+      disableDefaultUI: true,
+      zoomControl: true,
+    });
+    mapInstanceRef.current = map;
+
+    const marker = new google.maps.Marker({
+      position: latLng,
+      map,
+      draggable: true,
+      title: 'Drag me to adjust your exact location!',
+    });
+    markerInstanceRef.current = marker;
+
+    const handle = marker.addListener('dragend', async () => {
+      const newPos = marker.getPosition();
+      if (!newPos) return;
+      const newLat = newPos.lat();
+      const newLng = newPos.lng();
+      logger.log('[GoogleMap] Marker dragged', { lat: newLat, lng: newLng });
+
+      setDraft({
+        lat: newLat,
+        lng: newLng,
+        selectedAddressId: null,
+        confirmed: false,
+        deliveryFee: 0,
+        status: { type: 'loading', message: 'Calculating delivery fee for adjusted pin…' },
+      });
+
+      try {
+        const { getAppSettings } = await import('@/app/actions/settingsActions');
+        const settingsRes = await getAppSettings();
+        const settings = settingsRes.data;
+        const distance = await resolveLocationFee(newLat, newLng);
+        if (distance === null) throw new Error('No distance source');
+        const maxRadius = settings?.max_delivery_radius || 10;
+
+        if (distance > maxRadius) {
+          if (!mountedRef.current) return;
+          setMapPreview({ lat: newLat, lng: newLng });
+          setDraft({
+            lat: null,
+            lng: null,
+            selectedAddressId: null,
+            confirmed: false,
+            deliveryFee: 0,
+            status: { type: 'error', message: `Sorry, we don't deliver in this area. (Distance: ${distance.toFixed(1)}km, Max: ${maxRadius}km)` },
+          });
+          return;
+        }
+
+        if (!mountedRef.current) return;
+        setDraft({
+          lat: newLat,
+          lng: newLng,
+          selectedAddressId: null,
+          confirmed: true,
+          deliveryFee: calculateDeliveryFee(distance, feeCfgRef.current),
+          status: { type: 'success', message: 'Location Verified & Fee Updated' },
+        });
+      } catch (err) {
+        console.error('[GoogleMap] dragend error:', err);
+        if (!mountedRef.current) return;
+        const msg = err instanceof Error ? err.message : 'Unknown error';
+        setDraft({
+          lat: newLat,
+          lng: newLng,
+          selectedAddressId: null,
+          confirmed: false,
+          deliveryFee: 0,
+          status: { type: 'error', message: `Configuration Error: ${msg}` },
+        });
+      }
+    });
+    dragListenerRef.current = handle;
+  }, [mapVisible, isMapScriptLoaded, draft.lat, draft.lng, mapPreview, resolveLocationFee, setDraft]);
+
+  useEffect(() => {
+    if (!mapVisible) return;
+    const center = draft.lat !== null && draft.lng !== null
+      ? { lat: draft.lat, lng: draft.lng }
+      : mapPreview;
+    if (!center) return;
+    mapInstanceRef.current?.setCenter(center);
+    markerInstanceRef.current?.setPosition(center);
+  }, [mapVisible, draft.lat, draft.lng, mapPreview]);
+
+  useEffect(() => {
+    return () => {
+      if (dragListenerRef.current) {
+        try {
+          const g = readGoogleMaps();
+          if (g?.maps.event?.removeListener) {
+            g.maps.event.removeListener(dragListenerRef.current);
+          } else if (g?.maps.event?.clearInstanceListeners && markerInstanceRef.current) {
+            g.maps.event.clearInstanceListeners(markerInstanceRef.current);
+          } else {
+            dragListenerRef.current.remove();
+          }
+        } catch {}
+        dragListenerRef.current = null;
+      }
+      if (markerInstanceRef.current) {
+        try { markerInstanceRef.current.setMap(null); } catch {}
+        markerInstanceRef.current = null;
+      }
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current = null;
+      }
+    };
+  }, []);
+
+  const detectLocation = () => {
+    if (isLocating) return;
+    setIsLocating(true);
+    setDraft({ status: { type: 'loading', message: 'Detecting...' } });
+
+    const fallbackToRestaurant = () => {
+      if (!mountedRef.current) return;
+      try {
+        const { lat, lng } = (restoCoordsRef.current ?? getRestoCoordinates());
+        setMapPreview({ lat, lng });
+      } catch {
+        // Preview unavailable; the empty container still invites a manual pin.
+      }
+      setMapVisible(true);
+      setDraft({
+        lat: null,
+        lng: null,
+        selectedAddressId: null,
+        confirmed: false,
+        deliveryFee: 0,
+        status: { type: 'warning', message: 'Location blocked — drag the pin to your delivery address' },
+      });
+      setIsLocating(false);
+    };
+
+    const run = async () => {
+      let settings: {
+        delivery_enabled?: boolean | null;
+        max_delivery_radius?: number | null;
+      } | null = null;
+      try {
+        const { getAppSettings } = await import('@/app/actions/settingsActions');
+        const settingsRes = await getAppSettings();
+        settings = settingsRes.data ?? null;
+      } catch (err) {
+        console.error('[AddAddressSheet] settings load failed:', err);
+      }
+      if (!mountedRef.current) return;
+
+      if (settings && !settings.delivery_enabled) {
+        setDraft({
+          lat: null,
+          lng: null,
+          selectedAddressId: null,
+          confirmed: false,
+          deliveryFee: 0,
+          status: { type: 'error', message: 'Currently online delivery is off.' },
+        });
+        setIsLocating(false);
+        return;
+      }
+
+      if (typeof navigator === 'undefined' || typeof navigator.geolocation?.getCurrentPosition !== 'function') {
+        fallbackToRestaurant();
+        return;
+      }
+
+      const handleSuccess = async (position: GeolocationPosition) => {
+        if (!mountedRef.current) return;
+        try {
+          const userLat = position.coords.latitude;
+          const userLng = position.coords.longitude;
+          const distance = await resolveLocationFee(userLat, userLng);
+          if (!mountedRef.current) return;
+          if (distance === null) {
+            setDraft({
+              lat: null,
+              lng: null,
+              selectedAddressId: null,
+              confirmed: false,
+              deliveryFee: 0,
+              status: { type: 'error', message: 'Could not resolve this location — drag the pin to your delivery address.' },
+            });
+            setIsLocating(false);
+            return;
+          }
+          const maxRadius = settings?.max_delivery_radius || 10;
+          if (distance > maxRadius) {
+            setDraft({
+              lat: null,
+              lng: null,
+              selectedAddressId: null,
+              confirmed: false,
+              deliveryFee: 0,
+              status: { type: 'error', message: `Sorry, we don't deliver in this area. (Distance: ${distance.toFixed(1)}km, Max: ${maxRadius}km)` },
+            });
+            setIsLocating(false);
+            return;
+          }
+
+          const fee = calculateDeliveryFee(distance, feeCfgRef.current);
+          setMapVisible(true);
+          setDraft({
+            lat: userLat,
+            lng: userLng,
+            selectedAddressId: null,
+            confirmed: true,
+            deliveryFee: fee,
+            status: { type: 'success', message: 'Location Verified (In Range)' },
+          });
+          setIsLocating(false);
+        } catch (innerErr) {
+          console.error('[AddAddressSheet] geolocation resolution error:', innerErr);
+          if (!mountedRef.current) return;
+          const msg = innerErr instanceof Error ? innerErr.message : 'Unknown error';
+          setDraft({ status: { type: 'error', message: `Configuration Error: ${msg}` } });
+          setIsLocating(false);
+        }
+      };
+
+      const tryGeolocation = (highAccuracy: boolean) => {
+        navigator.geolocation.getCurrentPosition(
+          (position) => { void handleSuccess(position); },
+          (error) => {
+            console.warn('[AddAddressSheet] Geolocation error:', error);
+            if (!mountedRef.current) return;
+            if (highAccuracy) {
+              setDraft({ status: { type: 'loading', message: 'Detecting (IP fallback)...' } });
+              tryGeolocation(false);
+            } else {
+              fallbackToRestaurant();
+            }
+          },
+          { enableHighAccuracy: highAccuracy, timeout: 3500, maximumAge: 0 },
+        );
+      };
+
+      try {
+        tryGeolocation(true);
+      } catch (err) {
+        console.error('[AddAddressSheet] geolocation call failed:', err);
+        fallbackToRestaurant();
+      }
+    };
+
+    void run();
+  };
+
+  const handleAddressChange = (value: string) => {
+    const current = draftRef.current;
+    const selected = current.selectedAddressId
+      ? savedAddresses.find((a) => a.id === current.selectedAddressId)
+      : null;
+    setDraft({
+      address: value,
+      selectedAddressId: selected && selected.address === value ? current.selectedAddressId : null,
+    });
+  };
+
+  const handleSelectSaved = (entry: SavedAddress) => {
+    setDraft({
+      address: entry.address,
+      lat: entry.lat,
+      lng: entry.lng,
+      deliveryFee: calculateDeliveryFee(entry.distanceKm, feeCfgRef.current),
+      confirmed: true,
+      selectedAddressId: entry.id,
+      status: { type: 'info', message: 'Saved address selected — fee is exact' },
+    });
+    setSaveError(null);
+    onCloseRef.current();
+  };
+
+  const handleRemoveSaved = (id: string) => {
+    const next = removeAddress(id);
+    setSavedAddresses(next);
+    onAddressesChangeRef.current?.(next);
+    if (draftRef.current.selectedAddressId === id) {
+      setDraft({ selectedAddressId: null });
+    }
+  };
+
+  const openMapPicker = () => {
+    const current = draftRef.current;
+    if (current.lat === null || current.lng === null) {
+      try {
+        const { lat, lng } = (restoCoordsRef.current ?? getRestoCoordinates());
+        setMapPreview((prev) => prev ?? { lat, lng });
+      } catch {
+        // Unconfigured coordinates: the map still opens and reports the error.
+      }
+      if (!current.status.message) {
+        setDraft({ status: { type: 'warning', message: 'Drag the pin to your exact delivery address to confirm it.' } });
+      }
+    }
+    setMapVisible(true);
+  };
+
+  const handleSaveAddress = async () => {
+    const current = draftRef.current;
+    if (
+      !current.confirmed ||
+      current.lat === null ||
+      current.lng === null ||
+      !current.address.trim() ||
+      !saveLabel.trim() ||
+      savingAddress
+    ) return;
+    setSavingAddress(true);
+    setSaveError(null);
+    let distanceKm: number;
+    try {
+      const res = await quoteDeliveryFee(current.lat, current.lng);
+      if (res.success) distanceKm = res.data.distanceKm;
+      else throw new Error(res.error);
+    } catch {
+      try {
+        const { lat: restoLat, lng: restoLng } = (restoCoordsRef.current ?? getRestoCoordinates());
+        distanceKm = estimateRoadRoute(
+          { lat: restoLat, lng: restoLng },
+          { lat: current.lat, lng: current.lng },
+        ).distanceKm;
+      } catch (err) {
+        console.error('[AddAddressSheet] save-address estimate fallback failed:', err);
+        if (!mountedRef.current) return;
+        setSaveError('Could not reach pricing — try again.');
+        setSavingAddress(false);
+        return;
+      }
+    }
+    if (!mountedRef.current) return;
+    const entry = upsertAddress({
+      label: saveLabel.trim(),
+      address: current.address.trim(),
+      lat: current.lat,
+      lng: current.lng,
+      distanceKm,
+    });
+    if (!entry) {
+      setSaveError('Could not save this address.');
+      setSavingAddress(false);
+      return;
+    }
+    const next = readAddressBook();
+    setSavedAddresses(next);
+    onAddressesChangeRef.current?.(next);
+    setDraft({
+      address: entry.address,
+      lat: entry.lat,
+      lng: entry.lng,
+      deliveryFee: calculateDeliveryFee(entry.distanceKm, feeCfgRef.current),
+      confirmed: true,
+      selectedAddressId: entry.id,
+      status: { type: 'success', message: 'Address saved — future checkouts show the exact fee instantly' },
+    });
+    setSaveLabel('');
+    setSavingAddress(false);
+    onCloseRef.current();
+  };
+
+  const canSave = draft.confirmed
+    && draft.lat !== null
+    && draft.lng !== null
+    && Boolean(draft.address.trim());
+  const mapCenter = draft.lat !== null && draft.lng !== null
+    ? { lat: draft.lat, lng: draft.lng }
+    : mapPreview;
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[1px] p-0 sm:p-4"
+      data-testid="address-sheet-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCloseRef.current();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-address-sheet-title"
+        tabIndex={-1}
+        data-testid="add-address-sheet"
+        className="w-full max-w-full sm:max-w-lg max-h-[92dvh] sm:max-h-[85vh] overflow-y-auto overflow-x-hidden overscroll-contain rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl outline-none"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header className="sticky top-0 z-10 flex items-center justify-between gap-3 px-4 py-4 sm:px-5 border-b border-slate-100 bg-white">
+          <h2
+            id="add-address-sheet-title"
+            className="text-lg font-black text-gray-900 flex items-center gap-2 min-w-0"
+          >
+            <MapPin className="text-primary shrink-0" size={20} />
+            Add Address
+          </h2>
+          <button
+            type="button"
+            data-testid="address-sheet-close"
+            aria-label="Close"
+            onClick={() => onCloseRef.current()}
+            className="p-2 rounded-full text-slate-500 hover:text-gray-900 hover:bg-gray-100 transition-colors shrink-0"
+          >
+            <X size={18} />
+          </button>
+        </header>
+
+        <div className="px-4 py-5 sm:px-5 space-y-5">
+          <button
+            type="button"
+            data-testid="use-current-location-btn"
+            onClick={detectLocation}
+            disabled={isLocating}
+            className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-2xl border-2 border-primary/30 bg-primary/5 text-primary text-sm font-black transition-all active:scale-[0.99] disabled:opacity-50"
+          >
+            <Navigation size={16} className="shrink-0" />
+            {isLocating ? 'Detecting...' : 'Use current location'}
+          </button>
+
+          {draft.status.message && (
+            <p
+              role="status"
+              data-testid="location-status"
+              className={`text-xs font-bold break-words ${locationStatusClasses(draft.status.type)}`}
+            >
+              {draft.status.message}
+            </p>
+          )}
+
+          <AddressPicker
+            view="cards-only"
+            addresses={savedAddresses}
+            selectedId={draft.selectedAddressId}
+            onSelect={handleSelectSaved}
+            onRemove={handleRemoveSaved}
+            canSave={false}
+            saving={false}
+            saveError={null}
+            label=""
+            onLabelChange={() => {}}
+            onSave={() => {}}
+            deliveryFeeCalculator={(km) => calculateDeliveryFee(km, feeCfg)}
+          />
+
+          <div className="space-y-3">
+            <div>
+              <label
+                htmlFor="delivery-address"
+                className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5"
+              >
+                Complete Delivery Address
+              </label>
+              <textarea
+                id="delivery-address"
+                name="address"
+                autoComplete="street-address"
+                rows={3}
+                placeholder="Complete Address (Flat No, Street, Landmark)"
+                value={draft.address}
+                onChange={(e) => handleAddressChange(e.target.value)}
+                className="w-full px-4 py-3 bg-gray-50 border-2 border-slate-100 rounded-2xl focus:ring-4 focus:ring-primary/10 focus:border-primary transition-all outline-none resize-none font-bold text-gray-900 break-words"
+              />
+            </div>
+
+            {!mapVisible && (
+              <button
+                type="button"
+                data-testid="open-map-picker"
+                aria-expanded={mapVisible}
+                aria-controls="delivery-map-picker"
+                onClick={openMapPicker}
+                className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl border-2 border-slate-100 bg-gray-50/70 hover:border-slate-200 hover:bg-gray-50 transition-all text-left"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <span className="p-1.5 rounded-xl bg-white shadow-xs shrink-0">
+                    <MapPin size={15} className="text-slate-500 shrink-0" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-extrabold text-gray-900 truncate">Pick on map</span>
+                    <span className="block text-[10px] text-slate-600 font-medium truncate">
+                      Drag the pin to your exact spot
+                    </span>
+                  </span>
+                </span>
+                <span className="text-[10px] font-black uppercase tracking-wider text-primary whitespace-nowrap">
+                  Pick on map
+                </span>
+              </button>
+            )}
+
+            <div id="delivery-map-picker" data-testid="delivery-map-picker" className="min-w-0">
+              {mapVisible && (
+                <>
+                  <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5">
+                    Drag the pin to adjust your exact location
+                  </p>
+                  {draft.lat !== null && (
+                    <input type="hidden" name="lat" value={draft.lat} />
+                  )}
+                  {draft.lng !== null && (
+                    <input type="hidden" name="lng" value={draft.lng} />
+                  )}
+                  {mapLoadError ? (
+                    <div className="w-full p-4 bg-amber-50 border-2 border-amber-200 rounded-2xl text-amber-800 text-xs font-bold break-words">
+                      {mapLoadError}
+                    </div>
+                  ) : mapCenter ? (
+                    <div
+                      ref={mapRef}
+                      data-testid="delivery-map"
+                      className="w-full h-48 sm:h-64 rounded-2xl border-2 border-slate-100 shadow-md"
+                    />
+                  ) : null}
+                </>
+              )}
+            </div>
+          </div>
+
+          <AddressPicker
+            view="save-only"
+            addresses={[]}
+            selectedId={null}
+            onSelect={() => {}}
+            onRemove={() => {}}
+            canSave={canSave}
+            saving={savingAddress}
+            saveError={saveError}
+            label={saveLabel}
+            onLabelChange={setSaveLabel}
+            onSave={handleSaveAddress}
+          />
+        </div>
+
+        {mapVisible && (
+          <Script
+            id="google-maps-js"
+            src={`https://maps.googleapis.com/maps/api/js?key=${process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || ''}`}
+            strategy="afterInteractive"
+            onLoad={() => {
+              console.log('[GoogleMap] script loaded successfully');
+              setIsMapScriptLoaded(true);
+              setMapLoadError(null);
+            }}
+            onError={() => {
+              console.error('[GoogleMap] script failed to load');
+              setIsMapScriptLoaded(false);
+              setMapLoadError('Google Maps failed to load. Please check your connection or try again.');
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

@@ -5,7 +5,9 @@ import { render, act, waitFor, fireEvent, screen } from '@testing-library/react'
 import React from 'react';
 
 const checkoutPath = join(process.cwd(), 'src/components/CheckoutForm.tsx');
+const sheetPath = join(process.cwd(), 'src/components/AddAddressSheet.tsx');
 const src = () => readFileSync(checkoutPath, 'utf8');
+const sheetSrc = () => readFileSync(sheetPath, 'utf8');
 
 // Mock next/navigation, next/script, framer-motion, hooks, actions for render tests
 vi.mock('next/navigation', () => ({
@@ -63,8 +65,8 @@ vi.mock('@/lib/pricing', () => ({
 
 describe('BUG-055: Checkout map dragend listener leak', () => {
   it('stores listener handle and removes it with google.maps.event.removeListener or clearInstanceListeners', () => {
-    const s = src();
-    expect(s).toMatch(/google\.maps\.event\.removeListener/);
+    const s = sheetSrc();
+    expect(s).toMatch(/\.maps\.event\??\.removeListener/);
     expect(s).toMatch(/clearInstanceListeners|removeListener/);
     expect(s).toMatch(/MapsEventListener|dragListenerRef|listenerHandle|MapsListener/);
     // must not have bare addListener without capturing handle
@@ -73,7 +75,7 @@ describe('BUG-055: Checkout map dragend listener leak', () => {
   });
 
   it('cleanup removes listener before nulling marker/map', () => {
-    const s = src();
+    const s = sheetSrc();
     const markerIdx = s.indexOf('dragListenerRef.current');
     expect(markerIdx).toBeGreaterThan(-1);
     // find the cleanup that follows the map effect (last return () => in file near dragListenerRef)
@@ -150,7 +152,10 @@ describe('BUG-064: Stale mapInstanceRef reuse', () => {
 
       // The map now mounts only after the picker is requested explicitly.
       await act(async () => {
-        fireEvent.click(screen.getByTestId('other-location-row'));
+        fireEvent.click(screen.getByTestId('delivery-location-row'));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('open-map-picker'));
       });
 
       await waitFor(() => expect(warn).toHaveBeenCalledWith('Google Maps API not loaded yet.'));
@@ -169,14 +174,15 @@ describe('BUG-065: CheckoutForm residuals', () => {
     // Must ensure offerResult deps include deliveryFee (recomputed)
     expect(s).toMatch(/useMemo\(\(\)\s*=>\s*applyOffers\(totalPrice,\s*deliveryFee,\s*activeOffers\)/);
     expect(s).toMatch(/\[\s*totalPrice,\s*deliveryFee,\s*activeOffers\s*\]/);
-    // And must clear stale fee before recalculation (setDeliveryFee(0) before Calculating message) or explicitly invalidate
+    // And must clear stale fee before recalculation before reuse
     // Check that dragend handler clears deliveryFee immediately when starting recalc
-    const dragBlockIdx = s.indexOf("addListener('dragend'");
+    const sheet = sheetSrc();
+    const dragBlockIdx = sheet.indexOf("addListener('dragend'");
     expect(dragBlockIdx).toBeGreaterThan(-1);
-    const dragBlock = s.slice(dragBlockIdx, dragBlockIdx + 2000);
-    expect(dragBlock).toMatch(/setDeliveryFee\(0\)/);
-    // also ensure setLocationStatus loading appears near setDeliveryFee(0) for invalidation
-    const feeIdx = dragBlock.indexOf('setDeliveryFee(0)');
+    const dragBlock = sheet.slice(dragBlockIdx, dragBlockIdx + 2000);
+    expect(dragBlock).toMatch(/deliveryFee:\s*0/);
+    // also ensure loading status appears near the fee invalidation
+    const feeIdx = dragBlock.indexOf('deliveryFee: 0');
     const loadingIdx = dragBlock.indexOf('Calculating delivery fee');
     expect(feeIdx).toBeGreaterThan(-1);
     expect(loadingIdx).toBeGreaterThan(-1);
@@ -184,14 +190,15 @@ describe('BUG-065: CheckoutForm residuals', () => {
   });
 
   it('(b) does not console.log lat/lng; uses logger instead or removes', () => {
-    const s = src();
-    expect(s).not.toMatch(/console\.log.*lat=.*lng=/);
-    expect(s).not.toMatch(/console\.log\(`\[GoogleMap\] Marker dragged/);
-    // must import logger if logging needed
-    expect(s).toMatch(/from ['"]@\/lib\/logger['"]/);
-    expect(s).toMatch(/logger\.(log|warn|error)/);
-    // ensure no raw lat/lng console.log remains
-    const hasLatLngConsole = /console\.log\([^)]*lat[^)]*lng[^)]*\)/i.test(s);
-    expect(hasLatLngConsole).toBe(false);
+    for (const s of [src(), sheetSrc()]) {
+      expect(s).not.toMatch(/console\.log.*lat=.*lng=/);
+      expect(s).not.toMatch(/console\.log\(`\[GoogleMap\] Marker dragged/);
+      // must import logger if logging needed
+      expect(s).toMatch(/from ['"]@\/lib\/logger['"]/);
+      expect(s).toMatch(/logger\.(log|warn|error)/);
+      // ensure no raw lat/lng console.log remains
+      const hasLatLngConsole = /console\.log\([^)]*lat[^)]*lng[^)]*\)/i.test(s);
+      expect(hasLatLngConsole).toBe(false);
+    }
   });
 });
