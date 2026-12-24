@@ -1,4 +1,4 @@
-import type { Page, Request } from '@playwright/test';
+import type { Page, Request, Response } from '@playwright/test';
 import { expect, newAdminContext, test } from './support/fixtures';
 
 interface RecordedRequests {
@@ -14,30 +14,33 @@ function trackDashboardRequests(page: Page) {
     legacyAdvisoryGets: [],
   };
   const listener = (request: Request) => {
-    if (request.method() === 'POST') {
-      const header = request.headers()['next-action'];
-      if (header) {
-        for (const id of header.split(',').map((part) => part.trim()).filter(Boolean)) {
-          recorded.actionIds.push(id);
-        }
-      }
-      return;
-    }
-    if (request.method() === 'GET') {
-      const pathname = new URL(request.url()).pathname;
-      if (pathname === '/api/admin/dashboard-snapshot') {
-        recorded.snapshotGets.push(request.url());
-      } else if (
-        pathname === '/api/admin/orders' ||
-        pathname === '/api/admin/batch-recommendations' ||
-        pathname === '/api/admin/lost-batch-alerts' ||
-        pathname === '/api/admin/pending-returns'
-      ) {
-        recorded.legacyAdvisoryGets.push(pathname);
+    if (request.method() !== 'POST') return;
+    const header = request.headers()['next-action'];
+    if (header) {
+      for (const id of header.split(',').map((part) => part.trim()).filter(Boolean)) {
+        recorded.actionIds.push(id);
       }
     }
   };
+  // Count completed GET responses, not raw requests: React StrictMode in dev
+  // mounts effects twice and the first fetch is aborted before a response.
+  const responseListener = (response: Response) => {
+    const request = response.request();
+    if (request.method() !== 'GET') return;
+    const pathname = new URL(response.url()).pathname;
+    if (pathname === '/api/admin/dashboard-snapshot') {
+      recorded.snapshotGets.push(response.url());
+    } else if (
+      pathname === '/api/admin/orders' ||
+      pathname === '/api/admin/batch-recommendations' ||
+      pathname === '/api/admin/lost-batch-alerts' ||
+      pathname === '/api/admin/pending-returns'
+    ) {
+      recorded.legacyAdvisoryGets.push(pathname);
+    }
+  };
   page.on('request', listener);
+  page.on('response', responseListener);
   return {
     recorded,
     clear: () => {
@@ -45,7 +48,10 @@ function trackDashboardRequests(page: Page) {
       recorded.snapshotGets.length = 0;
       recorded.legacyAdvisoryGets.length = 0;
     },
-    stop: () => page.off('request', listener),
+    stop: () => {
+      page.off('request', listener);
+      page.off('response', responseListener);
+    },
   };
 }
 
@@ -67,14 +73,17 @@ test.describe('Orders dashboard request budget @smoke', () => {
 
       expect(tracked.recorded.snapshotGets).toHaveLength(1);
       expect(tracked.recorded.legacyAdvisoryGets).toHaveLength(0);
-      expect(tracked.recorded.actionIds.length).toBeLessThanOrEqual(1);
+      // StrictMode in dev mounts effects twice, so the same Server Action id
+      // can be POSTed twice; the budget is on distinct actions.
+      const distinctActionIds = new Set(tracked.recorded.actionIds);
+      expect(distinctActionIds.size).toBeLessThanOrEqual(1);
 
       test.info().annotations.push({
         type: 'request-budget',
         description: JSON.stringify({
           surface: 'load',
           snapshotGets: tracked.recorded.snapshotGets.length,
-          serverActions: tracked.recorded.actionIds.length,
+          serverActions: distinctActionIds.size,
         }),
       });
     } finally {
@@ -111,14 +120,15 @@ test.describe('Orders dashboard request budget @smoke', () => {
 
       expect(tracked.recorded.snapshotGets).toHaveLength(1);
       expect(tracked.recorded.legacyAdvisoryGets).toHaveLength(0);
-      expect(tracked.recorded.actionIds.length).toBeLessThanOrEqual(1);
+      const distinctActionIds = new Set(tracked.recorded.actionIds);
+      expect(distinctActionIds.size).toBeLessThanOrEqual(1);
 
       test.info().annotations.push({
         type: 'request-budget',
         description: JSON.stringify({
           surface: 'client-navigation',
           snapshotGets: tracked.recorded.snapshotGets.length,
-          serverActions: tracked.recorded.actionIds.length,
+          serverActions: distinctActionIds.size,
         }),
       });
     } finally {

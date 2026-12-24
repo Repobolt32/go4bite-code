@@ -157,7 +157,7 @@ test.describe('COD delivery journey @smoke', () => {
 
       const pickupPanel = card.locator('[data-testid="pickup-code-panel"]');
       await expect(pickupPanel).toBeVisible({ timeout: 15_000 });
-      pickupCode = ((await pickupPanel.locator('p.text-3xl').textContent()) ?? '').trim();
+      pickupCode = ((await pickupPanel.locator('.font-mono').textContent()) ?? '').trim();
       expect(pickupCode).toMatch(/^\d{4,6}$/);
 
       // ── 4. Rider confirms pickup with the owner's code ───────────────────
