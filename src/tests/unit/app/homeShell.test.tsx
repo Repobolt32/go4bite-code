@@ -46,6 +46,7 @@ import Home from '@/components/HomeClient';
 
 describe('customer tab shell', () => {
   beforeEach(() => {
+    localStorage.clear();
     h.cart.totalItems = 0;
     h.cart.totalPrice = 0;
     h.cart.items = [];
@@ -107,6 +108,14 @@ describe('customer tab shell', () => {
     fireEvent.click(screen.getByRole('button', { name: /^cart$/i }));
     expect(screen.getByText('Resto').className).toContain('text-gray-900');
     expect(screen.getByRole('main').firstElementChild?.className).toContain('customer-header-offset');
+  });
+
+  it('shows the location chip in the customer home and menu headers with theme text colours', () => {
+    render(<Home initial={null} />);
+
+    expect(screen.getByTestId('header-location-chip').className).toContain('text-white');
+    fireEvent.click(screen.getByRole('button', { name: /^menu$/i }));
+    expect(screen.getByTestId('header-location-chip').className).toContain('text-gray-900');
   });
 });
 

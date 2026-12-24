@@ -10,20 +10,25 @@ import { markNavClick } from '@/lib/perf';
 export default function Header({
   variant = 'dark',
   rightSlot,
+  locationChip,
 }: {
   variant?: 'dark' | 'light';
   rightSlot?: ReactNode;
+  locationChip?: ReactNode;
 }) {
   const isDark = variant === 'dark';
-  
+
   return (
     <header className="absolute top-0 left-0 right-0 z-50 pt-[clamp(0.75rem,3vw,1.5rem)] pb-6 px-6 md:px-12 flex items-center justify-between pointer-events-none">
-      <div className="pointer-events-auto">
+      <div className="pointer-events-auto flex min-w-0 flex-col items-start">
         <Link href="/" onClick={() => markNavClick('/')} prefetch={true}>
           <div className={`text-xl sm:text-2xl md:text-4xl font-black tracking-tight mb-2 ${isDark ? "text-white" : "text-gray-900"}`}>
             {restaurant.name}
           </div>
         </Link>
+        {locationChip ? (
+          <div className="min-w-0 max-w-[65vw] sm:max-w-xs md:max-w-md">{locationChip}</div>
+        ) : null}
       </div>
 
       {rightSlot ? (

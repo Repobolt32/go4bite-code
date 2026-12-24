@@ -36,4 +36,17 @@ describe('Header', () => {
     expect(screen.queryByLabelText('Track Order')).not.toBeInTheDocument();
     expect(screen.getByTestId('order-status-heading').textContent).toBe('out for delivery');
   });
+
+  it('leaves track headers without a location chip and renders one only when provided', () => {
+    const { rerender } = render(<Header variant="light" />);
+    expect(screen.queryByTestId('header-location-chip')).not.toBeInTheDocument();
+
+    rerender(
+      <Header
+        variant="light"
+        locationChip={<button data-testid="header-location-chip">Delivery at Home</button>}
+      />,
+    );
+    expect(screen.getByTestId('header-location-chip')).toBeInTheDocument();
+  });
 });

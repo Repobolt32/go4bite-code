@@ -5,6 +5,8 @@ import { useMenu } from '@/hooks/useMenu';
 import { useCart } from '@/hooks/useCart';
 import { Category, HomeMenuData } from '@/types/menu';
 import Header from '@/components/Header';
+import HeaderLocationChip from '@/components/HeaderLocationChip';
+import { type DeliveryFeeConfig } from '@/lib/deliveryFee';
 import LiveOrderBanner from '@/components/LiveOrderBanner';
 import LicenseLock from '@/components/LicenseLock';
 import FloatingCart from '@/components/FloatingCart';
@@ -20,9 +22,11 @@ import { filterVegItems } from '@/lib/menuFilter';
 
 interface HomeClientProps {
   initial: HomeMenuData | null;
+  restoCoords?: { lat: number; lng: number } | null;
+  feeConfig?: DeliveryFeeConfig | null;
 }
 
-export default function HomeClient({ initial }: HomeClientProps) {
+export default function HomeClient({ initial, restoCoords, feeConfig }: HomeClientProps) {
   const [activeTab, setActiveTab] = useState<CustomerTab>('home');
   const [activeCategory, setActiveCategory] = useState<Category | 'All'>('All');
   const [locked, setLocked] = useState(false);
@@ -71,7 +75,16 @@ export default function HomeClient({ initial }: HomeClientProps) {
   return (
     <div className="customer-type min-h-screen bg-store-bg pb-40">
       <LiveOrderBanner />
-      <Header variant={activeTab === 'home' ? 'dark' : 'light'} />
+      <Header
+        variant={activeTab === 'home' ? 'dark' : 'light'}
+        locationChip={
+          <HeaderLocationChip
+            variant={activeTab === 'home' ? 'dark' : 'light'}
+            restoCoords={restoCoords}
+            feeConfig={feeConfig}
+          />
+        }
+      />
       {locked && <LicenseLock variant="banner" />}
 
       <main>
