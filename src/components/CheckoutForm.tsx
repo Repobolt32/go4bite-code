@@ -8,7 +8,7 @@ import { getActiveOffers } from '@/app/actions/offerActions';
 import { getCheckoutBootstrap } from '@/app/actions/checkoutBootstrapActions';
 import { applyOffers, type ActiveOffer, type OfferResult } from '@/lib/offers';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Phone, User, MapPin, CreditCard, Loader2, Navigation, Tag, RefreshCw, AlertTriangle } from 'lucide-react';
+import { Phone, User, MapPin, CreditCard, Smartphone, Loader2, Navigation, Tag, RefreshCw, AlertTriangle } from 'lucide-react';
 import Script from 'next/script';
 import BillDetails from '@/components/BillDetails';
 import { computeBillMath } from '@/lib/billMath';
@@ -26,6 +26,11 @@ import AddAddressSheet, { type DeliveryLocationState, type LocationStatus } from
 const RAZORPAY_KEY_ID = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
 const ONLINE_PAY_ENABLED = Boolean(RAZORPAY_KEY_ID);
 const COD_ENABLED = process.env.NEXT_PUBLIC_ENABLE_COD === 'true';
+
+type OnlineCheckoutMode = 'upi' | 'full';
+
+const CANCELLATION_POLICY =
+  'Cancel within 30 seconds if you entered a wrong address. Once a rider is assigned, cancelling retains the delivery fee and any cancellation fee.';
 
 function locationStatusClasses(type: LocationStatus['type']): string {
   switch (type) {
@@ -153,7 +158,8 @@ export default function CheckoutForm({
   // with an unchanged cart reuses the already-created order row instead of
   // orphaning it (OpenBug 3.3). Server reuses the Razorpay order per row.
   const pendingOrderRef = useRef<{ orderId: string; cartKey: string } | null>(null);
-  const [priceConfirm, setPriceConfirm] = useState<{ displayed: number; server: number; orderId: string | null; cod: boolean } | null>(null);
+  const onlineModeRef = useRef<OnlineCheckoutMode>('full');
+  const [priceConfirm, setPriceConfirm] = useState<{ displayed: number; server: number; orderId: string | null; cod: boolean; mode: OnlineCheckoutMode } | null>(null);
   const consentRef = useRef<number | null>(null);
   // Online-pay availability + active key id. The initial value mirrors the
   // build-time env var so first paint (SSR + tests) is unchanged; the
@@ -394,7 +400,7 @@ export default function CheckoutForm({
   const handlePriceConsent = async () => {
     if (!priceConfirm) return;
     consentRef.current = priceConfirm.server;
-    const { orderId, cod } = priceConfirm;
+    const { orderId, cod, mode } = priceConfirm;
     setPriceConfirm(null);
     if (orderId) {
       if (cod) {
@@ -402,7 +408,7 @@ export default function CheckoutForm({
         return;
       }
       try {
-        await openRazorpayFor(orderId, null);
+        await openRazorpayFor(orderId, null, mode);
       } catch (err: unknown) {
         console.error('[CheckoutForm] consent payment reopen failed:', err);
         setError(err instanceof Error ? err.message : 'An unexpected error occurred');
@@ -418,17 +424,21 @@ export default function CheckoutForm({
     setLoading(true);
     setError(null);
     if (cod) await runCODFlow();
-    else await runOnlineFlow();
+    else await runOnlineFlow(mode);
   };
 
-  const openRazorpayFor = async (orderId: string, priorFinalDisplayed: number | null): Promise<boolean> => {
+  const openRazorpayFor = async (
+    orderId: string,
+    priorFinalDisplayed: number | null,
+    mode: OnlineCheckoutMode = 'full',
+  ): Promise<boolean> => {
     const rzpData = await generateRazorpayOrder(orderId);
     if (!rzpData.success || !rzpData.razorpayOrderId) {
       throw new Error(rzpData.error || 'Failed to initialize payment');
     }
     const rzpTotal = rzpData.amount / 100;
     if (offerResult && priorFinalDisplayed !== null && consentRef.current !== rzpTotal && Math.abs(rzpTotal - priorFinalDisplayed) > 0.005) {
-      setPriceConfirm({ displayed: priorFinalDisplayed, server: rzpTotal, orderId, cod: false });
+      setPriceConfirm({ displayed: priorFinalDisplayed, server: rzpTotal, orderId, cod: false, mode });
       // keep loading guard consistent with early exit; outer handleSubmit will clean up
       setLoading(false);
       isSubmittingRef.current = false;
@@ -436,6 +446,52 @@ export default function CheckoutForm({
     }
     let modalOpenedInner = false;
     try {
+      const isUpiOnly = mode === 'upi';
+      const razorpayConfig: RazorpayOptions['config'] = isUpiOnly
+        ? {
+            display: {
+              blocks: {
+                upi: {
+                  name: isTestMode ? 'Pay via UPI Apps (Sandbox Friendly)' : 'Pay via UPI',
+                  instruments: [
+                    isTestMode
+                      ? {
+                          method: 'upi',
+                          protocols: ['vpa'],
+                          apps: ['google_pay', 'phonepe', 'paytm'],
+                        }
+                      : { method: 'upi' },
+                  ],
+                },
+              },
+              sequence: ['block.upi'],
+              preferences: {
+                show_default_blocks: false,
+              },
+            },
+          }
+        : isTestMode
+          ? {
+              display: {
+                blocks: {
+                  upi: {
+                    name: 'Pay via UPI Apps (Sandbox Friendly)',
+                    instruments: [
+                      {
+                        method: 'upi',
+                        protocols: ['vpa'],
+                        apps: ['google_pay', 'phonepe', 'paytm'],
+                      },
+                    ],
+                  },
+                },
+                sequence: ['block.upi'],
+                preferences: {
+                  show_default_blocks: true,
+                },
+              },
+            }
+          : undefined;
       const options = {
         key: rzpData.keyId ?? paymentCfg.keyId ?? process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
         amount: rzpData.amount,
@@ -488,6 +544,16 @@ export default function CheckoutForm({
         theme: {
           color: "#E11D48",
         },
+        method: isUpiOnly
+          ? {
+              upi: true,
+              card: false,
+              netbanking: false,
+              wallet: false,
+              emi: false,
+              paylater: false,
+            }
+          : undefined,
         modal: {
           ondismiss: function () {
             console.log('[CheckoutForm] Modal dismissed by user');
@@ -497,26 +563,7 @@ export default function CheckoutForm({
             isSubmittingRef.current = false;
           }
         },
-        config: isTestMode ? {
-          display: {
-            blocks: {
-              upi: {
-                name: "Pay via UPI Apps (Sandbox Friendly)",
-                instruments: [
-                  {
-                    method: "upi",
-                    protocols: ["vpa"],
-                    apps: ["google_pay", "phonepe", "paytm"]
-                  }
-                ]
-              }
-            },
-            sequence: ["block.upi"],
-            preferences: {
-              show_default_blocks: true
-            }
-          }
-        } : undefined
+        config: razorpayConfig
       } satisfies RazorpayOptions;
       if (!options.key) {
         console.error('[CheckoutForm] Razorpay key is MISSING (env or dashboard). Payment will likely fail.');
@@ -564,7 +611,7 @@ export default function CheckoutForm({
       }
       const quotedTotal = Number(quote.data.total_amount);
       if (consentRef.current !== quotedTotal && Math.abs(quotedTotal - payableTotal) > 0.005) {
-        setPriceConfirm({ displayed: payableTotal, server: quotedTotal, orderId: null, cod: true });
+        setPriceConfirm({ displayed: payableTotal, server: quotedTotal, orderId: null, cod: true, mode: 'full' });
         return;
       }
 
@@ -579,7 +626,7 @@ export default function CheckoutForm({
       // TOCTOU defense: request can drift between quote and create.
       const serverTotal = Number((result.data as { total_amount: number }).total_amount);
       if (consentRef.current !== serverTotal && Math.abs(serverTotal - payableTotal) > 0.005) {
-        setPriceConfirm({ displayed: payableTotal, server: serverTotal, orderId: result.data.id, cod: true });
+        setPriceConfirm({ displayed: payableTotal, server: serverTotal, orderId: result.data.id, cod: true, mode: 'full' });
         return;
       }
 
@@ -613,7 +660,7 @@ export default function CheckoutForm({
     await runCODFlow();
   };
 
-  const runOnlineFlow = async (): Promise<boolean> => {
+  const runOnlineFlow = async (mode: OnlineCheckoutMode = 'full'): Promise<boolean> => {
     let modalOpened = false;
     try {
       if (!paymentCfg.enabled) {
@@ -646,7 +693,7 @@ export default function CheckoutForm({
         }
         const quotedTotal = Number(quote.data.total_amount);
         if (consentRef.current !== quotedTotal && Math.abs(quotedTotal - payableTotal) > 0.005) {
-          setPriceConfirm({ displayed: payableTotal, server: quotedTotal, orderId: null, cod: false });
+          setPriceConfirm({ displayed: payableTotal, server: quotedTotal, orderId: null, cod: false, mode });
           return false;
         }
 
@@ -666,10 +713,10 @@ export default function CheckoutForm({
       console.log('[CheckoutForm] STEP 1 SUCCESS: Order ID', orderId);
       pendingOrderRef.current = { orderId, cartKey };
       if (serverTotalFromCreate !== null && consentRef.current !== serverTotalFromCreate && Math.abs(serverTotalFromCreate - payableTotal) > 0.005) {
-        setPriceConfirm({ displayed: payableTotal, server: serverTotalFromCreate, orderId, cod: false });
+        setPriceConfirm({ displayed: payableTotal, server: serverTotalFromCreate, orderId, cod: false, mode });
         return false;
       }
-      modalOpened = await openRazorpayFor(orderId, payableTotal);
+      modalOpened = await openRazorpayFor(orderId, payableTotal, mode);
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : 'An unexpected error occurred';
       console.error('[CheckoutForm] handleSubmit top-level error:', errorMessage);
@@ -685,6 +732,8 @@ export default function CheckoutForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const mode = onlineModeRef.current;
+    onlineModeRef.current = 'full';
     if (isSubmittingRef.current) {
       console.log('[CheckoutForm] handleSubmit BLOCKED: already submitting (ref guard)');
       return;
@@ -711,7 +760,7 @@ export default function CheckoutForm({
     setLoading(true);
     setError(null);
     interruptedRef.current = false;
-    await runOnlineFlow();
+    await runOnlineFlow(mode);
   };
 
   if (!mounted) return <div className="h-96 flex items-center justify-center"><Loader2 className="animate-spin text-primary" /></div>;
@@ -727,9 +776,21 @@ export default function CheckoutForm({
     selectedAddressId,
     status: locationStatus,
   };
+  const hasValidLocation =
+    locationConfirmed &&
+    formData.lat !== null &&
+    formData.lng !== null &&
+    Number.isFinite(formData.lat) &&
+    Number.isFinite(formData.lng);
+  const onlineButtonsDisabled =
+    loading || items.length === 0 || !hasValidLocation || !isRazorpayReady;
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-6">
+    <form
+      onSubmit={handleSubmit}
+      onChange={() => { onlineModeRef.current = 'full'; }}
+      className="space-y-6"
+    >
       {/* Compact delivery location row — opens the reusable Add Address sheet */}
       <section className="bg-white p-4 sm:p-6 rounded-bento border-2 border-slate-100 shadow-md">
         <button
@@ -903,6 +964,15 @@ export default function CheckoutForm({
         </div>
       )}
 
+      <div
+        data-testid="cancellation-policy"
+        className="bg-slate-50 border border-slate-100 rounded-2xl p-4"
+      >
+        <p className="text-xs font-semibold text-slate-600 leading-relaxed">
+          {CANCELLATION_POLICY}
+        </p>
+      </div>
+
       {error && (
         <div className="bg-red-50 text-red-500 p-4 rounded-xl text-sm font-bold border border-red-100">
           {error}
@@ -910,21 +980,41 @@ export default function CheckoutForm({
       )}
 
       {paymentCfg.enabled && (
-        <motion.button
-          whileTap={{ scale: 0.98 }}
-          disabled={loading || items.length === 0 || !formData.lat || !formData.lng || !isRazorpayReady}
-          type="submit"
-          className="w-full py-4 bg-primary text-white rounded-2xl font-black text-xl shadow-xl shadow-primary/30 flex items-center justify-center gap-3 disabled:opacity-50 disabled:grayscale transition-all"
-        >
-          {loading ? (
-            <Loader2 className="animate-spin" size={24} />
-          ) : (
-            <>
-              <CreditCard size={24} />
-              Pay & Order • Rs {payableTotal}
-            </>
-          )}
-        </motion.button>
+        <div data-testid="online-payment-actions" className="flex items-stretch gap-3">
+          <motion.button
+            whileTap={{ scale: 0.98 }}
+            disabled={onlineButtonsDisabled}
+            type="submit"
+            onClick={() => { onlineModeRef.current = 'upi'; }}
+            className="flex-1 py-4 px-3 bg-white text-primary border-2 border-primary rounded-2xl font-bold text-sm flex flex-col items-center justify-center gap-1.5 disabled:opacity-50 disabled:grayscale transition-all"
+          >
+            {loading ? (
+              <Loader2 className="animate-spin" size={20} />
+            ) : (
+              <>
+                <Smartphone size={18} />
+                <span>Pay using PhonePe UPI</span>
+              </>
+            )}
+          </motion.button>
+
+          <motion.button
+            whileTap={{ scale: 0.98 }}
+            disabled={onlineButtonsDisabled}
+            type="submit"
+            onClick={() => { onlineModeRef.current = 'full'; }}
+            className="flex-[1.5] py-4 px-4 bg-primary text-white rounded-2xl font-black shadow-xl shadow-primary/30 flex flex-col items-center justify-center gap-0.5 disabled:opacity-50 disabled:grayscale transition-all"
+          >
+            {loading ? (
+              <Loader2 className="animate-spin" size={24} />
+            ) : (
+              <>
+                <span className="text-sm font-bold tracking-wide">₹{payableTotal} TOTAL</span>
+                <span className="text-xl font-black">Place Order</span>
+              </>
+            )}
+          </motion.button>
+        </div>
       )}
 
       {COD_ENABLED && (
@@ -933,14 +1023,13 @@ export default function CheckoutForm({
           disabled={loading || items.length === 0 || !formData.lat || !formData.lng}
           type="button"
           onClick={handleCOD}
-          className="w-full py-4 bg-slate-900 text-white rounded-2xl font-bold text-lg shadow-xl flex items-center justify-center gap-3 disabled:opacity-50 disabled:grayscale transition-all mt-4 border-2 border-slate-800 relative overflow-hidden group"
+          className="w-full py-3 bg-white text-slate-700 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-50 disabled:grayscale transition-all mt-4 border-2 border-slate-200 hover:border-slate-300 hover:bg-slate-50"
         >
-          <div className="absolute inset-0 bg-gradient-to-r from-red-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
           {loading ? (
-            <Loader2 className="animate-spin" size={24} />
+            <Loader2 className="animate-spin" size={20} />
           ) : (
             <>
-              <Navigation size={20} className="text-red-400" />
+              <Navigation size={16} className="text-slate-500" />
               <span>Cash on Delivery</span>
             </>
           )}

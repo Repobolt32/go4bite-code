@@ -119,7 +119,7 @@ test.describe('Online Razorpay order path @smoke', () => {
     await page.getByTestId('address-sheet-close').click();
     await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
-    const payButton = page.getByRole('button', { name: /Pay & Order/i });
+    const payButton = page.getByRole('button', { name: /Place Order/i });
     await expect(payButton).toBeEnabled({ timeout: 20_000 });
     await payButton.click();
 
