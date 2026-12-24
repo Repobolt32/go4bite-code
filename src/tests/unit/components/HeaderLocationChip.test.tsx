@@ -225,7 +225,8 @@ describe('Header location chip (#191)', () => {
       fireEvent.click(screen.getByTestId(`address-radio-${HOME.id}`));
     });
 
-    expect(screen.queryByTestId('add-address-sheet')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByTestId('add-address-sheet')).not.toBeVisible();
     expect(screen.getByTestId('header-location-chip')).toHaveTextContent('Delivery at Home');
     expect(readCustomerCache()).toMatchObject({
       name: 'John Doe',
@@ -278,7 +279,8 @@ describe('Header location chip (#191)', () => {
       fireEvent.click(screen.getByTestId('save-address-row'));
     });
     await waitFor(() => {
-      expect(screen.queryByTestId('add-address-sheet')).toBeNull();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.getByTestId('add-address-sheet')).not.toBeVisible();
     });
 
     const saved = findAddressByCoords(28.5355, 77.391);

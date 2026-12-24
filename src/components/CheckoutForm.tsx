@@ -29,8 +29,21 @@ const COD_ENABLED = process.env.NEXT_PUBLIC_ENABLE_COD === 'true';
 
 type OnlineCheckoutMode = 'upi' | 'full';
 
-const CANCELLATION_POLICY =
-  'Cancel within 30 seconds if you entered a wrong address. Once a rider is assigned, cancelling retains the delivery fee and any cancellation fee.';
+const DELIVERY_ADDRESS_ERROR =
+  'Please enter your complete delivery address (5–500 characters).';
+
+function isValidDeliveryAddress(address: string): boolean {
+  const trimmed = address.trim();
+  return trimmed.length >= 5 && trimmed.length <= 500;
+}
+
+function isFiniteCoordinate(value: number | null): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function cancellationPolicyCopy(seconds: number): string {
+  return `Cancel within ${seconds} seconds if you entered a wrong address. Once a rider is assigned, cancelling retains the delivery fee and any cancellation fee.`;
+}
 
 function locationStatusClasses(type: LocationStatus['type']): string {
   switch (type) {
@@ -74,11 +87,13 @@ export default function CheckoutForm({
   feeConfig,
   onOffersApplied,
   onTaxConfigChange,
+  cancelFreeWindowSeconds = 30,
 }: {
   restoCoords?: { lat: number; lng: number } | null;
   feeConfig?: import('@/lib/deliveryFee').DeliveryFeeConfig | null;
   onOffersApplied?: (result: OfferResult) => void;
   onTaxConfigChange?: (cfg: { taxEnabled: boolean; gstRate: number }) => void;
+  cancelFreeWindowSeconds?: number;
 }) {
   const router = useRouter();
   const { items, totalPrice, clearCart, mounted } = useCart();
@@ -158,7 +173,7 @@ export default function CheckoutForm({
   // with an unchanged cart reuses the already-created order row instead of
   // orphaning it (OpenBug 3.3). Server reuses the Razorpay order per row.
   const pendingOrderRef = useRef<{ orderId: string; cartKey: string } | null>(null);
-  const onlineModeRef = useRef<OnlineCheckoutMode>('full');
+  const formRef = useRef<HTMLFormElement>(null);
   const [priceConfirm, setPriceConfirm] = useState<{ displayed: number; server: number; orderId: string | null; cod: boolean; mode: OnlineCheckoutMode } | null>(null);
   const consentRef = useRef<number | null>(null);
   // Online-pay availability + active key id. The initial value mirrors the
@@ -600,8 +615,11 @@ export default function CheckoutForm({
       if (!locationConfirmed) {
         throw new Error('Please drag the map pin to your exact delivery address before ordering.');
       }
-      if (!formData.lat || !formData.lng) {
+      if (!isFiniteCoordinate(formData.lat) || !isFiniteCoordinate(formData.lng)) {
         throw new Error('Delivery location is required');
+      }
+      if (!isValidDeliveryAddress(formData.address)) {
+        throw new Error(DELIVERY_ADDRESS_ERROR);
       }
 
       // A4b: consent BEFORE creation — quote the server total with no DB write.
@@ -674,12 +692,22 @@ export default function CheckoutForm({
       if (!locationConfirmed) {
         throw new Error('Please drag the map pin to your exact delivery address before ordering.');
       }
-      if (!formData.lat || !formData.lng) {
+      if (!isFiniteCoordinate(formData.lat) || !isFiniteCoordinate(formData.lng)) {
         throw new Error('Delivery location is required');
+      }
+      if (!isValidDeliveryAddress(formData.address)) {
+        throw new Error(DELIVERY_ADDRESS_ERROR);
       }
 
       console.log('[CheckoutForm] STEP 1: Calling createOrder...');
-      const cartKey = JSON.stringify({ items, total: payableTotal, phone: formData.phone });
+      const cartKey = JSON.stringify({
+        items,
+        total: payableTotal,
+        phone: formData.phone,
+        address: formData.address,
+        lat: formData.lat,
+        lng: formData.lng,
+      });
       let orderId: string;
       let serverTotalFromCreate: number | null = null;
       if (pendingOrderRef.current && pendingOrderRef.current.cartKey === cartKey) {
@@ -730,10 +758,7 @@ export default function CheckoutForm({
     return modalOpened;
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const mode = onlineModeRef.current;
-    onlineModeRef.current = 'full';
+  const beginOnlineCheckout = async (mode: OnlineCheckoutMode) => {
     if (isSubmittingRef.current) {
       console.log('[CheckoutForm] handleSubmit BLOCKED: already submitting (ref guard)');
       return;
@@ -763,6 +788,11 @@ export default function CheckoutForm({
     await runOnlineFlow(mode);
   };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await beginOnlineCheckout('full');
+  };
+
   if (!mounted) return <div className="h-96 flex items-center justify-center"><Loader2 className="animate-spin text-primary" /></div>;
 
   const selectedSavedAddress = savedAddresses.find(a => a.id === selectedAddressId) ?? null;
@@ -776,19 +806,20 @@ export default function CheckoutForm({
     selectedAddressId,
     status: locationStatus,
   };
-  const hasValidLocation =
+  const hasValidCoords =
     locationConfirmed &&
-    formData.lat !== null &&
-    formData.lng !== null &&
-    Number.isFinite(formData.lat) &&
-    Number.isFinite(formData.lng);
+    isFiniteCoordinate(formData.lat) &&
+    isFiniteCoordinate(formData.lng);
+  const hasValidLocation =
+    hasValidCoords && isValidDeliveryAddress(formData.address);
   const onlineButtonsDisabled =
     loading || items.length === 0 || !hasValidLocation || !isRazorpayReady;
 
   return (
+    <>
     <form
+      ref={formRef}
       onSubmit={handleSubmit}
-      onChange={() => { onlineModeRef.current = 'full'; }}
       className="space-y-6"
     >
       {/* Compact delivery location row — opens the reusable Add Address sheet */}
@@ -969,7 +1000,7 @@ export default function CheckoutForm({
         className="bg-slate-50 border border-slate-100 rounded-2xl p-4"
       >
         <p className="text-xs font-semibold text-slate-600 leading-relaxed">
-          {CANCELLATION_POLICY}
+          {cancellationPolicyCopy(cancelFreeWindowSeconds)}
         </p>
       </div>
 
@@ -984,8 +1015,14 @@ export default function CheckoutForm({
           <motion.button
             whileTap={{ scale: 0.98 }}
             disabled={onlineButtonsDisabled}
-            type="submit"
-            onClick={() => { onlineModeRef.current = 'upi'; }}
+            type="button"
+            onClick={() => {
+              const form = formRef.current;
+              if (form && typeof form.reportValidity === 'function' && !form.reportValidity()) {
+                return;
+              }
+              void beginOnlineCheckout('upi');
+            }}
             className="flex-1 py-4 px-3 bg-white text-primary border-2 border-primary rounded-2xl font-bold text-sm flex flex-col items-center justify-center gap-1.5 disabled:opacity-50 disabled:grayscale transition-all"
           >
             {loading ? (
@@ -1002,7 +1039,6 @@ export default function CheckoutForm({
             whileTap={{ scale: 0.98 }}
             disabled={onlineButtonsDisabled}
             type="submit"
-            onClick={() => { onlineModeRef.current = 'full'; }}
             className="flex-[1.5] py-4 px-4 bg-primary text-white rounded-2xl font-black shadow-xl shadow-primary/30 flex flex-col items-center justify-center gap-0.5 disabled:opacity-50 disabled:grayscale transition-all"
           >
             {loading ? (
@@ -1020,7 +1056,7 @@ export default function CheckoutForm({
       {COD_ENABLED && (
         <motion.button
           whileTap={{ scale: 0.98 }}
-          disabled={loading || items.length === 0 || !formData.lat || !formData.lng}
+          disabled={loading || items.length === 0 || !hasValidLocation}
           type="button"
           onClick={handleCOD}
           className="w-full py-3 bg-white text-slate-700 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-50 disabled:grayscale transition-all mt-4 border-2 border-slate-200 hover:border-slate-300 hover:bg-slate-50"
@@ -1055,29 +1091,6 @@ export default function CheckoutForm({
         }}
       />
 
-      <AddAddressSheet
-        open={sheetOpen}
-        onClose={() => setSheetOpen(false)}
-        restoCoords={restoCoords}
-        feeConfig={feeConfig}
-        initialLocation={sheetInitialLocation}
-        onLocationChange={handleLocationChange}
-        onAddressesChange={setSavedAddresses}
-      />
-
-      {priceConfirm && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50" role="dialog" aria-modal="true">
-          <div className="bg-white rounded-xl p-6 max-w-sm mx-4 shadow-2xl">
-            <div className="flex items-center gap-2 text-amber-600 mb-2"><AlertTriangle size={20} /><span className="font-bold">Price updated</span></div>
-            <p className="text-sm text-gray-600 mb-4">Your total changed from ₹{priceConfirm.displayed} to ₹{priceConfirm.server} (menu or delivery fee updated). Continue at the updated price?</p>
-            <div className="flex gap-2 justify-end">
-              <button type="button" data-testid="price-cancel" className="px-4 py-2 rounded-lg text-sm font-semibold text-gray-600" onClick={handlePriceDismiss}>Cancel</button>
-              <button type="button" data-testid="price-confirm" className="px-4 py-2 rounded-lg bg-red-600 text-white font-bold" onClick={handlePriceConsent}>{priceConfirm.cod ? 'Continue' : 'Pay'} ₹{priceConfirm.server}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Functional Loading Overlay */}
       <AnimatePresence>
         {loading && (
@@ -1102,5 +1115,30 @@ export default function CheckoutForm({
         )}
       </AnimatePresence>
     </form>
+
+    {/* Rendered outside the form so Enter inside the sheet cannot submit checkout */}
+    <AddAddressSheet
+      open={sheetOpen}
+      onClose={() => setSheetOpen(false)}
+      restoCoords={restoCoords}
+      feeConfig={feeConfig}
+      initialLocation={sheetInitialLocation}
+      onLocationChange={handleLocationChange}
+      onAddressesChange={setSavedAddresses}
+    />
+
+    {priceConfirm && (
+      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50" role="dialog" aria-modal="true">
+        <div className="bg-white rounded-xl p-6 max-w-sm mx-4 shadow-2xl">
+          <div className="flex items-center gap-2 text-amber-600 mb-2"><AlertTriangle size={20} /><span className="font-bold">Price updated</span></div>
+          <p className="text-sm text-gray-600 mb-4">Your total changed from ₹{priceConfirm.displayed} to ₹{priceConfirm.server} (menu or delivery fee updated). Continue at the updated price?</p>
+          <div className="flex gap-2 justify-end">
+            <button type="button" data-testid="price-cancel" className="px-4 py-2 rounded-lg text-sm font-semibold text-gray-600" onClick={handlePriceDismiss}>Cancel</button>
+            <button type="button" data-testid="price-confirm" className="px-4 py-2 rounded-lg bg-red-600 text-white font-bold" onClick={handlePriceConsent}>{priceConfirm.cod ? 'Continue' : 'Pay'} ₹{priceConfirm.server}</button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   );
 }

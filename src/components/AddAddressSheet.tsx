@@ -80,11 +80,16 @@ function readGoogleMaps(): GoogleMapsNamespace | null {
 }
 
 export default function AddAddressSheet(props: AddAddressSheetProps) {
-  if (!props.open) return null;
+  const [hasOpened, setHasOpened] = useState(props.open);
+  useEffect(() => {
+    if (props.open) setHasOpened(true);
+  }, [props.open]);
+  if (!props.open && !hasOpened) return null;
   return <AddAddressSheetDialog {...props} />;
 }
 
 function AddAddressSheetDialog({
+  open,
   onClose,
   restoCoords,
   feeConfig,
@@ -103,6 +108,11 @@ function AddAddressSheetDialog({
     restoCoordsRef.current = restoCoords;
   }, [restoCoords]);
 
+  const initialLocationRef = useRef(initialLocation);
+  useEffect(() => {
+    initialLocationRef.current = initialLocation;
+  }, [initialLocation]);
+
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -120,24 +130,44 @@ function AddAddressSheetDialog({
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  const sessionRef = useRef(0);
+  const savingRef = useRef(false);
+
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      sessionRef.current += 1;
     };
   }, []);
 
+  const isActiveSession = useCallback(
+    (session: number) => mountedRef.current && openRef.current && sessionRef.current === session,
+    [],
+  );
+
   const [draft, setDraftState] = useState<DeliveryLocationState>(initialLocation);
   const draftRef = useRef(draft);
-  const setDraft = useCallback((patch: Partial<DeliveryLocationState>) => {
+  const applyDraft = useCallback((patch: Partial<DeliveryLocationState>, notifyParent: boolean) => {
     const next = { ...draftRef.current, ...patch };
     draftRef.current = next;
     setDraftState(next);
-    onLocationChangeRef.current(next);
+    if (notifyParent) onLocationChangeRef.current(next);
   }, []);
+  const setDraft = useCallback(
+    (patch: Partial<DeliveryLocationState>) => applyDraft(patch, true),
+    [applyDraft],
+  );
+  const setDraftLocal = useCallback(
+    (patch: Partial<DeliveryLocationState>) => applyDraft(patch, false),
+    [applyDraft],
+  );
 
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>(() => readAddressBook());
   const [isLocating, setIsLocating] = useState(false);
   const [mapVisible, setMapVisible] = useState(false);
+  const [mapEverOpened, setMapEverOpened] = useState(false);
   const [mapPreview, setMapPreview] = useState<{ lat: number; lng: number } | null>(null);
   const [isMapScriptLoaded, setIsMapScriptLoaded] = useState(
     () => readGoogleMaps() !== null,
@@ -147,13 +177,49 @@ function AddAddressSheetDialog({
   const [savingAddress, setSavingAddress] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const setSaving = useCallback((value: boolean) => {
+    savingRef.current = value;
+    setSavingAddress(value);
+  }, []);
+
+  const requestClose = useCallback(() => {
+    if (savingRef.current) return;
+    onCloseRef.current();
+  }, []);
+
+  const activateMap = useCallback(() => {
+    setMapEverOpened(true);
+    setMapVisible(true);
+  }, []);
+
   const mapRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<GoogleMapInstance | null>(null);
   const markerInstanceRef = useRef<GoogleMarkerInstance | null>(null);
   const dragListenerRef = useRef<MapsEventListener | null>(null);
 
+  // Start a fresh sheet session on every open: reset the draft from the parent's
+  // current confirmed location, reload the address book, and invalidate any
+  // async work from a previous session.
+  useEffect(() => {
+    openRef.current = open;
+    sessionRef.current += 1;
+    if (!open) return;
+    const next = initialLocationRef.current;
+    draftRef.current = next;
+    setDraftState(next);
+    setSavedAddresses(readAddressBook());
+    setSaveLabel('');
+    setSaveError(null);
+    setIsLocating(false);
+    setMapPreview(null);
+    setMapVisible(false);
+    savingRef.current = false;
+    setSavingAddress(false);
+  }, [open]);
+
   // Dialog accessibility: focus first control, trap Tab, close on Escape, restore focus.
   useEffect(() => {
+    if (!open) return;
     const previousActive = document.activeElement as HTMLElement | null;
     const getFocusable = (): HTMLElement[] => {
       const root = dialogRef.current;
@@ -170,7 +236,7 @@ function AddAddressSheetDialog({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onCloseRef.current();
+        requestClose();
         return;
       }
       if (e.key !== 'Tab') return;
@@ -205,7 +271,7 @@ function AddAddressSheetDialog({
         previousActive.focus();
       }
     };
-  }, []);
+  }, [open, requestClose]);
 
   // Google's auth-failure hook surfaces a rejected key instead of an opaque overlay.
   useEffect(() => {
@@ -236,7 +302,7 @@ function AddAddressSheetDialog({
     }
   }, []);
 
-  // Mount-once map init per open sheet; coordinate updates mutate the instances.
+  // Mount-once map init per sheet component; coordinate updates mutate the instances.
   useEffect(() => {
     if (!mapVisible || !mapRef.current) return;
     const center = draft.lat !== null && draft.lng !== null
@@ -269,13 +335,17 @@ function AddAddressSheetDialog({
     markerInstanceRef.current = marker;
 
     const handle = marker.addListener('dragend', async () => {
+      const session = sessionRef.current;
+      if (!isActiveSession(session)) return;
       const newPos = marker.getPosition();
       if (!newPos) return;
       const newLat = newPos.lat();
       const newLng = newPos.lng();
       logger.log('[GoogleMap] Marker dragged', { lat: newLat, lng: newLng });
 
-      setDraft({
+      // Transient drag feedback stays local to the sheet so closing it while
+      // the quote is in flight leaves the parent's confirmed location intact.
+      setDraftLocal({
         lat: newLat,
         lng: newLng,
         selectedAddressId: null,
@@ -292,8 +362,9 @@ function AddAddressSheetDialog({
         if (distance === null) throw new Error('No distance source');
         const maxRadius = settings?.max_delivery_radius || 10;
 
+        if (!isActiveSession(session)) return;
+
         if (distance > maxRadius) {
-          if (!mountedRef.current) return;
           setMapPreview({ lat: newLat, lng: newLng });
           setDraft({
             lat: null,
@@ -306,7 +377,6 @@ function AddAddressSheetDialog({
           return;
         }
 
-        if (!mountedRef.current) return;
         setDraft({
           lat: newLat,
           lng: newLng,
@@ -317,7 +387,7 @@ function AddAddressSheetDialog({
         });
       } catch (err) {
         console.error('[GoogleMap] dragend error:', err);
-        if (!mountedRef.current) return;
+        if (!isActiveSession(session)) return;
         const msg = err instanceof Error ? err.message : 'Unknown error';
         setDraft({
           lat: newLat,
@@ -330,7 +400,7 @@ function AddAddressSheetDialog({
       }
     });
     dragListenerRef.current = handle;
-  }, [mapVisible, isMapScriptLoaded, draft.lat, draft.lng, mapPreview, resolveLocationFee, setDraft]);
+  }, [mapVisible, isMapScriptLoaded, draft.lat, draft.lng, mapPreview, resolveLocationFee, setDraft, setDraftLocal, isActiveSession]);
 
   useEffect(() => {
     if (!mapVisible) return;
@@ -369,18 +439,20 @@ function AddAddressSheetDialog({
 
   const detectLocation = () => {
     if (isLocating) return;
+    const session = sessionRef.current;
+    if (!isActiveSession(session)) return;
     setIsLocating(true);
-    setDraft({ status: { type: 'loading', message: 'Detecting...' } });
+    setDraftLocal({ status: { type: 'loading', message: 'Detecting...' } });
 
     const fallbackToRestaurant = () => {
-      if (!mountedRef.current) return;
+      if (!isActiveSession(session)) return;
       try {
         const { lat, lng } = (restoCoordsRef.current ?? getRestoCoordinates());
         setMapPreview({ lat, lng });
       } catch {
         // Preview unavailable; the empty container still invites a manual pin.
       }
-      setMapVisible(true);
+      activateMap();
       setDraft({
         lat: null,
         lng: null,
@@ -404,7 +476,7 @@ function AddAddressSheetDialog({
       } catch (err) {
         console.error('[AddAddressSheet] settings load failed:', err);
       }
-      if (!mountedRef.current) return;
+      if (!isActiveSession(session)) return;
 
       if (settings && !settings.delivery_enabled) {
         setDraft({
@@ -425,12 +497,12 @@ function AddAddressSheetDialog({
       }
 
       const handleSuccess = async (position: GeolocationPosition) => {
-        if (!mountedRef.current) return;
+        if (!isActiveSession(session)) return;
         try {
           const userLat = position.coords.latitude;
           const userLng = position.coords.longitude;
           const distance = await resolveLocationFee(userLat, userLng);
-          if (!mountedRef.current) return;
+          if (!isActiveSession(session)) return;
           if (distance === null) {
             setDraft({
               lat: null,
@@ -458,7 +530,7 @@ function AddAddressSheetDialog({
           }
 
           const fee = calculateDeliveryFee(distance, feeCfgRef.current);
-          setMapVisible(true);
+          activateMap();
           setDraft({
             lat: userLat,
             lng: userLng,
@@ -470,7 +542,7 @@ function AddAddressSheetDialog({
           setIsLocating(false);
         } catch (innerErr) {
           console.error('[AddAddressSheet] geolocation resolution error:', innerErr);
-          if (!mountedRef.current) return;
+          if (!isActiveSession(session)) return;
           const msg = innerErr instanceof Error ? innerErr.message : 'Unknown error';
           setDraft({ status: { type: 'error', message: `Configuration Error: ${msg}` } });
           setIsLocating(false);
@@ -482,9 +554,9 @@ function AddAddressSheetDialog({
           (position) => { void handleSuccess(position); },
           (error) => {
             console.warn('[AddAddressSheet] Geolocation error:', error);
-            if (!mountedRef.current) return;
+            if (!isActiveSession(session)) return;
             if (highAccuracy) {
-              setDraft({ status: { type: 'loading', message: 'Detecting (IP fallback)...' } });
+              setDraftLocal({ status: { type: 'loading', message: 'Detecting (IP fallback)...' } });
               tryGeolocation(false);
             } else {
               fallbackToRestaurant();
@@ -527,7 +599,7 @@ function AddAddressSheetDialog({
       status: { type: 'info', message: 'Saved address selected — fee is exact' },
     });
     setSaveError(null);
-    onCloseRef.current();
+    requestClose();
   };
 
   const handleRemoveSaved = (id: string) => {
@@ -552,7 +624,7 @@ function AddAddressSheetDialog({
         setDraft({ status: { type: 'warning', message: 'Drag the pin to your exact delivery address to confirm it.' } });
       }
     }
-    setMapVisible(true);
+    activateMap();
   };
 
   const handleSaveAddress = async () => {
@@ -563,9 +635,9 @@ function AddAddressSheetDialog({
       current.lng === null ||
       !current.address.trim() ||
       !saveLabel.trim() ||
-      savingAddress
+      savingRef.current
     ) return;
-    setSavingAddress(true);
+    setSaving(true);
     setSaveError(null);
     let distanceKm: number;
     try {
@@ -583,7 +655,7 @@ function AddAddressSheetDialog({
         console.error('[AddAddressSheet] save-address estimate fallback failed:', err);
         if (!mountedRef.current) return;
         setSaveError('Could not reach pricing — try again.');
-        setSavingAddress(false);
+        setSaving(false);
         return;
       }
     }
@@ -597,7 +669,7 @@ function AddAddressSheetDialog({
     });
     if (!entry) {
       setSaveError('Could not save this address.');
-      setSavingAddress(false);
+      setSaving(false);
       return;
     }
     const next = readAddressBook();
@@ -613,7 +685,7 @@ function AddAddressSheetDialog({
       status: { type: 'success', message: 'Address saved — future checkouts show the exact fee instantly' },
     });
     setSaveLabel('');
-    setSavingAddress(false);
+    setSaving(false);
     onCloseRef.current();
   };
 
@@ -621,172 +693,193 @@ function AddAddressSheetDialog({
     && draft.lat !== null
     && draft.lng !== null
     && Boolean(draft.address.trim());
-  const mapCenter = draft.lat !== null && draft.lng !== null
-    ? { lat: draft.lat, lng: draft.lng }
-    : mapPreview;
 
   return (
     <div
       className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[1px] p-0 sm:p-4"
       data-testid="address-sheet-backdrop"
+      hidden={!open}
+      aria-hidden={!open}
+      style={open ? undefined : { display: 'none' }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onCloseRef.current();
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
       <div
         ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="add-address-sheet-title"
-        tabIndex={-1}
+        role={open ? 'dialog' : undefined}
+        aria-modal={open ? true : undefined}
+        aria-labelledby={open ? 'add-address-sheet-title' : undefined}
+        tabIndex={open ? -1 : undefined}
         data-testid="add-address-sheet"
         className="w-full max-w-full sm:max-w-lg max-h-[92dvh] sm:max-h-[85vh] overflow-y-auto overflow-x-hidden overscroll-contain rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl outline-none"
         onClick={(e) => e.stopPropagation()}
       >
-        <header className="sticky top-0 z-10 flex items-center justify-between gap-3 px-4 py-4 sm:px-5 border-b border-slate-100 bg-white">
-          <h2
-            id="add-address-sheet-title"
-            className="text-lg font-black text-gray-900 flex items-center gap-2 min-w-0"
-          >
-            <MapPin className="text-primary shrink-0" size={20} />
-            Add Address
-          </h2>
-          <button
-            type="button"
-            data-testid="address-sheet-close"
-            aria-label="Close"
-            onClick={() => onCloseRef.current()}
-            className="p-2 rounded-full text-slate-500 hover:text-gray-900 hover:bg-gray-100 transition-colors shrink-0"
-          >
-            <X size={18} />
-          </button>
-        </header>
-
-        <div className="px-4 py-5 sm:px-5 space-y-5">
-          <button
-            type="button"
-            data-testid="use-current-location-btn"
-            onClick={detectLocation}
-            disabled={isLocating}
-            className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-2xl border-2 border-primary/30 bg-primary/5 text-primary text-sm font-black transition-all active:scale-[0.99] disabled:opacity-50"
-          >
-            <Navigation size={16} className="shrink-0" />
-            {isLocating ? 'Detecting...' : 'Use current location'}
-          </button>
-
-          {draft.status.message && (
-            <p
-              role="status"
-              data-testid="location-status"
-              className={`text-xs font-bold break-words ${locationStatusClasses(draft.status.type)}`}
-            >
-              {draft.status.message}
-            </p>
-          )}
-
-          <AddressPicker
-            view="cards-only"
-            addresses={savedAddresses}
-            selectedId={draft.selectedAddressId}
-            onSelect={handleSelectSaved}
-            onRemove={handleRemoveSaved}
-            canSave={false}
-            saving={false}
-            saveError={null}
-            label=""
-            onLabelChange={() => {}}
-            onSave={() => {}}
-            deliveryFeeCalculator={(km) => calculateDeliveryFee(km, feeCfg)}
-          />
-
-          <div className="space-y-3">
-            <div>
-              <label
-                htmlFor="delivery-address"
-                className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5"
+        {open && (
+          <>
+            <header className="sticky top-0 z-10 flex items-center justify-between gap-3 px-4 py-4 sm:px-5 border-b border-slate-100 bg-white">
+              <h2
+                id="add-address-sheet-title"
+                className="text-lg font-black text-gray-900 flex items-center gap-2 min-w-0"
               >
-                Complete Delivery Address
-              </label>
-              <textarea
-                id="delivery-address"
-                name="address"
-                autoComplete="street-address"
-                rows={3}
-                placeholder="Complete Address (Flat No, Street, Landmark)"
-                value={draft.address}
-                onChange={(e) => handleAddressChange(e.target.value)}
-                className="w-full px-4 py-3 bg-gray-50 border-2 border-slate-100 rounded-2xl focus:ring-4 focus:ring-primary/10 focus:border-primary transition-all outline-none resize-none font-bold text-gray-900 break-words"
-              />
-            </div>
-
-            {!mapVisible && (
+                <MapPin className="text-primary shrink-0" size={20} />
+                Add Address
+              </h2>
               <button
                 type="button"
-                data-testid="open-map-picker"
-                aria-expanded={mapVisible}
-                aria-controls="delivery-map-picker"
-                onClick={openMapPicker}
-                className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl border-2 border-slate-100 bg-gray-50/70 hover:border-slate-200 hover:bg-gray-50 transition-all text-left"
+                data-testid="address-sheet-close"
+                aria-label="Close"
+                disabled={savingAddress}
+                onClick={requestClose}
+                className="p-2 rounded-full text-slate-500 hover:text-gray-900 hover:bg-gray-100 transition-colors shrink-0 disabled:opacity-50"
               >
-                <span className="flex items-center gap-2 min-w-0">
-                  <span className="p-1.5 rounded-xl bg-white shadow-xs shrink-0">
-                    <MapPin size={15} className="text-slate-500 shrink-0" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block text-sm font-extrabold text-gray-900 truncate">Pick on map</span>
-                    <span className="block text-[10px] text-slate-600 font-medium truncate">
-                      Drag the pin to your exact spot
-                    </span>
-                  </span>
-                </span>
-                <span className="text-[10px] font-black uppercase tracking-wider text-primary whitespace-nowrap">
-                  Pick on map
-                </span>
+                <X size={18} />
               </button>
-            )}
+            </header>
 
-            <div id="delivery-map-picker" data-testid="delivery-map-picker" className="min-w-0">
-              {mapVisible && (
-                <>
-                  <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5">
-                    Drag the pin to adjust your exact location
-                  </p>
-                  {draft.lat !== null && (
-                    <input type="hidden" name="lat" value={draft.lat} />
-                  )}
-                  {draft.lng !== null && (
-                    <input type="hidden" name="lng" value={draft.lng} />
-                  )}
-                  {mapLoadError ? (
-                    <div className="w-full p-4 bg-amber-50 border-2 border-amber-200 rounded-2xl text-amber-800 text-xs font-bold break-words">
-                      {mapLoadError}
-                    </div>
-                  ) : mapCenter ? (
-                    <div
-                      ref={mapRef}
-                      data-testid="delivery-map"
-                      className="w-full h-48 sm:h-64 rounded-2xl border-2 border-slate-100 shadow-md"
-                    />
-                  ) : null}
-                </>
+            <div className="px-4 py-5 sm:px-5 space-y-5">
+              <button
+                type="button"
+                data-testid="use-current-location-btn"
+                onClick={detectLocation}
+                disabled={isLocating}
+                className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-2xl border-2 border-primary/30 bg-primary/5 text-primary text-sm font-black transition-all active:scale-[0.99] disabled:opacity-50"
+              >
+                <Navigation size={16} className="shrink-0" />
+                {isLocating ? 'Detecting...' : 'Use current location'}
+              </button>
+
+              {draft.status.message && (
+                <p
+                  role="status"
+                  data-testid="location-status"
+                  className={`text-xs font-bold break-words ${locationStatusClasses(draft.status.type)}`}
+                >
+                  {draft.status.message}
+                </p>
               )}
-            </div>
-          </div>
 
-          <AddressPicker
-            view="save-only"
-            addresses={[]}
-            selectedId={null}
-            onSelect={() => {}}
-            onRemove={() => {}}
-            canSave={canSave}
-            saving={savingAddress}
-            saveError={saveError}
-            label={saveLabel}
-            onLabelChange={setSaveLabel}
-            onSave={handleSaveAddress}
-          />
+              <AddressPicker
+                view="cards-only"
+                addresses={savedAddresses}
+                selectedId={draft.selectedAddressId}
+                onSelect={handleSelectSaved}
+                onRemove={handleRemoveSaved}
+                canSave={false}
+                saving={false}
+                saveError={null}
+                label=""
+                onLabelChange={() => {}}
+                onSave={() => {}}
+                deliveryFeeCalculator={(km) => calculateDeliveryFee(km, feeCfg)}
+              />
+
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="delivery-address"
+                    className="block text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5"
+                  >
+                    Complete Delivery Address
+                  </label>
+                  <textarea
+                    id="delivery-address"
+                    name="address"
+                    autoComplete="street-address"
+                    rows={3}
+                    placeholder="Complete Address (Flat No, Street, Landmark)"
+                    value={draft.address}
+                    onChange={(e) => handleAddressChange(e.target.value)}
+                    className="w-full px-4 py-3 bg-gray-50 border-2 border-slate-100 rounded-2xl focus:ring-4 focus:ring-primary/10 focus:border-primary transition-all outline-none resize-none font-bold text-gray-900 break-words"
+                  />
+                </div>
+
+                {!mapVisible && (
+                  <button
+                    type="button"
+                    data-testid="open-map-picker"
+                    aria-expanded={mapVisible}
+                    aria-controls="delivery-map-picker"
+                    onClick={openMapPicker}
+                    className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl border-2 border-slate-100 bg-gray-50/70 hover:border-slate-200 hover:bg-gray-50 transition-all text-left"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="p-1.5 rounded-xl bg-white shadow-xs shrink-0">
+                        <MapPin size={15} className="text-slate-500 shrink-0" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-extrabold text-gray-900 truncate">Pick on map</span>
+                        <span className="block text-[10px] text-slate-600 font-medium truncate">
+                          Drag the pin to your exact spot
+                        </span>
+                      </span>
+                    </span>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-primary whitespace-nowrap">
+                      Pick on map
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* The map canvas stays mounted after its first open so closing the sheet
+            never destroys the Google Map instance. */}
+        <div
+          id="delivery-map-picker"
+          data-testid="delivery-map-picker"
+          className="min-w-0 px-4 pb-5 sm:px-5"
+          style={open && mapVisible ? undefined : { display: 'none' }}
+        >
+          {open && mapVisible && (
+            <>
+              <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5">
+                Drag the pin to adjust your exact location
+              </p>
+              {draft.lat !== null && (
+                <input type="hidden" name="lat" value={draft.lat} />
+              )}
+              {draft.lng !== null && (
+                <input type="hidden" name="lng" value={draft.lng} />
+              )}
+            </>
+          )}
+          {mapEverOpened && (
+            <>
+              <div
+                key="delivery-map-canvas"
+                ref={mapRef}
+                data-testid="delivery-map"
+                style={open && mapVisible && !mapLoadError ? undefined : { display: 'none' }}
+                className="w-full h-48 sm:h-64 rounded-2xl border-2 border-slate-100 shadow-md"
+              />
+              {open && mapVisible && mapLoadError && (
+                <div className="w-full p-4 bg-amber-50 border-2 border-amber-200 rounded-2xl text-amber-800 text-xs font-bold break-words">
+                  {mapLoadError}
+                </div>
+              )}
+            </>
+          )}
         </div>
+
+        {open && (
+          <div className="px-4 pb-5 sm:px-5">
+            <AddressPicker
+              view="save-only"
+              addresses={[]}
+              selectedId={null}
+              onSelect={() => {}}
+              onRemove={() => {}}
+              canSave={canSave}
+              saving={savingAddress}
+              saveError={saveError}
+              label={saveLabel}
+              onLabelChange={setSaveLabel}
+              onSave={handleSaveAddress}
+            />
+          </div>
+        )}
 
         {mapVisible && (
           <Script

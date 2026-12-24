@@ -198,5 +198,34 @@ describe('CheckoutForm map lifecycle', () => {
     unmount();
     expect(removeListener).toHaveBeenCalled();
     expect(marker.setMap).toHaveBeenCalledWith(null);
+    expect(removeListener.mock.invocationCallOrder[0]).toBeLessThan(
+      marker.setMap.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('does not log raw coordinates to the console while dragging the pin', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const { unmount } = render(<CheckoutForm />);
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('delivery-location-row'));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('open-map-picker'));
+      });
+      await waitFor(() => expect(mapCtor).toHaveBeenCalledTimes(1));
+
+      const marker = FakeMarker.instances[0];
+      await dragTo(marker, 24.8, 85.02);
+
+      const rawCoordLogs = logSpy.mock.calls.filter((args) => {
+        const text = JSON.stringify(args);
+        return /Marker dragged/.test(text) || /"lat"|"lng"|lat=|lng=/.test(text);
+      });
+      expect(rawCoordLogs).toEqual([]);
+      unmount();
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 });

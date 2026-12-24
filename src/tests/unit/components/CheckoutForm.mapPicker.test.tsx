@@ -310,4 +310,45 @@ describe('checkout add-address sheet map picker', () => {
     expect(screen.getByTestId('delivery-map')).toBeInTheDocument();
     expect(renderedScriptIds).toContain('google-maps-js');
   });
+
+  it('a dragged pin shows a loading state and only updates the fee once the quote resolves', async () => {
+    seedBook(HOME);
+    installGoogleMaps();
+    await mount();
+    expect(screen.getAllByText(/₹45(\.00)?/).length).toBeGreaterThan(0);
+
+    await openSheet();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('open-map-picker'));
+    });
+    await waitFor(() => expect(dragEndHandler).not.toBeNull());
+
+    let resolveQuote!: (value: unknown) => void;
+    const pending = new Promise((resolve) => {
+      resolveQuote = resolve;
+    });
+    (quoteDeliveryFee as ReturnType<typeof vi.fn>).mockReturnValueOnce(pending);
+
+    markerPosition = { lat: 28.5355, lng: 77.391 };
+    let dragPromise!: Promise<void>;
+    await act(async () => {
+      dragPromise = dragEndHandler!();
+    });
+
+    expect(screen.getByText(/Calculating delivery fee for adjusted pin/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/₹45(\.00)?/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/₹0(\.00)?/)).toBeNull();
+
+    await act(async () => {
+      resolveQuote({ success: true, data: { distanceKm: 5.53, deliveryFee: 57 } });
+      await dragPromise;
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Location Verified & Fee Updated/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/₹0(\.00)?/)).toBeNull();
+
+    await closeSheet();
+    expect(screen.getAllByText(/₹57(\.00)?/).length).toBeGreaterThan(0);
+  });
 });

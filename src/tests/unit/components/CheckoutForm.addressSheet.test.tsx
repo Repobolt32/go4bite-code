@@ -402,4 +402,187 @@ describe('Checkout Add Address sheet (#190)', () => {
     });
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('works under React StrictMode: Use current location still resolves and confirms', async () => {
+    installGoogleMaps();
+    installGeolocation((success) => {
+      success({ coords: { latitude: 28.5355, longitude: 77.391 } });
+    });
+    let strictView: ReturnType<typeof render>;
+    await act(async () => {
+      strictView = render(
+        <React.StrictMode>
+          <CheckoutForm />
+        </React.StrictMode>,
+      );
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('delivery-location-row'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Use current location/i }));
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Location Verified (In Range)')).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Complete Delivery Address/i), {
+      target: { value: '123 Test Street' },
+    });
+    expect(codButton()).toBeEnabled();
+    strictView!.unmount();
+  });
+
+  it('closing the sheet while a dragged pin quote is pending keeps the previous confirmed location', async () => {
+    seedBook(HOME);
+    installGoogleMaps();
+    await mount();
+    expect(screen.getAllByText(/₹55(\.00)?/).length).toBeGreaterThan(0);
+    await openSheet();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('open-map-picker'));
+    });
+    await waitFor(() => expect(dragEndHandler).not.toBeNull());
+
+    let resolveQuote!: (value: unknown) => void;
+    const pending = new Promise((resolve) => {
+      resolveQuote = resolve;
+    });
+    (quoteDeliveryFee as ReturnType<typeof vi.fn>).mockReturnValueOnce(pending);
+
+    markerPosition = { lat: 28.5355, lng: 77.391 };
+    let dragPromise!: Promise<void>;
+    await act(async () => {
+      dragPromise = dragEndHandler!();
+    });
+    expect(screen.getByText(/Calculating delivery fee for adjusted pin/i)).toBeInTheDocument();
+    // Parent state is untouched while the quote is still pending.
+    expect(screen.getAllByText(/₹55(\.00)?/).length).toBeGreaterThan(0);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('address-sheet-close'));
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    await act(async () => {
+      resolveQuote({ success: true, data: { distanceKm: 5.53, deliveryFee: 66 } });
+      await dragPromise;
+    });
+
+    const row = screen.getByTestId('delivery-location-row');
+    expect(row).toHaveTextContent(/Delivery at Home/i);
+    expect(row).toHaveTextContent(HOME.address);
+    expect(screen.getAllByText(/₹55(\.00)?/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Location Verified & Fee Updated/i)).toBeNull();
+    expect(codButton()).toBeEnabled();
+  });
+
+  it('ignores close requests while saving an address and completes the save', async () => {
+    seedCustomer(28.5355, 77.391, '221B Baker Street');
+    await mount();
+    await openSheet();
+    fireEvent.change(screen.getByLabelText(/Save this pin as/i), { target: { value: 'Home' } });
+
+    let resolveQuote!: (value: unknown) => void;
+    const pending = new Promise((resolve) => {
+      resolveQuote = resolve;
+    });
+    (quoteDeliveryFee as ReturnType<typeof vi.fn>).mockReturnValueOnce(pending);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('save-address-row'));
+    });
+    expect(screen.getByTestId('address-sheet-close')).toBeDisabled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('address-sheet-backdrop'));
+    });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeInTheDocument();
+
+    await act(async () => {
+      resolveQuote({ success: true, data: { distanceKm: 5.53, deliveryFee: 66 } });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
+    const saved = findAddressByCoords(28.5355, 77.391);
+    expect(saved).not.toBeNull();
+    expect(saved!.label).toBe('Home');
+    expect(screen.getByText(/Address saved/i)).toBeInTheDocument();
+    expect(codButton()).toBeEnabled();
+  });
+
+  it('reuses a single Google Maps instance and map element across close and reopen', async () => {
+    installGoogleMaps();
+    await mount();
+    await openSheet();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('open-map-picker'));
+    });
+    await waitFor(() => expect(mapCtor).toHaveBeenCalledTimes(1));
+    const firstMapEl = screen.getByTestId('delivery-map');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('address-sheet-close'));
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    await openSheet();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('open-map-picker'));
+    });
+    expect(screen.getByTestId('delivery-map')).toBe(firstMapEl);
+    expect(screen.getByTestId('delivery-map')).toBeVisible();
+    expect(mapCtor).toHaveBeenCalledTimes(1);
+  });
+
+  it('reopening resets the draft to the current confirmed location and reloads saved addresses', async () => {
+    seedBook(HOME, OFFICE);
+    await mount();
+    await openSheet();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(`address-radio-${HOME.id}`));
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    const GYM = { id: 'a3', label: 'Gym', address: '9 Fit Road', lat: 28.6, lng: 77.1, distanceKm: 1.5, savedAt: 3 };
+    seedBook(HOME, OFFICE, GYM);
+
+    const reopened = await openSheet();
+    expect((within(reopened).getByLabelText(/Complete Delivery Address/i) as HTMLTextAreaElement).value).toBe(HOME.address);
+    expect(within(reopened).getByTestId(`address-radio-${HOME.id}`)).toBeChecked();
+    expect(within(reopened).getByTestId(`address-radio-${GYM.id}`)).toBeInTheDocument();
+  });
+
+  it('publishes an out-of-range drag failure to the parent while the sheet stays open', async () => {
+    installGoogleMaps();
+    seedCustomer(28.5355, 77.391, '221B Baker Street');
+    (quoteDeliveryFee as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      success: true,
+      data: { distanceKm: 12, deliveryFee: 0 },
+    });
+    await mount();
+    await openSheet();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('open-map-picker'));
+    });
+    await waitFor(() => expect(dragEndHandler).not.toBeNull());
+
+    markerPosition = { lat: 28.8, lng: 77.6 };
+    await act(async () => {
+      await dragEndHandler!();
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Sorry, we don't deliver in this area/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('dialog')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('address-sheet-close'));
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText(/Sorry, we don't deliver in this area/i)).toBeInTheDocument();
+    expect(codButton()).toBeDisabled();
+  });
 });
