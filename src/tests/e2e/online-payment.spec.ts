@@ -116,7 +116,7 @@ test.describe('Online Razorpay order path @smoke', () => {
       timeout: 25_000,
     });
 
-    const payButton = page.getByRole('button', { name: /Pay & Order/i });
+    const payButton = page.getByRole('button', { name: /Place Order/i });
     await expect(payButton).toBeEnabled({ timeout: 20_000 });
     await payButton.click();
 
