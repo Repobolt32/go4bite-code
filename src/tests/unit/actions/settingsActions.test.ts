@@ -248,6 +248,165 @@ describe('settingsActions', () => {
       expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
     });
 
+    it('saves customer delivery charge and rider base pairs independently with return/peak fields', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      const result = await updateAppSettings({
+        delivery_flat_upto_2_km: 30,
+        delivery_per_km_above_2: 20,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
+        return_pay_enabled: true,
+        return_pay_per_km: 4,
+        peak_pay_enabled: true,
+        peak_pay_start: '19:00',
+        peak_pay_end: '22:00',
+        peak_pay_amount: 15,
+        max_delivery_radius: 12,
+      });
+      expect(result.success, result.error).toBe(true);
+      expect(mocks.mockUpdate.mock.calls[0][0]).toMatchObject({
+        delivery_flat_upto_2_km: 30,
+        delivery_per_km_above_2: 20,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
+        return_pay_enabled: true,
+        return_pay_per_km: 4,
+        peak_pay_enabled: true,
+        peak_pay_start: '19:00',
+        peak_pay_end: '22:00',
+        peak_pay_amount: 15,
+        max_delivery_radius: 12,
+      });
+    });
+
+    it('saves a rider-base-only update without touching the customer pair', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      const result = await updateAppSettings({
+        rider_base_flat_upto_2_km: 28,
+        rider_base_per_km_above_2: 16,
+      });
+      expect(result.success, result.error).toBe(true);
+      const updateData = mocks.mockUpdate.mock.calls[0][0];
+      expect(updateData).toMatchObject({
+        rider_base_flat_upto_2_km: 28,
+        rider_base_per_km_above_2: 16,
+      });
+      expect(updateData).not.toHaveProperty('delivery_flat_upto_2_km');
+      expect(updateData).not.toHaveProperty('delivery_per_km_above_2');
+    });
+
+    it('saves a customer-only update without touching the rider base pair', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      const result = await updateAppSettings({
+        delivery_flat_upto_2_km: 24,
+        delivery_per_km_above_2: 13,
+      });
+      expect(result.success, result.error).toBe(true);
+      const updateData = mocks.mockUpdate.mock.calls[0][0];
+      expect(updateData).toMatchObject({
+        delivery_flat_upto_2_km: 24,
+        delivery_per_km_above_2: 13,
+      });
+      expect(updateData).not.toHaveProperty('rider_base_flat_upto_2_km');
+      expect(updateData).not.toHaveProperty('rider_base_per_km_above_2');
+    });
+
+    it('rejects a rider base half-pair independently before any DB write', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      for (const partial of [
+        { rider_base_flat_upto_2_km: 25 },
+        { rider_base_per_km_above_2: 15 },
+      ]) {
+        const result = await updateAppSettings({
+          delivery_flat_upto_2_km: 30,
+          delivery_per_km_above_2: 20,
+          ...partial,
+        });
+        expect(result.success).toBe(false);
+        expect(result.error).toBe('Both rider base pay rate fields are required together.');
+      }
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+      expect(revalidateTag).not.toHaveBeenCalled();
+      expect(revalidatePath).not.toHaveBeenCalled();
+    });
+
+    it('rejects invalid rider base values with valid customer pair before any DB write', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      const invalidPairs = [
+        { rider_base_flat_upto_2_km: 20, rider_base_per_km_above_2: 9 },
+        { rider_base_flat_upto_2_km: 0, rider_base_per_km_above_2: 15 },
+        { rider_base_flat_upto_2_km: 25, rider_base_per_km_above_2: 1001 },
+        { rider_base_flat_upto_2_km: 25.5, rider_base_per_km_above_2: 15 },
+      ];
+      for (const riderPair of invalidPairs) {
+        const result = await updateAppSettings({
+          delivery_flat_upto_2_km: 30,
+          delivery_per_km_above_2: 20,
+          ...riderPair,
+        });
+        expect(result.success).toBe(false);
+        expect(result.error).toMatch(/rider base pay/i);
+      }
+      const dropError = await updateAppSettings({
+        delivery_flat_upto_2_km: 30,
+        delivery_per_km_above_2: 20,
+        rider_base_flat_upto_2_km: 20,
+        rider_base_per_km_above_2: 9,
+      });
+      expect(dropError.error).toMatch(/at least ₹10\/km/i);
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+      expect(revalidateTag).not.toHaveBeenCalled();
+      expect(revalidatePath).not.toHaveBeenCalled();
+    });
+
+    it('rejects invalid customer values with valid rider pair independently before any DB write', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      const invalidPairs = [
+        { delivery_flat_upto_2_km: 20, delivery_per_km_above_2: 9 },
+        { delivery_flat_upto_2_km: 0, delivery_per_km_above_2: 12 },
+        { delivery_flat_upto_2_km: 20, delivery_per_km_above_2: 1001 },
+        { delivery_flat_upto_2_km: 20.5, delivery_per_km_above_2: 12 },
+      ];
+      for (const customerPair of invalidPairs) {
+        const result = await updateAppSettings({
+          ...customerPair,
+          rider_base_flat_upto_2_km: 25,
+          rider_base_per_km_above_2: 15,
+        });
+        expect(result.success).toBe(false);
+        expect(result.error).toBeTruthy();
+        expect(result.error).not.toMatch(/rider base pay/i);
+      }
+      const halfPair = await updateAppSettings({
+        delivery_flat_upto_2_km: 30,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
+      });
+      expect(halfPair.success).toBe(false);
+      expect(halfPair.error).toBe('Both delivery rate fields are required together.');
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+      expect(revalidateTag).not.toHaveBeenCalled();
+      expect(revalidatePath).not.toHaveBeenCalled();
+    });
+
+    it('revalidates delivery-fee and settings cache tags immediately after saving both pairs', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      const result = await updateAppSettings({
+        delivery_flat_upto_2_km: 30,
+        delivery_per_km_above_2: 20,
+        rider_base_flat_upto_2_km: 25,
+        rider_base_per_km_above_2: 15,
+      });
+      expect(result.success, result.error).toBe(true);
+      expect(revalidateTag).toHaveBeenCalledWith('delivery-fee', { expire: 0 });
+      expect(revalidateTag).toHaveBeenCalledWith('settings', { expire: 0 });
+      expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
+    });
+
     it('rejects invalid peak pay windows and amounts before any DB write', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
       const invalidPayloads = [
