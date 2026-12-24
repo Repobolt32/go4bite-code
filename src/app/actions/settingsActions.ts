@@ -8,7 +8,11 @@ import { logger } from '@/lib/logger';
 import { getClientIp } from '@/lib/clientIp';
 import { rateLimit } from '@/lib/rateLimit';
 import { validateDeliveryFeeUpdate } from '@/lib/deliveryFee';
-import { validatePeakPayConfig, validateReturnPayConfig } from '@/lib/riderPayout';
+import {
+  validatePeakPayConfig,
+  validateReturnPayConfig,
+  validateRiderBaseUpdate,
+} from '@/lib/riderPayout';
 
 export async function getAppSettings() {
   // BUG-002: public-by-design read (anonymous checkout needs delivery_enabled +
@@ -41,6 +45,8 @@ export async function updateAppSettings(updates: {
   rating_display_threshold?: number;
   delivery_flat_upto_2_km?: number;
   delivery_per_km_above_2?: number;
+  rider_base_flat_upto_2_km?: number;
+  rider_base_per_km_above_2?: number;
   return_pay_enabled?: boolean;
   return_pay_per_km?: number;
   peak_pay_enabled?: boolean;
@@ -72,6 +78,12 @@ export async function updateAppSettings(updates: {
     updates.delivery_per_km_above_2,
   );
   if (feeError) return { success: false, error: feeError };
+
+  const riderBaseError = validateRiderBaseUpdate(
+    updates.rider_base_flat_upto_2_km,
+    updates.rider_base_per_km_above_2,
+  );
+  if (riderBaseError) return { success: false, error: riderBaseError };
 
   if (updates.return_pay_enabled !== undefined && typeof updates.return_pay_enabled !== 'boolean') {
     return { success: false, error: 'Return pay toggle must be enabled or disabled.' };
