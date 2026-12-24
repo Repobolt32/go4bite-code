@@ -211,4 +211,84 @@ describe('quoteOrder (price preview — no DB write)', () => {
       expect(result.data.delivery_fee).toBe(66);
     }
   });
+
+  it('prices the quote fee from customer columns only when rider base rates differ (#187)', async () => {
+    const row = {
+      delivery_enabled: true, max_delivery_radius: 50,
+      delivery_flat_upto_2_km: 20, delivery_per_km_above_2: 12,
+      rider_base_flat_upto_2_km: 50, rider_base_per_km_above_2: 25,
+      return_pay_enabled: true, return_pay_per_km: 5,
+    };
+    svc.from.mockImplementation((table: string) => {
+      if (table === 'app_settings')
+        return { select: () => ({ eq: () => ({ single: async () => ({ data: row, error: null }) }) }) };
+      return chainFor(table);
+    });
+    dist.getGoogleMapsRouteData.mockResolvedValue({ distanceKm: 3.3, durationSeconds: 600 });
+    const result = await quoteOrder(validInput);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      // Customer round(3.3 * 12) = 40; rider base round(3.3 * 25) = 83 must not leak in.
+      expect(result.data.delivery_fee).toBe(40);
+      expect(result.data.total_amount).toBe(400 + 40);
+    }
+  });
+
+  it('a free-delivery offer zeroes only the quoted customer delivery fee (#187)', async () => {
+    const row = {
+      delivery_enabled: true, max_delivery_radius: 50,
+      delivery_flat_upto_2_km: 20, delivery_per_km_above_2: 12,
+      rider_base_flat_upto_2_km: 30, rider_base_per_km_above_2: 20,
+    };
+    const offers = [
+      { id: 'offer-free', type: 'free_delivery', config: { threshold: 100 }, active: true, start_time: null, end_time: null },
+    ];
+    svc.from.mockImplementation((table: string) => {
+      if (table === 'app_settings')
+        return { select: () => ({ eq: () => ({ single: async () => ({ data: row, error: null }) }) }) };
+      if (table === 'offers')
+        return { select: () => ({ eq: async () => ({ data: offers, error: null }) }) };
+      return chainFor(table);
+    });
+    dist.getGoogleMapsRouteData.mockResolvedValue({ distanceKm: 3.3, durationSeconds: 600 });
+    const result = await quoteOrder(validInput);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.delivery_fee).toBe(0);
+      expect(result.data.total_amount).toBe(400);
+      expect(result.data.discount_amount).toBe(0);
+    }
+  });
+
+  it('changing the customer delivery charge changes the quote fee while rider base stays fixed (#187)', async () => {
+    const baseRow = {
+      delivery_enabled: true, max_delivery_radius: 50,
+      delivery_flat_upto_2_km: 20, delivery_per_km_above_2: 12,
+      rider_base_flat_upto_2_km: 30, rider_base_per_km_above_2: 20,
+    };
+    const setRow = (row: Record<string, unknown>) => {
+      svc.from.mockImplementation((table: string) => {
+        if (table === 'app_settings')
+          return { select: () => ({ eq: () => ({ single: async () => ({ data: row, error: null }) }) }) };
+        return chainFor(table);
+      });
+    };
+    dist.getGoogleMapsRouteData.mockResolvedValue({ distanceKm: 3.3, durationSeconds: 600 });
+
+    setRow(baseRow);
+    const first = await quoteOrder(validInput);
+    expect(first.success).toBe(true);
+    if (first.success) {
+      expect(first.data.delivery_fee).toBe(40);
+      expect(first.data.total_amount).toBe(440);
+    }
+
+    setRow({ ...baseRow, delivery_flat_upto_2_km: 10, delivery_per_km_above_2: 8 });
+    const second = await quoteOrder(validInput);
+    expect(second.success).toBe(true);
+    if (second.success) {
+      expect(second.data.delivery_fee).toBe(26);
+      expect(second.data.total_amount).toBe(426);
+    }
+  });
 });
