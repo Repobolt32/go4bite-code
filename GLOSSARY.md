@@ -21,3 +21,4 @@ the business level; how each rule is implemented lives in the code and ADRs.
 | **Trip payout** | The total payout fixed on one order when it is placed: base pay plus return pay (when applicable) plus peak pay (when applicable). Cancelled orders do not earn return pay or peak pay. |
 | **Return leg pay** | Pay for bringing food from a cancelled-after-pickup order back to the restaurant; distinct from return pay. |
 | **Net margin** | Gross order total (including delivery charge) of paid, non-cancelled orders minus rider payout for the report period, ensuring delivery charges are never subtracted twice. |
+| **Customer delivery charge** | The delivery fee shown to and paid by the customer at checkout. The owner sets it independently of rider payout; a free-delivery offer can reduce it to zero (owner-funded) without changing what the rider is paid. |
