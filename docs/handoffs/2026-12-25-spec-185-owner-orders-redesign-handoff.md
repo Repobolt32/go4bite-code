@@ -1,16 +1,16 @@
-# Handoff — Spec #185 Owner Orders redesign (implemented 2026-12-25; awaiting commit)
+# Handoff — Spec #185 Owner Orders redesign (committed 25e6921, pushed 2026-12-25)
 
 ## Where this lives
 
 - Worktree: `E:\desktop\go4bite\go4bite-code\.claude\worktrees\spec-c` (do not `cd` out or touch sibling worktrees; shared stash is off-limits).
-- Branch: `feat/185-owner-orders-redesign`, based on `dc239ef` (`main`).
-- **Nothing committed or pushed.** All #185 work is uncommitted in this worktree (tracked modifications plus untracked source/tests/design-refs/test plan). No PR, issue comments, or closures were created.
+- Branch: `feat/185-owner-orders-redesign` (based on `dc239ef`), pushed to `origin/feat/185-owner-orders-redesign`; commit `25e6921`.
+- All #185 work is committed and pushed except the pre-existing unrelated `GLOSSARY.md` modification, left uncommitted as instructed. No PR, issue comments, or closures were created.
 - Dev server is stopped; port 3000 free. `npm ci` was run at the start of the session.
-- Status: implementation + all 7 independent-review fixes complete; lint/typecheck/static/full unit/build and affected integration + E2E specs pass (see Verification below). Remaining action is user-approved commit/push/PR.
+- Status: implementation + all 7 independent-review fixes complete; lint/typecheck/static/full unit/build and affected integration + E2E specs pass (see Verification below). Remaining action is user-approved PR/issue closures.
 
 ## What is implemented (#195–#203)
 
-Reference designs (committed-in-tree? no — untracked new files):
+Reference designs (committed in `25e6921`):
 - `docs/design/references/owner-cancelled-cards.jpg`
 - `docs/design/references/owner-orders-dashboard.jpg`
 
@@ -22,7 +22,7 @@ Main changes:
 - **Rapido Drop Page** (`src/lib/jwtSecrets.ts`, `src/lib/rapidoDropToken.ts`, `src/app/actions/rapidoDropActions.ts`, `src/app/drop/[token]/page.tsx`, `src/components/RapidoDropActions.tsx`, `src/proxy.ts`): JWT role `rapido-drop`, 10 min TTL, `/drop/<token>`, noindex/no-store/no-referrer; `RapidoDispatch.tsx` has a single Rapido control that books or reopens the panel, with inline Unbook; panel mints QR on open.
 - **Reads/routes/pages**: `src/lib/ownerOrdersRead.ts`, `src/lib/ownerDashboardRead.ts`, `src/lib/cancelledOrdersRead.ts`, `src/lib/completedOrdersRead.ts`, `src/app/api/admin/orders/route.ts`, `src/app/admin/orders/page.tsx`.
 
-Tests added/updated (all uncommitted):
+Tests added/updated (committed in `25e6921`):
 - Unit: `OwnerDashboardRedesign.test.tsx` (11 incl. authoritative poll + stale load-more races), `CancelledOrderCard.test.tsx`, `CancelledOrdersSection.test.tsx`, `OrderCardCancel.test.tsx`, `ReturnOtpPanel.test.tsx` (incl. expired-rotation retry), `RapidoDropActions.test.tsx`, `rapidoDropActions.test.ts`, `rapidoDropPage.test.tsx`, `rapidoDropToken.test.ts`, `jwtSecrets.test.ts`, `ownerOrdersRead.test.ts`, `ownerOrderCancelActions.test.ts` (incl. late-capture races), `ownerOrderCancelSettlement.test.ts`, `ReturnControl.test.tsx` (custom penalty validation), plus updates to existing owner/order tests.
 - Integration: `src/tests/integration/orders/owner-orders-reads.test.ts` (7 incl. mixed unresolved/delivered pagination), `owner-cancel.test.ts`.
 - E2E: new `src/tests/e2e/owner-orders-redesign.spec.ts`; updated `cancelled-orders-shell.spec.ts`, `completed-orders-view.spec.ts`, `rider-return-settlement.spec.ts`.
@@ -57,8 +57,8 @@ Fix summary: (1) active snapshot poll is authoritative without `since`/cursor me
 
 ## Next steps
 
-1. User review of the uncommitted diff; no further code changes known outstanding.
-2. Only if asked: commit on `feat/185-owner-orders-redesign`, then push/open PR/close #195–#203 and #185. Do not push/open PR/comment on issues without explicit user request; exclude `.env`/credentials; keep `docs/design/references/*.jpg` and test-plan doc from the diff as decided with the user.
+1. **Committed and pushed** as `25e6921` on `origin/feat/185-owner-orders-redesign` (pre-existing `GLOSSARY.md` change excluded and left uncommitted). No further code changes known outstanding.
+2. Only if asked: open PR for `feat/185-owner-orders-redesign` and close #195–#203 / #185. Do not open PR/comment on issues without explicit user request.
 3. If re-running the complete gate as one command, run foreground on a machine with sufficient free memory (or `npm run test` + `npm run build` separately, as done here).
 
 ## Important repo context / gotchas
