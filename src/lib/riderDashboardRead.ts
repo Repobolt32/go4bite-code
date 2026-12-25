@@ -1,5 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { computeSettlementBreakdown } from '@/lib/riderPayout';
+import { computeSettlementBreakdown, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { logger } from '@/lib/logger';
 import { withTimeout } from '@/lib/withTimeout';
@@ -309,6 +309,7 @@ export interface RiderDashboardData {
   activeOrders?: Record<string, unknown>[];
   pendingReturns?: RiderPendingReturn[];
   penaltyNotice?: { count: number; total: number } | null;
+  payoutConfig?: RiderPayoutConfig;
   authExpired?: boolean;
   error?: string;
 }
@@ -320,18 +321,27 @@ export interface RiderDashboardData {
  * instead of blanking live order cards.
  */
 export async function readRiderDashboardData(riderId: string): Promise<RiderDashboardData> {
-  const [statsResult, activeOrdersResult, pendingReturnsResult, penaltiesResult] =
-    await Promise.allSettled([
-      withTimeout(computeRiderStats(riderId), RIDER_DB_TIMEOUT_MS, 'rider stats'),
-      withTimeout(fetchActiveOrders(riderId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
-      withTimeout(fetchPendingReturns(riderId), RIDER_DB_TIMEOUT_MS, 'rider pending returns'),
-      withTimeout(fetchUnappliedPenalties(riderId), RIDER_DB_TIMEOUT_MS, 'rider unapplied penalties'),
-    ]);
+  const [
+    statsResult,
+    activeOrdersResult,
+    pendingReturnsResult,
+    penaltiesResult,
+    payoutConfigResult,
+  ] = await Promise.allSettled([
+    withTimeout(computeRiderStats(riderId), RIDER_DB_TIMEOUT_MS, 'rider stats'),
+    withTimeout(fetchActiveOrders(riderId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
+    withTimeout(fetchPendingReturns(riderId), RIDER_DB_TIMEOUT_MS, 'rider pending returns'),
+    withTimeout(fetchUnappliedPenalties(riderId), RIDER_DB_TIMEOUT_MS, 'rider unapplied penalties'),
+    withTimeout(getRiderPayoutConfig(), RIDER_DB_TIMEOUT_MS, 'rider payout config'),
+  ]);
 
   if (penaltiesResult.status === 'rejected') {
     logger.error('[RiderDashboard] dashboard penalties timed out', penaltiesResult.reason);
   } else if (penaltiesResult.value.error) {
     logger.error('[RiderDashboard] dashboard penalties query failed', penaltiesResult.value.error);
+  }
+  if (payoutConfigResult.status === 'rejected') {
+    logger.warn('[RiderDashboard] dashboard payout config timed out', payoutConfigResult.reason);
   }
 
   const penaltiesOk = penaltiesResult.status === 'fulfilled' && !penaltiesResult.value.error;
@@ -361,5 +371,8 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
           ? { count: unappliedPenalties.length, total: pendingTotal }
           : null
         : undefined,
+    ...(payoutConfigResult.status === 'fulfilled'
+      ? { payoutConfig: payoutConfigResult.value }
+      : {}),
   };
 }

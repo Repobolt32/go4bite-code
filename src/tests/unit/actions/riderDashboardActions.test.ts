@@ -60,7 +60,49 @@ describe('getRiderDashboardData', () => {
     expect(res.stats?.weekEarnings).toBe(0);
     expect(res.stats?.weekDeliveries).toBe(0);
     expect(res.penaltyNotice).toBeNull();
-    expect(fromMock).toHaveBeenCalledTimes(7); // riders totals + orders (active + week delivered + week cancelled) + returns (pending + unapplied penalties + week returned)
+    expect(fromMock).toHaveBeenCalledTimes(8); // riders totals + orders (active + week delivered + week cancelled) + returns (pending + unapplied penalties + week returned) + app_settings payout config
+  });
+
+  it('includes the stored rider payout config in the dashboard payload', async () => {
+    fromMock.mockImplementation((table: string) => {
+      if (table === 'riders') return chainable(statsRow);
+      if (table === 'app_settings') {
+        const chain: Record<string, unknown> = {};
+        chain.select = () => chain;
+        chain.eq = () => chain;
+        chain.maybeSingle = () =>
+          Promise.resolve({
+            data: {
+              rider_base_flat_upto_2_km: 30,
+              rider_base_per_km_above_2: 20,
+              return_pay_enabled: false,
+              return_pay_per_km: 3,
+              peak_pay_enabled: false,
+              peak_pay_start: null,
+              peak_pay_end: null,
+              peak_pay_amount: 0,
+            },
+            error: null,
+          });
+        return chain;
+      }
+      return chainable({ data: [], count: 0 });
+    });
+
+    const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');
+    const res = await getRiderDashboardData('tok', RIDER);
+
+    expect(res.success).toBe(true);
+    expect(res.payoutConfig).toEqual({
+      flatUpTo2Km: 30,
+      perKmAbove2: 20,
+      returnPayEnabled: false,
+      returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    });
   });
 
   it('auth failure → definitive authExpired, no data queries', async () => {
@@ -306,7 +348,7 @@ describe('getRiderDashboardData', () => {
     expect(res.penaltyNotice).toEqual({ count: 1, total: 410 });
   });
 
-  it('RD-4 & RD-5: exactly 1 auth verification and 7 data DB queries (riders 1 + orders 3 + returns 3)', async () => {
+  it('RD-4 & RD-5: exactly 1 auth verification and 8 data DB queries (riders 1 + orders 3 + returns 3 + app_settings 1)', async () => {
     const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');
     await getRiderDashboardData('tok', RIDER);
     expect(mocks.verifyRiderToken).toHaveBeenCalledTimes(1);
@@ -314,7 +356,8 @@ describe('getRiderDashboardData', () => {
     expect(tableCalls.filter((t) => t === 'riders')).toHaveLength(1);
     expect(tableCalls.filter((t) => t === 'orders')).toHaveLength(3);
     expect(tableCalls.filter((t) => t === 'order_returns')).toHaveLength(3);
-    expect(fromMock).toHaveBeenCalledTimes(7);
+    expect(tableCalls.filter((t) => t === 'app_settings')).toHaveLength(1);
+    expect(fromMock).toHaveBeenCalledTimes(8);
   });
 
   it('a hung data read times out and returns partial data without claiming auth expiry', async () => {
@@ -339,6 +382,7 @@ describe('getRiderDashboardData', () => {
       expect(res.activeOrders).toBeUndefined();
       expect(res.pendingReturns).toBeUndefined();
       expect(res.penaltyNotice).toBeUndefined();
+      expect(res.payoutConfig).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }

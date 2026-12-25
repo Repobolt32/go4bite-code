@@ -153,6 +153,8 @@ describe('Ticket #180 peak pay lifecycle against real DB', () => {
       .update({
         delivery_flat_upto_2_km: 20,
         delivery_per_km_above_2: 12,
+        rider_base_flat_upto_2_km: 20,
+        rider_base_per_km_above_2: 12,
         return_pay_enabled: false,
         return_pay_per_km: 3,
         peak_pay_enabled: false,

@@ -7,6 +7,7 @@ vi.mock('@/lib/logger', () => ({
 import {
   calculateDeliveryFee,
   validateDeliveryFeeConfig,
+  validateDeliveryFeeUpdate,
   deliveryFeeConfigFromRow,
   DEFAULT_DELIVERY_FEE_CONFIG,
   type DeliveryFeeConfig,
@@ -80,5 +81,35 @@ describe('deliveryFeeConfigFromRow', () => {
     expect(deliveryFeeConfigFromRow({ delivery_flat_upto_2_km: '-5', delivery_per_km_above_2: '12' })).toEqual(DEFAULT_DELIVERY_FEE_CONFIG);
     expect(deliveryFeeConfigFromRow({ delivery_flat_upto_2_km: '20', delivery_per_km_above_2: '9' })).toEqual(DEFAULT_DELIVERY_FEE_CONFIG);
     expect(deliveryFeeConfigFromRow({ delivery_flat_upto_2_km: null, delivery_per_km_above_2: '' })).toEqual(DEFAULT_DELIVERY_FEE_CONFIG);
+  });
+
+  it('reads only customer delivery charge columns and ignores rider base columns', () => {
+    expect(
+      deliveryFeeConfigFromRow({
+        delivery_flat_upto_2_km: 30,
+        delivery_per_km_above_2: 20,
+        rider_base_flat_upto_2_km: 50,
+        rider_base_per_km_above_2: 25,
+      }),
+    ).toEqual({ flatUpTo2Km: 30, perKmAbove2: 20 });
+    expect(
+      deliveryFeeConfigFromRow({
+        rider_base_flat_upto_2_km: 50,
+        rider_base_per_km_above_2: 25,
+      }),
+    ).toEqual(DEFAULT_DELIVERY_FEE_CONFIG);
+  });
+});
+
+describe('validateDeliveryFeeUpdate', () => {
+  it('validates the customer pair independently and rejects half-pairs with clear messages', () => {
+    expect(validateDeliveryFeeUpdate(25, 15)).toBeNull();
+    expect(validateDeliveryFeeUpdate(undefined, undefined)).toBeNull();
+    expect(validateDeliveryFeeUpdate(25, undefined)).toBe('Both delivery rate fields are required together.');
+    expect(validateDeliveryFeeUpdate(undefined, 15)).toBe('Both delivery rate fields are required together.');
+    expect(validateDeliveryFeeUpdate(20, 9)).toMatch(/per-km rate must be at least ₹10\/km/i);
+    expect(validateDeliveryFeeUpdate(20.5, 12)).toMatch(/flat charge up to 2 km must be a whole number/i);
+    expect(validateDeliveryFeeUpdate(20, 12)).toBeNull();
+    expect(validateDeliveryFeeUpdate(20, 10)).toBeNull();
   });
 });

@@ -118,6 +118,8 @@ const BASE_INPUT: OrderInput = {
 function setupOrderDb(opts: {
   flat: number;
   rate: number;
+  riderFlat?: number;
+  riderRate?: number;
   returnPayEnabled: boolean;
   returnPayPerKm: number;
   peakPayEnabled?: boolean;
@@ -159,6 +161,8 @@ function setupOrderDb(opts: {
                 max_delivery_radius: 50,
                 delivery_flat_upto_2_km: opts.flat,
                 delivery_per_km_above_2: opts.rate,
+                rider_base_flat_upto_2_km: opts.riderFlat ?? opts.flat,
+                rider_base_per_km_above_2: opts.riderRate ?? opts.rate,
                 return_pay_enabled: opts.returnPayEnabled,
                 return_pay_per_km: opts.returnPayPerKm,
                 peak_pay_enabled: opts.peakPayEnabled ?? false,
@@ -233,6 +237,28 @@ describe('Ticket #178 solo order placement freeze', () => {
     expect(payload.rider_base_pay).toBe(40);
     expect(payload.rider_return_pay).toBe(0);
     expect(payload.rider_earning).toBe(40);
+  });
+
+  it('uses rider_base_* rates for frozen rider payout, not the customer charge or defaults (#186)', async () => {
+    mocks.mockRoute.mockResolvedValue({ distanceKm: 3.3, durationSeconds: 600 });
+    setupOrderDb({
+      flat: 20,
+      rate: 12,
+      riderFlat: 24,
+      riderRate: 14,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+    });
+
+    const res = await createOrder(BASE_INPUT);
+    expect(res.success).toBe(true);
+    const payload = mocks.mockRpc.mock.calls[0][1].p_order;
+    // Customer fee: round(3.3 * 12) = 40
+    expect(payload.delivery_fee).toBe(40);
+    // Rider base from rider_base_*: round(3.3 * 14) = 46 (defaults would give 40)
+    expect(payload.rider_base_pay).toBe(46);
+    expect(payload.rider_return_pay).toBe(10); // round(3.3 * 3)
+    expect(payload.rider_earning).toBe(56);
   });
 
   it('keeps base + return pay frozen even when a free-delivery offer zeroes customer delivery_fee', async () => {
@@ -799,6 +825,198 @@ describe('Ticket #178 stage-3 post-pickup cancellation strip', () => {
       order_id: ORDER_ID,
       rider_id: RIDER_ID,
       return_leg_earning: 40,
+    });
+  });
+
+  it('cancelOrder stage 3 computes return-leg pay from the rider payout config, not the customer delivery fee', async () => {
+    mocks.mockPayoutConfig.mockResolvedValueOnce({
+      flatUpTo2Km: 30,
+      perKmAbove2: 20,
+      returnPayEnabled: true,
+      returnPayPerKm: 5,
+    });
+    vi.mocked(verifyCustomerSession).mockResolvedValue({
+      success: true,
+      session: { phone: '9876543210', phoneVerified: true, orderIds: [ORDER_ID] },
+    });
+
+    let capturedUpdate: Record<string, unknown> | null = null;
+    let capturedReturnInsert: Record<string, unknown> | null = null;
+
+    mocks.mockFrom
+      .mockReturnValueOnce({
+        select: () => ({
+          eq: () => ({
+            single: async () => ({
+              data: {
+                id: ORDER_ID,
+                order_status: 'out_for_delivery',
+                customer_phone: '9876543210',
+                payment_status: 'pending',
+                payment_method: 'cod',
+                created_at: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+                paid_at: null,
+                rider_id: RIDER_ID,
+                total_amount: 210,
+                items: [{ price: 200, quantity: 1 }],
+                delivery_fee: 10,
+                discount_amount: 0,
+                restaurant_id: 't1',
+                distance_km: 3.3,
+                batch_id: null,
+                razorpay_payment_id: null,
+                delivered_at: null,
+                tax_amount: 0,
+                tax_rate: 0,
+                rider_earning: 98,
+                rider_base_pay: 66,
+                rider_return_pay: 17,
+                rider_peak_pay: 15,
+              },
+              error: null,
+            }),
+          }),
+        }),
+      })
+      .mockReturnValueOnce({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: { tax_enabled: false, gst_rate: 0 }, error: null }),
+          }),
+        }),
+      })
+      .mockReturnValueOnce({
+        update: (payload: Record<string, unknown>) => {
+          capturedUpdate = payload;
+          return {
+            eq: () => ({
+              eq: () => ({
+                eq: () => ({
+                  select: () => ({
+                    single: async () => ({
+                      data: { id: ORDER_ID, order_status: 'cancelled', payment_status: 'pending' },
+                      error: null,
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          };
+        },
+      })
+      .mockReturnValueOnce({
+        insert: async (payload: Record<string, unknown>) => {
+          capturedReturnInsert = payload;
+          return { error: null };
+        },
+      });
+
+    const res = await cancelOrder(ORDER_ID, 'Customer unreachable');
+    expect(res.success).toBe(true);
+    // Stored base pay 66 retained; return 17 and peak 15 stripped.
+    expect(capturedUpdate).toMatchObject({
+      order_status: 'cancelled',
+      cancellation_stage: 3,
+      rider_return_pay: 0,
+      rider_peak_pay: 0,
+      rider_earning: 66,
+    });
+    // Return leg = base rules from rider config 30/20: round(3.3 * 20) = 66,
+    // far above the ₹10 customer delivery fee and excluding return/peak pay.
+    expect(capturedReturnInsert).toMatchObject({
+      order_id: ORDER_ID,
+      rider_id: RIDER_ID,
+      return_leg_earning: 66,
+    });
+  });
+
+  it('updateOrderStatus stage 3 computes return-leg pay from the rider payout config, not the customer delivery fee', async () => {
+    mocks.mockPayoutConfig.mockResolvedValueOnce({
+      flatUpTo2Km: 30,
+      perKmAbove2: 20,
+      returnPayEnabled: true,
+      returnPayPerKm: 5,
+    });
+    vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+
+    let capturedUpdate: Record<string, unknown> | null = null;
+    let capturedReturnInsert: Record<string, unknown> | null = null;
+
+    mocks.mockFrom
+      .mockReturnValueOnce({
+        select: () => ({
+          eq: () => ({
+            single: async () => ({
+              data: {
+                order_status: 'out_for_delivery',
+                payment_status: 'pending',
+                payment_method: 'cod',
+                batch_id: null,
+                rider_id: RIDER_ID,
+                created_at: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+                paid_at: null,
+                total_amount: 210,
+                items: [{ price: 200, quantity: 1 }],
+                delivery_fee: 10,
+                discount_amount: 0,
+                restaurant_id: 't1',
+                distance_km: 3.3,
+                tax_amount: 0,
+                tax_rate: 0,
+                rider_earning: 98,
+                rider_base_pay: 66,
+                rider_return_pay: 17,
+                rider_peak_pay: 15,
+              },
+              error: null,
+            }),
+          }),
+        }),
+      })
+      .mockReturnValueOnce({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: { tax_enabled: false, gst_rate: 0 }, error: null }),
+          }),
+        }),
+      })
+      .mockReturnValueOnce({
+        update: (payload: Record<string, unknown>) => {
+          capturedUpdate = payload;
+          return {
+            eq: () => ({
+              eq: () => ({
+                select: () => ({
+                  single: async () => ({
+                    data: { id: ORDER_ID, payment_status: 'pending' },
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          };
+        },
+      })
+      .mockReturnValueOnce({
+        insert: async (payload: Record<string, unknown>) => {
+          capturedReturnInsert = payload;
+          return { error: null };
+        },
+      });
+
+    const res = await updateOrderStatus(ORDER_ID, 'cancelled', 'Admin stage-3 cancel');
+    expect(res.success).toBe(true);
+    expect(capturedUpdate).toMatchObject({
+      order_status: 'cancelled',
+      cancellation_stage: 3,
+      rider_return_pay: 0,
+      rider_peak_pay: 0,
+      rider_earning: 66,
+    });
+    expect(capturedReturnInsert).toMatchObject({
+      order_id: ORDER_ID,
+      rider_id: RIDER_ID,
+      return_leg_earning: 66,
     });
   });
 });

@@ -59,7 +59,10 @@ SELECT id, resto_lat, resto_lng FROM public.app_settings WHERE id = '1';
 SELECT restaurant_id, name, active, plan_expiry FROM public.restaurants WHERE restaurant_id = '<RESTO_ID>';
 
 
--- Unified delivery charge defaults (₹20 flat up to 2 km, ₹12/km above) are
--- created by 20261209000000_unified_delivery_charge.sql. The same charge is
--- the customer bill and the rider payout. Edit it per clone in
--- Admin → Settings → Delivery & payouts, not here.
+-- Delivery pricing uses two independent pairs in public.app_settings:
+--   - Customer delivery charge: delivery_flat_upto_2_km / delivery_per_km_above_2
+--     (created by 20261209000000_unified_delivery_charge.sql).
+--   - Rider base payout: rider_base_flat_upto_2_km / rider_base_per_km_above_2
+--     (created by 20261224000000_split_delivery_charge_rider_payout.sql, which
+--     backfills it from the prior unified delivery values; neutral defaults 20/12).
+-- Edit both per clone in Admin → Settings → Delivery & payouts, not here.

@@ -89,11 +89,21 @@ const BASE_INPUT: OrderInput = {
   lng: 85.01,
 };
 
-function setupOrderDb(opts: {
-  flat: number;
-  rate: number;
+interface OrderDbOptions {
+  customerFlat: number;
+  customerRate: number;
+  riderBaseFlat: number;
+  riderBaseRate: number;
+  returnPayEnabled?: boolean;
+  returnPayPerKm?: number;
+  peakPayEnabled?: boolean;
+  peakPayStart?: string | null;
+  peakPayEnd?: string | null;
+  peakPayAmount?: number;
   offers?: Array<{ id: string; type: string; config: Record<string, unknown>; active: boolean }>;
-}) {
+}
+
+function setupOrderDb(opts: OrderDbOptions) {
   mocks.mockFrom.mockImplementation((table: string) => {
     if (table === 'menu_items') {
       return {
@@ -125,8 +135,16 @@ function setupOrderDb(opts: {
               data: {
                 delivery_enabled: true,
                 max_delivery_radius: 50,
-                delivery_flat_upto_2_km: opts.flat,
-                delivery_per_km_above_2: opts.rate,
+                delivery_flat_upto_2_km: opts.customerFlat,
+                delivery_per_km_above_2: opts.customerRate,
+                rider_base_flat_upto_2_km: opts.riderBaseFlat,
+                rider_base_per_km_above_2: opts.riderBaseRate,
+                return_pay_enabled: opts.returnPayEnabled ?? false,
+                return_pay_per_km: opts.returnPayPerKm ?? 3,
+                peak_pay_enabled: opts.peakPayEnabled ?? false,
+                peak_pay_start: opts.peakPayStart ?? null,
+                peak_pay_end: opts.peakPayEnd ?? null,
+                peak_pay_amount: opts.peakPayAmount ?? 0,
               },
               error: null,
             }),
@@ -138,7 +156,7 @@ function setupOrderDb(opts: {
   });
 }
 
-describe('Issue #68 unified delivery money invariants', () => {
+describe('Customer delivery charge and rider payout independence invariants (#183)', () => {
   const prevEnv = { ...process.env };
 
   beforeEach(() => {
@@ -156,29 +174,35 @@ describe('Issue #68 unified delivery money invariants', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     process.env = { ...prevEnv };
   });
 
-  it('stores equal delivery_fee and rider_earning (40) for a 3.3 km order, then freezes earning when rate changes to ₹20/km (66)', async () => {
-    setupOrderDb({ flat: 20, rate: 12 });
+  it('prices customer fee from customer columns and rider payout from rider base columns, freezing changing customer config', async () => {
+    setupOrderDb({ customerFlat: 20, customerRate: 12, riderBaseFlat: 20, riderBaseRate: 12 });
     const firstRes = await createOrder(BASE_INPUT);
     expect(firstRes.success).toBe(true);
     const firstPayload = mocks.mockRpc.mock.calls[0][1].p_order;
     expect(firstPayload.delivery_fee).toBe(40);
     expect(firstPayload.rider_earning).toBe(40);
+    expect(firstPayload.rider_base_pay).toBe(40);
+    expect(firstPayload.rider_return_pay).toBe(0);
+    expect(firstPayload.rider_peak_pay).toBe(0);
 
-    // Owner changes per-km rate to ₹20/km; new 3.3 km order gets 66
+    // Owner raises only the customer delivery charge to ₹30 flat / ₹20 per km.
+    // New order: customer pays 66, rider still earns 40 from rider base columns.
     mocks.mockRpc.mockClear();
     clearTripRouteCaches();
-    setupOrderDb({ flat: 20, rate: 20 });
+    setupOrderDb({ customerFlat: 30, customerRate: 20, riderBaseFlat: 20, riderBaseRate: 12 });
     const secondRes = await createOrder(BASE_INPUT);
     expect(secondRes.success).toBe(true);
     const secondPayload = mocks.mockRpc.mock.calls[0][1].p_order;
     expect(secondPayload.delivery_fee).toBe(66);
-    expect(secondPayload.rider_earning).toBe(66);
+    expect(secondPayload.rider_earning).toBe(40);
+    expect(secondPayload.rider_base_pay).toBe(40);
 
-    // Accepting the first order after the rate hike must keep its stored 40, not 66
-    mocks.mockPayoutConfig.mockResolvedValue({ flatUpTo2Km: 20, perKmAbove2: 20 });
+    // Accepting the first order after the customer charge hike must keep its stored 40.
+    mocks.mockPayoutConfig.mockResolvedValue({ flatUpTo2Km: 20, perKmAbove2: 12 });
     let capturedAcceptUpdate: Record<string, unknown> | null = null;
     const updateMock = vi.fn((payload: Record<string, unknown>) => {
       capturedAcceptUpdate = payload;
@@ -221,6 +245,98 @@ describe('Issue #68 unified delivery money invariants', () => {
     const acceptRes = await acceptOrder('valid-token', ORDER_ID, RIDER_ID);
     expect(acceptRes.success).toBe(true);
     expect(capturedAcceptUpdate).toMatchObject({ rider_earning: 40 });
+  });
+
+  it('keeps rider payout on rider base columns when the customer charge is lower or zero', async () => {
+    setupOrderDb({
+      customerFlat: 10,
+      customerRate: 5,
+      riderBaseFlat: 30,
+      riderBaseRate: 20,
+      offers: [{ id: 'offer-free', type: 'free_delivery', config: { threshold: 100 }, active: true }],
+    });
+
+    const res = await createOrder(BASE_INPUT);
+    expect(res.success).toBe(true);
+    const payload = mocks.mockRpc.mock.calls[0][1].p_order;
+    // Free delivery zeroes only the customer charge; rider earns 3.3 km * ₹20 = ₹66.
+    expect(payload.delivery_fee).toBe(0);
+    expect(payload.rider_earning).toBe(66);
+    expect(payload.rider_base_pay).toBe(66);
+  });
+
+  it('freezes rider base/return/peak breakdown from rider config when a free-delivery offer zeroes the customer fee', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T13:30:00.000Z') });
+    const riderFields = {
+      riderBaseFlat: 30,
+      riderBaseRate: 20,
+      returnPayEnabled: true,
+      returnPayPerKm: 5,
+      peakPayEnabled: true,
+      peakPayStart: '19:00',
+      peakPayEnd: '21:00',
+      peakPayAmount: 15,
+    };
+    const offer = [{ id: 'offer-free', type: 'free_delivery', config: { threshold: 100 }, active: true }];
+    setupOrderDb({ customerFlat: 20, customerRate: 12, ...riderFields, offers: offer });
+
+    const res = await createOrder(BASE_INPUT);
+    expect(res.success).toBe(true);
+    const payload = mocks.mockRpc.mock.calls[0][1].p_order;
+    // Customer subtotal 400; free delivery zeroes only the customer's ₹40 fee.
+    expect(payload.delivery_fee).toBe(0);
+    expect(payload.total_amount).toBe(400);
+    expect(payload.discount_amount).toBe(0);
+    expect(payload.applied_offers).toEqual([
+      { id: 'offer-free', type: 'free_delivery', config: { threshold: 100 } },
+    ]);
+    // Rider payout at 3.3 km from rider base 30/20 + return 5/km + peak 15:
+    // base round(3.3 * 20) = 66, return round(3.3 * 5) = 17, peak 15.
+    expect(payload.rider_base_pay).toBe(66);
+    expect(payload.rider_return_pay).toBe(17);
+    expect(payload.rider_peak_pay).toBe(15);
+    expect(payload.rider_earning).toBe(98);
+  });
+
+  it('changing only the customer delivery charge changes delivery_fee/total but leaves the rider breakdown identical', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T13:30:00.000Z') });
+    const riderFields = {
+      riderBaseFlat: 30,
+      riderBaseRate: 20,
+      returnPayEnabled: true,
+      returnPayPerKm: 5,
+      peakPayEnabled: true,
+      peakPayStart: '19:00',
+      peakPayEnd: '21:00',
+      peakPayAmount: 15,
+    };
+
+    setupOrderDb({ customerFlat: 20, customerRate: 12, ...riderFields });
+    const firstRes = await createOrder(BASE_INPUT);
+    expect(firstRes.success).toBe(true);
+    const first = mocks.mockRpc.mock.calls[0][1].p_order;
+    // Customer round(3.3 * 12) = 40 (not rider round(3.3 * 20) = 66).
+    expect(first.delivery_fee).toBe(40);
+    expect(first.total_amount).toBe(440);
+    expect(first.rider_base_pay).toBe(66);
+    expect(first.rider_return_pay).toBe(17);
+    expect(first.rider_peak_pay).toBe(15);
+    expect(first.rider_earning).toBe(98);
+
+    // Owner lowers only the customer delivery charge to ₹10 flat / ₹8 per km.
+    mocks.mockRpc.mockClear();
+    clearTripRouteCaches();
+    setupOrderDb({ customerFlat: 10, customerRate: 8, ...riderFields });
+    const secondRes = await createOrder(BASE_INPUT);
+    expect(secondRes.success).toBe(true);
+    const second = mocks.mockRpc.mock.calls[0][1].p_order;
+    // Customer round(3.3 * 8) = 26; total 426.
+    expect(second.delivery_fee).toBe(26);
+    expect(second.total_amount).toBe(426);
+    expect(second.rider_base_pay).toBe(first.rider_base_pay);
+    expect(second.rider_return_pay).toBe(first.rider_return_pay);
+    expect(second.rider_peak_pay).toBe(first.rider_peak_pay);
+    expect(second.rider_earning).toBe(first.rider_earning);
   });
 
   it('keeps the stored earning when the order has coordinates but no route distance', async () => {
@@ -269,21 +385,7 @@ describe('Issue #68 unified delivery money invariants', () => {
     expect(capturedAcceptUpdate).toMatchObject({ rider_earning: 40 });
   });
 
-  it('keeps rider_earning at 40 when a 100%-off delivery offer zeroes customer delivery_fee', async () => {
-    setupOrderDb({
-      flat: 20,
-      rate: 12,
-      offers: [{ id: 'offer-free', type: 'free_delivery', config: { threshold: 100 }, active: true }],
-    });
-
-    const res = await createOrder(BASE_INPUT);
-    expect(res.success).toBe(true);
-    const payload = mocks.mockRpc.mock.calls[0][1].p_order;
-    expect(payload.delivery_fee).toBe(0);
-    expect(payload.rider_earning).toBe(40);
-  });
-
-  it('settlement pays stored 40 and recomputes rider_earning=null from distance using unified formula', () => {
+  it('settlement pays stored earnings and recomputes missing earnings from the rider payout base config only', () => {
     const breakdown = computeSettlementBreakdown(
       [
         { rider_earning: 40, distance_km: 3.3 },
@@ -295,5 +397,14 @@ describe('Issue #68 unified delivery money invariants', () => {
     );
     expect(breakdown.deliveredEarnings).toBe(80);
     expect(breakdown.netTotal).toBe(80);
+
+    const riderOnly = computeSettlementBreakdown(
+      [{ rider_earning: null, distance_km: 3.3 }],
+      [],
+      [],
+      { flatUpTo2Km: 30, perKmAbove2: 20 },
+    );
+    expect(riderOnly.deliveredEarnings).toBe(66);
+    expect(riderOnly.deliveredBasePay).toBe(66);
   });
 });

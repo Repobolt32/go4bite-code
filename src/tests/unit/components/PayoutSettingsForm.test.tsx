@@ -30,7 +30,12 @@ describe('PayoutSettingsForm (collapsed into DeliverySettingsForm)', () => {
     vi.clearAllMocks();
     mocks.mockGetAppSettings.mockResolvedValue({
       success: true,
-      data: { delivery_flat_upto_2_km: 20, delivery_per_km_above_2: 12 },
+      data: {
+        delivery_flat_upto_2_km: 20,
+        delivery_per_km_above_2: 12,
+        rider_base_flat_upto_2_km: 20,
+        rider_base_per_km_above_2: 12,
+      },
     });
     mocks.mockGetRestaurantSettings.mockResolvedValue({
       success: true,

@@ -93,13 +93,13 @@ Supabase dashboard (per restaurant project — **you** do this in the UI):
 - [ ] Build + install the APK; confirm the app label and login screen show the restaurant name
 
 ### Pricing
-- [ ] Set `DELIVERY_FEE_UPTO_2KM/3KM/5KM`, `AFTER_5KM_BASE`, `AFTER_5KM_PER_KM`, `DEAD_MILES_PER_KM`, `BONUS_6_ORDERS`, `BONUS_10_ORDERS` envs (defaults live in `src/lib/pricing.ts`; unset = current standard fees)
+- [ ] Set `DELIVERY_FLAT_UPTO_2KM`, `DELIVERY_PER_KM_ABOVE_2`, `RIDER_BASE_FLAT_UPTO_2KM`, `RIDER_BASE_PER_KM_ABOVE_2` envs (defaults live in `src/lib/deliveryFee.ts` and `src/lib/riderPayout.ts`; unset = current standard rates). Customer delivery charge and rider payout are independent pairs.
 - [ ] Plans (manual renewal — no trial, no auto-billing):
   - Starter ₹1,499 — 500 orders, rider app, 1 rider pool
   - Growth ₹3,499 — 1,500 orders, batching/dispatch, settlements, reports
   - Pro ₹7,999 — unlimited fair use, custom domain, WhatsApp notifications, priority support
 - [ ] Record the renewal date in the tracker.
-- Delivery fees are admin-tunable at runtime under **Admin → Settings → Delivery & fees** (5 slabs incl. after-5 base/per-km). The `DELIVERY_FEE_*` envs stay as boot-strap fallbacks: unset env = DB defaults (30/35/45 + 15/7), DB row wins after first save. Hours are set on the same tab — `open_time`/`close_time` blank = always open; set values gate checkout server-side.
+- Delivery pricing is admin-tunable at runtime under **Admin → Settings → Delivery & payouts** (separate Customer delivery charge and Rider payout sections, plus return pay and peak pay controls). The env pairs stay as bootstrap fallbacks; DB row wins after first save. Hours are set on the same tab — `open_time`/`close_time` blank = always open; set values gate checkout server-side.
 ### Owner order alerts (2026-10-31)
 - Decision: trials require the Resto desktop app (Electron) for order alerts.
 - Browser-only admins must keep the dashboard tab open; the bell polls every 15 s.

@@ -7,6 +7,10 @@ record.
 
 - **Date:** 2026-12-21
 - **Supersedes:** none (extends the unified delivery charge decision, issue #68)
+- **Partially superseded by:** ADR 0004 — the unified-charge premise (rider
+  payout = customer delivery charge) is replaced by separate customer delivery
+  charge and rider payout configs. The trip payout, return pay, peak pay,
+  cancellation, and visibility rules (D1–D6) remain in force.
 - **Related:** `GLOSSARY.md` terms Base pay, Return pay, Peak pay, Trip payout,
   Return leg pay.
 
@@ -14,7 +18,9 @@ record.
 
 **Rider payout is currently the customer delivery charge.** The owner sets one
 flat charge (up to 2 km) and one per-km rate (above 2 km); that same number is
-the customer's delivery fee and the rider's payout. It is frozen onto the order
+the customer's delivery fee and the rider's payout. *(Superseded premise:
+ADR 0004 decouples rider payout from the customer delivery charge; the rules in
+this record remain in force.)* It is frozen onto the order
 as `orders.rider_earning` at placement, and every downstream surface sums it:
 settlement, owner payouts, reports, rider stats, earnings history, and history.
 The rider app's offer surfaces do not always read the stored value — the offer

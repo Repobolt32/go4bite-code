@@ -1434,6 +1434,58 @@ describe('RiderDashboardPage', () => {
     );
   });
 
+  it('forwards the fetched rider payout config so null rider_earning fallbacks use it', async () => {
+    const payoutConfig = {
+      flatUpTo2Km: 30,
+      perKmAbove2: 20,
+      returnPayEnabled: false,
+      returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    };
+    const trip = {
+      id: 'o-fallback-1',
+      friendly_id: 'FALLBACK',
+      customer_name: 'Fallback Customer',
+      delivery_address: '1 Test St',
+      distance_km: 3,
+      rider_earning: null,
+      delivered_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      order_status: 'delivered',
+    };
+    fetchMock.mockImplementation((url) => {
+      if (String(url).startsWith('/api/rider/history')) {
+        return Promise.resolve(makeFetchResponse({ success: true, data: [trip] }));
+      }
+      return Promise.resolve(
+        makeFetchResponse({
+          success: true,
+          stats: defaultStats,
+          activeOrders: [],
+          pendingReturns: [],
+          penaltyNotice: null,
+          payoutConfig,
+          authExpired: false,
+        }),
+      );
+    });
+
+    render(<RiderDashboardPage />);
+    await screen.findByTestId('terminal-view');
+    await waitFor(() =>
+      expect(terminalViewProps.current?.payoutConfig).toEqual(payoutConfig),
+    );
+
+    await act(async () => { fireEvent.click(screen.getByText('History')); });
+    await screen.findByText('Fallback Customer');
+    expect(historyViewProps.current?.payoutConfig).toEqual(payoutConfig);
+    // 3 km × ₹20/km = ₹60 (defaults 20/12 would give ₹36).
+    expect(screen.getByText('₹60')).toBeInTheDocument();
+  });
+
   it('forwards the 4th deliveryCode argument to markOrderAsDeliveredRider without storing it in web storage', async () => {
     Object.defineProperty(navigator, 'geolocation', {
       configurable: true,
