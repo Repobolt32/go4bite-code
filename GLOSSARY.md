@@ -21,3 +21,7 @@ the business level; how each rule is implemented lives in the code and ADRs.
 | **Trip payout** | The total payout fixed on one order when it is placed: base pay plus return pay (when applicable) plus peak pay (when applicable). Cancelled orders do not earn return pay or peak pay. |
 | **Return leg pay** | Pay for bringing food from a cancelled-after-pickup order back to the restaurant; distinct from return pay. |
 | **Net margin** | Gross order total (including delivery charge) of paid, non-cancelled orders minus rider payout for the report period, ensuring delivery charges are never subtracted twice. |
+| **Customer delivery charge** | The delivery fee shown to and paid by the customer at checkout. The owner sets it independently of rider payout; a free-delivery offer can reduce it to zero (owner-funded) without changing what the rider is paid. |
+| **Rapido booking** | The owner reserving an order with no in-app rider for delivery by Rapido, an external courier. A Rapido-booked order is withheld from in-app rider offers and can be unbooked until it is dispatched. |
+| **Rapido drop page** | The phone page opened from the Rapido QR on the owner dashboard, used to copy the customer's delivery details into the Rapido app. |
+| **Rapido dispatch** | The owner marking a Rapido-booked order out for delivery once it is ready. No in-app rider or tracking link is involved; the customer's order tracking moves to out for delivery. |

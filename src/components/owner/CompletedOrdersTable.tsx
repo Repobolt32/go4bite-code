@@ -33,7 +33,7 @@ function formatRiderLabel(order: CompletedOrder): string {
     return riderPhone ? `${riderName} (${riderPhone})` : riderName;
   }
   if (riderPhone) return riderPhone;
-  if (order.manual_dispatch) return 'Manual dispatch';
+  if (order.manual_dispatch) return 'Dispatch';
   return 'Unassigned';
 }
 
@@ -266,7 +266,7 @@ export default function CompletedOrdersTable({
                           </span>
                           {!isCancelled && order.manual_dispatch && order.riders?.name && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">
-                              Manual dispatch
+                              Dispatch
                             </span>
                           )}
                           {!isCancelled && order.delivery_override_at && (

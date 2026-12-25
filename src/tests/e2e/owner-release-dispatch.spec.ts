@@ -125,9 +125,9 @@ test.describe('Owner release window and manual dispatch @smoke', () => {
       const card = ownerPage.locator('.glass-card', { hasText: customerName });
       await expect(card).toBeVisible();
 
-      await card.getByRole('button', { name: /Manual dispatch/i }).click();
+      await card.getByRole('button', { name: /^Dispatch$/i }).click();
       await expect(
-        ownerPage.getByText('Manual dispatch recorded - no rider assigned')
+        ownerPage.getByText('Dispatch recorded - no rider assigned')
       ).toBeVisible();
 
       await expect
@@ -160,7 +160,7 @@ test.describe('Owner release window and manual dispatch @smoke', () => {
       // The card moves to Out for Delivery with the manual-dispatch badge,
       // and the owner can close it because no rider is assigned.
       await expect(card).toContainText(/out for delivery/i);
-      await expect(card.getByText('Manual dispatch', { exact: true })).toBeVisible();
+      await expect(card.getByText('Dispatch', { exact: true })).toBeVisible();
       await card.getByRole('button', { name: 'Delivered', exact: true }).click();
 
       await expect

@@ -8,9 +8,9 @@ interface ReturnOtpPanelProps {
 }
 
 /**
- * Part C: owner-side handback code. Shows the current 4-digit return code
- * with a countdown; the server rotates the code once its TTL expires and the
- * panel re-fetches when that happens.
+ * Part C: owner-side handback code. Shows the current 4-digit return code;
+ * the server rotates the code once its TTL expires and the panel re-fetches
+ * silently when that happens (no visible countdown).
  */
 export default function ReturnOtpPanel({ orderId }: ReturnOtpPanelProps) {
   const [otp, setOtp] = useState<string | null>(null);
@@ -107,26 +107,16 @@ export default function ReturnOtpPanel({ orderId }: ReturnOtpPanelProps) {
 
   return (
     <div
-      className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-order-surface border border-slate-200 flex items-center justify-between gap-2"
+      className="flex-1 min-w-0 min-h-[46px] h-full px-3 rounded-lg bg-white border border-order-panel-border flex items-center gap-1.5 text-xs text-order-detail"
       data-testid="return-otp-panel"
     >
-      <div className="flex items-baseline gap-2 min-w-0">
-        <span className="text-xs font-semibold text-order-ink whitespace-nowrap">Return Code:</span>
-        <span
-          data-testid="return-otp-code"
-          className="text-lg font-bold tracking-wider text-order-ink tabular-nums"
-        >
-          {otp}
-        </span>
-      </div>
-      {hasExpiry && (
-        <span
-          data-testid="return-otp-countdown"
-          className="text-[11px] font-semibold text-amber-700 tabular-nums shrink-0"
-        >
-          {secsLeft}s
-        </span>
-      )}
+      <span className="font-semibold whitespace-nowrap">Return Code:</span>
+      <span
+        data-testid="return-otp-code"
+        className="font-bold tracking-wide tabular-nums"
+      >
+        {otp}
+      </span>
     </div>
   );
 }

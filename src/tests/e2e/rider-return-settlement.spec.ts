@@ -198,8 +198,13 @@ test.describe('Rider return handback and weekly settlement @smoke', () => {
     const riderContext = await newRiderContext(browser, rider);
     const riderPage = await riderContext.newPage();
     try {
-      await ownerPage.goto('/admin/orders');
+      await ownerPage.goto(
+        `/admin/orders?view=cancelled&cancelled_q=${encodeURIComponent(customerName)}`
+      );
       await expect(ownerPage.getByText('Owner Dashboard')).toBeVisible();
+      await expect(
+        ownerPage.getByRole('tab', { name: 'Cancelled', exact: true })
+      ).toHaveAttribute('aria-selected', 'true');
       const ownerCard = ownerPage.locator(
         `[data-testid="cancelled-order-card"][data-order-id="${orderId}"]`,
       );
@@ -247,10 +252,20 @@ test.describe('Rider return handback and weekly settlement @smoke', () => {
       expect(returned.handed_back_at).toBeTruthy();
 
       // After the rider returns the food, the unresolved refund keeps the order
-      // in the Cancelled section as a read-only Case 2 card (no handoff controls).
+      // in the Cancelled tab as a read-only Case 2 card (no handoff controls).
       await ownerPage.goto(`/admin/orders?q=${encodeURIComponent(customerName)}`);
       await expect(ownerPage.getByText('Owner Dashboard')).toBeVisible();
       await expect(ownerPage.locator('.glass-card', { hasText: customerName })).toHaveCount(0);
+      await expect(ownerPage.locator('#cancelled-orders-section')).toHaveCount(0);
+      await expect(ownerPage.getByText(/Food Returns/)).toHaveCount(0);
+      await ownerPage.goto(
+        `/admin/orders?view=cancelled&cancelled_q=${encodeURIComponent(customerName)}`
+      );
+      await expect(ownerPage.getByText('Owner Dashboard')).toBeVisible();
+      await expect(
+        ownerPage.getByRole('tab', { name: 'Cancelled', exact: true })
+      ).toHaveAttribute('aria-selected', 'true');
+      await expect(ownerPage.locator('#current-orders-section')).toHaveCount(0);
       await expect(ownerPage.getByText(/Food Returns/)).toHaveCount(0);
       const settledCard = ownerPage.locator(
         `[data-testid="cancelled-order-card"][data-order-id="${orderId}"]`,

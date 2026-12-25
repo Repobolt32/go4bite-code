@@ -10,7 +10,7 @@ import { getOrderReturnOtp } from '@/app/actions/returnOtpActions';
 
 const orderId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
 
-describe('ReturnOtpPanel — single Return Code row with countdown and auto-rotation (#199)', () => {
+describe('ReturnOtpPanel — single Return Code row with silent auto-rotation (#199)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -19,7 +19,7 @@ describe('ReturnOtpPanel — single Return Code row with countdown and auto-rota
     vi.useRealTimers();
   });
 
-  it('renders Return Code, the 4-digit code, and a countdown without removed helper/attempt text', async () => {
+  it('renders Return Code and the 4-digit code without a countdown or removed helper/attempt text', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-24T10:00:00.000Z'));
     vi.mocked(getOrderReturnOtp).mockResolvedValue({
@@ -41,12 +41,14 @@ describe('ReturnOtpPanel — single Return Code row with countdown and auto-rota
 
     expect(screen.getByText('Return Code:')).toBeInTheDocument();
     expect(screen.getByTestId('return-otp-code')).toHaveTextContent('4821');
-    expect(screen.getByTestId('return-otp-countdown')).toHaveTextContent('60s');
+    expect(screen.queryByTestId('return-otp-countdown')).not.toBeInTheDocument();
+    expect(screen.getByTestId('return-otp-panel')).not.toHaveTextContent(/\d+s\b/);
 
     act(() => {
       vi.advanceTimersByTime(5000);
     });
-    expect(screen.getByTestId('return-otp-countdown')).toHaveTextContent('55s');
+    expect(screen.queryByTestId('return-otp-countdown')).not.toBeInTheDocument();
+    expect(screen.getByTestId('return-otp-code')).toHaveTextContent('4821');
 
     expect(screen.queryByText(/RET-/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Wrong attempts/i)).not.toBeInTheDocument();
@@ -134,7 +136,8 @@ describe('ReturnOtpPanel — single Return Code row with countdown and auto-rota
       await Promise.resolve();
     });
     expect(getOrderReturnOtp).toHaveBeenCalledTimes(2);
-    expect(screen.getByTestId('return-otp-countdown')).toHaveTextContent('0s');
+    expect(screen.getByTestId('return-otp-code')).toHaveTextContent('1111');
+    expect(screen.queryByTestId('return-otp-countdown')).not.toBeInTheDocument();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2000);

@@ -2,7 +2,7 @@ import { SignJWT, jwtVerify } from 'jose';
 import { getRoleSecret, JWT_ISSUER, ROLE_AUDIENCE } from './jwtSecrets';
 import { getTrackingBaseUrl } from './trackingToken';
 
-export const RAPIDO_DROP_TTL_SECONDS = 600;
+export const RAPIDO_DROP_TTL_SECONDS = 1800;
 
 export interface RapidoDropToken {
   token: string;

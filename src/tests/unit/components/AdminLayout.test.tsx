@@ -399,6 +399,14 @@ describe('AdminLayout owner bell online state', () => {
     delete (window as unknown as Record<string, unknown>).electronAPI;
   });
 
+  it('labels the top-bar online toggle as Store', async () => {
+    mockConfirmedOrderOnce();
+    await renderLayoutAndSettle();
+
+    expect(screen.getByText('Store')).toBeInTheDocument();
+    expect(screen.queryByText('Delivery')).not.toBeInTheDocument();
+  });
+
   it('silences the bell when the header toggle goes offline and rings again online', async () => {
     mockConfirmedOrderOnce();
     await renderLayoutAndSettle();

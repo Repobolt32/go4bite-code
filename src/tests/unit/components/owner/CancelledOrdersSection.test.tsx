@@ -107,7 +107,7 @@ describe('CancelledOrdersSection (#198, #203)', () => {
     expect(cards[0]).toHaveAttribute('data-case', '1');
     expect(cards[1]).toHaveAttribute('data-case', '2');
     expect(screen.getAllByTestId('cancelled-status-pill')).toHaveLength(2);
-    expect(screen.getAllByTestId('cancelled-refund-footer')[0]).toHaveTextContent('REFUND QUEUED');
+    expect(screen.getAllByTestId('cancelled-refund-footer')[0]).toHaveTextContent('REFUND : QUEUED');
   });
 
   it('shows and wires the search clear control', () => {

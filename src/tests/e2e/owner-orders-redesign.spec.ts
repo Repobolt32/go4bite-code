@@ -206,6 +206,14 @@ test.describe('Owner Orders redesign journey (#185/#202)', () => {
           payment: 'requires_refund',
         });
 
+      // Cancelled orders live on their own tab, not under Current Orders.
+      await expect(ownerPage.locator('#cancelled-orders-section')).toHaveCount(0);
+      await ownerPage.getByRole('tab', { name: 'Cancelled', exact: true }).click();
+      await expect(ownerPage).toHaveURL(/view=cancelled/);
+      await expect(
+        ownerPage.getByRole('heading', { name: 'Current Orders', exact: true }),
+      ).toHaveCount(0);
+
       const cancelledCancelCard = ownerPage.locator(
         `[data-testid="cancelled-order-card"][data-order-id="${cancelOrderId}"]`,
       );
@@ -213,7 +221,7 @@ test.describe('Owner Orders redesign journey (#185/#202)', () => {
       await expect(cancelledCancelCard).toHaveAttribute('data-case', '2');
       await expect(cancelledCancelCard.getByTestId('cancelled-status-pill')).toHaveText('CANCELLED');
       await expect(cancelledCancelCard.getByTestId('cancelled-refund-footer')).toContainText(
-        'REFUND QUEUED (₹250) • Paid online',
+        'REFUND : QUEUED (₹250) • Paid online',
       );
 
       // ---- Pending-return penalized handoff journey ----
@@ -235,7 +243,7 @@ test.describe('Owner Orders redesign journey (#185/#202)', () => {
       await expect(handoffCard.getByTestId('cancelled-handoff-controls')).toHaveCount(0);
       await expect(handoffCard.getByTestId('cancelled-status-pill')).toHaveText('CANCELLED');
       await expect(handoffCard.getByTestId('cancelled-refund-footer')).toContainText(
-        'REFUND QUEUED (₹200) • Paid online',
+        'REFUND : QUEUED (₹200) • Paid online',
       );
 
       await expect
@@ -261,31 +269,37 @@ test.describe('Owner Orders redesign journey (#185/#202)', () => {
           reason: 'Items damaged on return',
         });
 
-      // ---- Single Rapido control: book -> panel + Drop Page link -> unbook ----
+      // ---- Single Rapido control: open panel -> Booked -> in-panel Unbook ----
+      await ownerPage.getByRole('tab', { name: 'Orders', exact: true }).click();
+      await expect(
+        ownerPage.getByRole('heading', { name: 'Current Orders', exact: true }),
+      ).toBeVisible();
+      await expect(ownerPage.locator('#cancelled-orders-section')).toHaveCount(0);
+      await expect(activeRapidoCard).toBeVisible({ timeout: 20_000 });
       const rapidoControl = activeRapidoCard.getByTestId('rapido-control');
-      await expect(rapidoControl.getByRole('button', { name: 'Book Rapido' })).toBeVisible();
-      await rapidoControl.getByRole('button', { name: 'Book Rapido' }).click();
-      await expect(rapidoControl.getByRole('button', { name: 'Booked for Rapido' })).toBeVisible({
+      await expect(rapidoControl.getByRole('button', { name: 'Rapido', exact: true })).toBeVisible();
+      await rapidoControl.getByRole('button', { name: 'Rapido', exact: true }).click();
+
+      const rapidoPanel = activeRapidoCard.getByTestId('rapido-panel');
+      await expect(rapidoPanel).toBeVisible({ timeout: 20_000 });
+      await expect(rapidoPanel.getByTestId('rapido-drop-qr')).toBeVisible({ timeout: 20_000 });
+      await expect(rapidoPanel.getByTestId('rapido-get-address')).toHaveCount(0);
+
+      // Opening does not book the order yet.
+      {
+        const { data } = await supabase
+          .from('orders')
+          .select('rapido_booked_at')
+          .eq('id', rapidoOrderId)
+          .single();
+        expect(data?.rapido_booked_at ?? null).toBeNull();
+      }
+
+      await rapidoPanel.getByRole('button', { name: 'Booked', exact: true }).click();
+      await expect(rapidoControl.getByRole('button', { name: 'Booked', exact: true })).toBeVisible({
         timeout: 20_000,
       });
-      await expect(activeRapidoCard.getByTestId('rapido-panel')).toBeVisible({ timeout: 20_000 });
-      const dropLink = activeRapidoCard.getByTestId('rapido-get-address');
-      await expect(dropLink).toBeVisible({ timeout: 20_000 });
-      const href = await dropLink.getAttribute('href');
-      expect(href).toMatch(/\/drop\/[A-Za-z0-9._-]+$/);
-
-      const [dropPage] = await Promise.all([
-        ownerContext.waitForEvent('page'),
-        dropLink.click(),
-      ]);
-      await dropPage.waitForLoadState('domcontentloaded');
-      await expect(dropPage).toHaveURL(/\/drop\//);
-      await expect(dropPage.getByRole('heading', { name: 'Rapido Drop' })).toBeVisible();
-      await expect(dropPage.getByText(rapidoCustomer)).toBeVisible();
-      const dropResponse = await dropPage.request.get(dropPage.url());
-      expect(dropResponse.headers()['x-robots-tag']).toMatch(/noindex/i);
-      expect(dropResponse.headers()['cache-control']).toContain('no-store');
-      await dropPage.close();
+      await expect(rapidoPanel.getByTestId('rapido-booked-badge')).toBeVisible();
 
       await expect
         .poll(async () => {
@@ -298,8 +312,8 @@ test.describe('Owner Orders redesign journey (#185/#202)', () => {
         }, { timeout: 20_000 })
         .not.toBeNull();
 
-      await rapidoControl.getByRole('button', { name: 'Unbook' }).click();
-      await expect(rapidoControl.getByRole('button', { name: 'Book Rapido' })).toBeVisible({
+      await rapidoPanel.getByRole('button', { name: 'Unbook', exact: true }).click();
+      await expect(rapidoControl.getByRole('button', { name: 'Rapido', exact: true })).toBeVisible({
         timeout: 20_000,
       });
       await expect
@@ -342,7 +356,7 @@ test.describe('Owner Orders redesign journey (#185/#202)', () => {
         ownerPage.locator('[data-testid="all-orders-section"] [data-testid="all-orders-row"] button'),
       ).toHaveCount(0);
       await expect(ownerPage.getByTestId('all-orders-section').getByRole('button', {
-        name: /Cancel|Accept|Manual dispatch|Override|Deliver|Print/i,
+        name: /Cancel|Accept|Dispatch|Override|Deliver|Print/i,
       })).toHaveCount(0);
     } finally {
       await ownerContext.close();

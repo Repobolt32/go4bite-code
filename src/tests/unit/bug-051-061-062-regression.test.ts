@@ -42,9 +42,12 @@ describe('BUG-051: SSR hydration mismatch - weekRange + locale dates', () => {
     expect(s).not.toContain('Invalid Date');
   });
 
-  it('CancelledOrderCard does not use bare toLocaleString without timeZone', () => {
+  it('CancelledOrderCard does not format dates with a bare locale call (header shows no placed time)', () => {
     const s = read(cancelledPath);
-    expect(s).toMatch(/Asia\/Kolkata|formatDateTime|formatDateOnly|formatReportDate/);
+    expect(s).not.toMatch(/\.toLocale(?:Date|Time)?String\(\)/);
+    if (/\bnew Date\(/.test(s)) {
+      expect(s).toMatch(/Asia\/Kolkata|formatDateTime|formatDateOnly|formatReportDate/);
+    }
   });
 
   it('ReportsClient formatDate uses fixed locale en-IN and Asia/Kolkata with guard', () => {

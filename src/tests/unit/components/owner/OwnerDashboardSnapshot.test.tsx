@@ -69,6 +69,23 @@ function makeOrder(overrides: Partial<OrderRow> = {}): OrderRow {
   } as unknown as OrderRow;
 }
 
+const usageBase = {
+  ordersUsed: 10,
+  planId: 'starter',
+  planName: 'Starter',
+  priceINR: 999,
+  includedOrders: 250,
+  unlimited: false,
+  overageOrders: 0,
+  overageChargeINR: 0,
+  priceLocked: false,
+  planExpiry: '2027-03-31',
+  licenseState: 'active',
+  daysUntilExpiry: 19,
+  istDay: 18,
+  istDaysInMonth: 31,
+};
+
 function snapshotCalls() {
   return mocks.fetchMock.mock.calls.filter(([url]) =>
     String(url).startsWith('/api/admin/dashboard-snapshot'),
@@ -144,7 +161,71 @@ describe('OwnerDashboardClient consolidated snapshot', () => {
     expect(mountUrl.searchParams.get('includeUsage')).toBe('1');
 
     expect(mocks.getMonthlyUsage).not.toHaveBeenCalled();
-    expect(screen.getByText('19 days left in your trial')).toBeInTheDocument();
+    // More than 3 days left on an active plan: the advisory banner stays hidden.
+    expect(screen.queryByTestId('plan-usage-banner')).not.toBeInTheDocument();
+  });
+
+  it('shows the plan usage banner when expiry is within 3 days', async () => {
+    mocks.fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        makeSnapshotResponse({
+          usage: {
+            ...usageBase,
+            daysUntilExpiry: 3,
+          },
+        }),
+      ),
+    );
+
+    render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('plan-usage-banner')).toBeInTheDocument();
+    expect(screen.getByText('3 days left in your trial')).toBeInTheDocument();
+  });
+
+  it('shows the plan usage banner in grace even when more than 3 days remain', async () => {
+    mocks.fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        makeSnapshotResponse({
+          usage: {
+            ...usageBase,
+            licenseState: 'grace',
+            daysUntilExpiry: 10,
+          },
+        }),
+      ),
+    );
+
+    render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('plan-usage-banner')).toBeInTheDocument();
+  });
+
+  it('hides the plan usage banner when expiry is null', async () => {
+    mocks.fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        makeSnapshotResponse({
+          usage: {
+            ...usageBase,
+            licenseState: 'grace',
+            daysUntilExpiry: null,
+          },
+        }),
+      ),
+    );
+
+    render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByTestId('plan-usage-banner')).not.toBeInTheDocument();
   });
 
   it('polls one consolidated snapshot per 15s tick without usage and preserves hidden-tab skip', async () => {
@@ -233,7 +314,7 @@ describe('OwnerDashboardClient consolidated snapshot', () => {
             priceLocked: false,
             planExpiry: '2027-03-31',
             licenseState: 'active',
-            daysUntilExpiry: 14,
+            daysUntilExpiry: 2,
             istDay: 18,
             istDaysInMonth: 31,
           },
@@ -253,7 +334,8 @@ describe('OwnerDashboardClient consolidated snapshot', () => {
     });
     const tick1Url = new URL(snapshotCalls()[1][0] as string, 'http://localhost');
     expect(tick1Url.searchParams.get('includeUsage')).toBe('1');
-    expect(screen.getByText('14 days left in your trial')).toBeInTheDocument();
+    expect(screen.getByTestId('plan-usage-banner')).toBeInTheDocument();
+    expect(screen.getByText('2 days left in your trial')).toBeInTheDocument();
 
     // Tick 2 omits includeUsage=1 once usage loaded successfully.
     await act(async () => {

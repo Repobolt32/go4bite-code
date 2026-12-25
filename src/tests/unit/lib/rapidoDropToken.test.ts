@@ -25,7 +25,7 @@ describe('rapidoDropToken', () => {
     vi.useRealTimers();
   });
 
-  it('signs and verifies a token carrying only the order id with a 10 minute expiry', async () => {
+  it('signs and verifies a token carrying only the order id with a 30 minute expiry', async () => {
     vi.useFakeTimers();
     const now = new Date('2026-12-21T10:00:00.000Z');
     vi.setSystemTime(now);
@@ -33,8 +33,8 @@ describe('rapidoDropToken', () => {
     const { token, expiresAt } = await signRapidoDropToken(ORDER_ID);
 
     expect(typeof token).toBe('string');
-    expect(RAPIDO_DROP_TTL_SECONDS).toBe(600);
-    expect(expiresAt).toBe(new Date(now.getTime() + 600_000).toISOString());
+    expect(RAPIDO_DROP_TTL_SECONDS).toBe(1800);
+    expect(expiresAt).toBe(new Date(now.getTime() + 1_800_000).toISOString());
 
     const payload = decodeJwt(token);
     expect(payload.role).toBe('rapido-drop');
@@ -42,7 +42,7 @@ describe('rapidoDropToken', () => {
     expect(payload.order_id).toBe(ORDER_ID);
     expect(payload.aud).toBe('go4bite:rapido-drop');
     expect(payload.iss).toBe('go4bite');
-    expect(Number(payload.exp) - Number(payload.iat)).toBe(600);
+    expect(Number(payload.exp) - Number(payload.iat)).toBe(1800);
     expect(Object.keys(payload).sort()).toEqual(
       ['aud', 'exp', 'iat', 'iss', 'order_id', 'role', 'scope'].sort(),
     );
@@ -67,12 +67,12 @@ describe('rapidoDropToken', () => {
     expect((await verifyRapidoDropToken(tampered)).valid).toBe(false);
   });
 
-  it('rejects an expired token after 10 minutes', async () => {
+  it('rejects an expired token after 30 minutes', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-21T10:00:00.000Z'));
     const { token } = await signRapidoDropToken(ORDER_ID);
 
-    vi.advanceTimersByTime(599_000);
+    vi.advanceTimersByTime(1_799_000);
     expect((await verifyRapidoDropToken(token)).valid).toBe(true);
 
     vi.advanceTimersByTime(2_000);

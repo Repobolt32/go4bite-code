@@ -90,12 +90,48 @@ describe('CancelledOrderCard (#198, #199)', () => {
 
     // Handoff controls + single Return Code code
     expect(screen.getByRole('button', { name: 'Confirm food returned' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Confirm with penalty' })).toBeInTheDocument();
+    const penaltyTrigger = screen.getByRole('button', { name: 'Confirm with penalty' });
+    expect(penaltyTrigger.className).toContain('bg-order-rapido-yellow');
+    expect(penaltyTrigger.className).toContain('text-black');
     expect(await screen.findByTestId('return-otp-code')).toHaveTextContent('4821');
 
-    expect(screen.getByTestId('cancelled-refund-footer')).toHaveTextContent(
-      'PAYMENT STATUS: REFUND QUEUED (₹220) • Paid online',
+    const footer = screen.getByTestId('cancelled-refund-footer');
+    expect(footer).toHaveTextContent('PAYMENT STATUS: REFUND : QUEUED (₹220) • Paid online');
+    expect(footer).not.toHaveTextContent('REFUND QUEUED');
+    const status = screen.getByTestId('cancelled-refund-status');
+    expect(status).toHaveTextContent('REFUND : QUEUED');
+    expect(status).not.toHaveTextContent('Paid online');
+    const refundLabel = screen.getByTestId('cancelled-refund-label');
+    expect(refundLabel).toHaveTextContent('REFUND');
+    expect(refundLabel.className).toContain('bg-[#F6D9DE]');
+    expect(refundLabel.className).toContain('text-[#8E1F3D]');
+    const refundState = screen.getByTestId('cancelled-refund-state');
+    expect(refundState).toHaveTextContent('QUEUED');
+    expect(refundState.className).toContain('bg-[#F6D9DE]');
+    expect(refundState.className).toContain('text-[#8E1F3D]');
+    expect(screen.getByTestId('cancelled-refund-amount')).toHaveTextContent('(₹220)');
+    expect(screen.getByTestId('cancelled-refund-method')).toHaveTextContent('Paid online');
+  });
+
+  it('renders COD as short NO REFUND : COD tokens without amount or paid-online text', () => {
+    render(
+      <CancelledOrderCard
+        order={makeOrder({
+          payment_method: 'cod',
+          payment_status: 'pending',
+          refund_status: null,
+          refunded_amount: null,
+          cancellation_refund_amount: 0,
+        })}
+      />,
     );
+
+    const footer = screen.getByTestId('cancelled-refund-footer');
+    expect(footer).toHaveTextContent('PAYMENT STATUS: NO REFUND : COD');
+    expect(screen.getByTestId('cancelled-refund-label')).toHaveTextContent('NO REFUND');
+    expect(screen.getByTestId('cancelled-refund-state')).toHaveTextContent('COD');
+    expect(screen.queryByTestId('cancelled-refund-amount')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('cancelled-refund-method')).not.toBeInTheDocument();
   });
 
   it('collapses the other accordions when the penalty panel opens', () => {
@@ -103,6 +139,9 @@ describe('CancelledOrderCard (#198, #199)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm with penalty' }));
     expect(screen.getByTestId('penalty-panel')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Confirm with 100% Penalty (₹220)' }).className,
+    ).toContain('bg-[#D9303E]');
 
     const detailsButton = screen.getByRole('button', { name: /Order details/i });
     const sourceButton = screen.getByRole('button', { name: /Cancel Source & Reason/i });
@@ -110,7 +149,7 @@ describe('CancelledOrderCard (#198, #199)', () => {
     expect(sourceButton).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('Case 2 read-only renders CANCELLED pill, collapsed accordions, no rider bar/return code/actions, and settled footer', () => {
+  it('Case 2 read-only renders CANCELLED pill, expanded accordions, no rider bar/return code/actions, and settled footer', () => {
     render(
       <CancelledOrderCard
         order={makeOrder({
@@ -134,18 +173,23 @@ describe('CancelledOrderCard (#198, #199)', () => {
 
     const detailsButton = screen.getByRole('button', { name: /Order details/i });
     const sourceButton = screen.getByRole('button', { name: /Cancel Source & Reason/i });
-    expect(detailsButton).toHaveAttribute('aria-expanded', 'false');
-    expect(sourceButton).toHaveAttribute('aria-expanded', 'false');
+    expect(detailsButton).toHaveAttribute('aria-expanded', 'true');
+    expect(sourceButton).toHaveAttribute('aria-expanded', 'true');
+
+    // Both accordions are open by default, matching the reference read-only card.
+    expect(screen.getByText('Priya Nair • 9876500011')).toBeInTheDocument();
+    expect(screen.getByText('Customer cancelled')).toBeInTheDocument();
+    expect(screen.getByText('Changed my mind')).toBeInTheDocument();
 
     // Header still shows the total
     expect(screen.getAllByText('₹310').length).toBeGreaterThanOrEqual(1);
 
     expect(screen.getByTestId('cancelled-refund-footer')).toHaveTextContent(
-      'PAYMENT STATUS: REFUNDED (₹310) • Paid online',
+      'PAYMENT STATUS: REFUND : SUCCEEDED (₹310) • Paid online',
     );
 
     fireEvent.click(detailsButton);
-    expect(screen.getByText('Priya Nair • 9876500011')).toBeInTheDocument();
+    expect(screen.queryByText('Priya Nair • 9876500011')).not.toBeInTheDocument();
   });
 
   it('highlighted cards apply the red border and pale pink ring and open accordions', () => {
@@ -161,15 +205,27 @@ describe('CancelledOrderCard (#198, #199)', () => {
       'aria-expanded',
       'true',
     );
+    expect(screen.getByRole('button', { name: /Cancel Source & Reason/i })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
   });
 
   it('uses a neutral fallback when reason or source is missing', () => {
     render(<CancelledOrderCard order={makeOrder({ cancelled_by: 'unknown_source', cancel_reason: '   ' })} />);
-    fireEvent.click(screen.getByRole('button', { name: /Cancel Source & Reason/i }));
     expect(screen.getByText(/Source:/).parentElement).toHaveTextContent('Source: Cancelled');
     expect(screen.getByText(/Reason:/).parentElement).toHaveTextContent(
       'Reason: No reason provided',
     );
+  });
+
+  it('does not render the customer name and placed time in the maroon header', () => {
+    render(<CancelledOrderCard order={makeOrder()} returnRow={pendingReturn} />);
+
+    const header = screen.getByTestId('cancelled-order-card').firstElementChild as HTMLElement;
+    expect(header).toHaveTextContent('CANCELLED');
+    expect(header).not.toHaveTextContent('Priya Nair');
+    expect(header).not.toHaveTextContent('Placed');
   });
 });
 

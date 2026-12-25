@@ -1,10 +1,9 @@
 'use client';
 
 import { useState } from 'react';
-import { Bike, ChevronDown, FileText, User, X } from 'lucide-react';
+import { Bike, ChevronDown, FileText, MapPin, User, X } from 'lucide-react';
 import type { CancelledOrder, CancelledReturn } from '@/lib/cancelledOrdersRead';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
-import { formatDateTime } from '@/lib/weekRange';
 import ReturnOtpPanel from './ReturnOtpPanel';
 import ReturnControl from './ReturnControl';
 
@@ -28,21 +27,37 @@ export function getCancelledSourceLabel(cancelledBy: string | null | undefined):
   return CANCELLED_BY_LABELS[cancelledBy] ?? 'Cancelled';
 }
 
-/**
- * Payment/refund footer line for a cancelled card. Uses `Paid online` /
- * `COD` only — never guesses UPI or card — and labels every refund state
- * honestly.
- */
-export function formatRefundFooter(order: Pick<
+type RefundOrderFields = Pick<
   CancelledOrder,
   | 'payment_method'
   | 'payment_status'
   | 'refund_status'
   | 'refunded_amount'
   | 'cancellation_refund_amount'
->): string {
+>;
+
+export interface RefundFooterTokens {
+  refund: 'REFUND' | 'NO REFUND';
+  state:
+    | 'QUEUED'
+    | 'SUCCEEDED'
+    | 'FAILED'
+    | 'PROCESSING'
+    | 'COD'
+    | 'NOT CAPTURED'
+    | 'NONE DUE';
+  amount: number | null;
+  method: string | null;
+}
+
+/**
+ * Short footers for the cancelled-card payment status band. Uses `Paid online`
+ * / `COD` only — never guesses UPI or card — and labels every refund state
+ * honestly.
+ */
+export function getRefundFooterTokens(order: RefundOrderFields): RefundFooterTokens {
   if (order.payment_method === 'cod') {
-    return 'NO REFUND DUE (COD)';
+    return { refund: 'NO REFUND', state: 'COD', amount: null, method: null };
   }
 
   const owed = Number(order.cancellation_refund_amount ?? 0);
@@ -52,15 +67,15 @@ export function formatRefundFooter(order: Pick<
 
   if (paymentStatus === 'refunded' || refundStatus === 'refunded') {
     const settled = refunded > 0 ? refunded : owed;
-    return `REFUNDED (₹${settled}) • Paid online`;
+    return { refund: 'REFUND', state: 'SUCCEEDED', amount: settled, method: 'Paid online' };
   }
 
   if (refundStatus === 'failed' || paymentStatus === 'refund_failed') {
-    return `REFUND FAILED (₹${owed}) • Paid online`;
+    return { refund: 'REFUND', state: 'FAILED', amount: owed, method: 'Paid online' };
   }
 
   if (paymentStatus === 'refund_processing' || refundStatus === 'processing') {
-    return `REFUND PROCESSING (₹${owed}) • Paid online`;
+    return { refund: 'REFUND', state: 'PROCESSING', amount: owed, method: 'Paid online' };
   }
 
   const owesRefund =
@@ -70,15 +85,37 @@ export function formatRefundFooter(order: Pick<
     refundStatus === 'pending' ||
     refundStatus === 'requires_refund';
   if (owesRefund) {
-    return `REFUND QUEUED (₹${owed}) • Paid online`;
+    return { refund: 'REFUND', state: 'QUEUED', amount: owed, method: 'Paid online' };
   }
 
   if (paymentStatus === 'pending' || paymentStatus === 'failed') {
-    return 'NO REFUND DUE • Online payment not captured';
+    return { refund: 'NO REFUND', state: 'NOT CAPTURED', amount: null, method: null };
   }
 
-  return 'NO REFUND DUE • Paid online';
+  return { refund: 'NO REFUND', state: 'NONE DUE', amount: null, method: 'Paid online' };
 }
+
+/** Compact plain-text form used by the read-only All Orders table. */
+export function formatRefundFooter(order: RefundOrderFields): string {
+  const tokens = getRefundFooterTokens(order);
+  switch (tokens.state) {
+    case 'COD':
+      return 'NO REFUND DUE (COD)';
+    case 'SUCCEEDED':
+      return `REFUNDED (₹${tokens.amount ?? 0}) • Paid online`;
+    case 'FAILED':
+      return `REFUND FAILED (₹${tokens.amount ?? 0}) • Paid online`;
+    case 'PROCESSING':
+      return `REFUND PROCESSING (₹${tokens.amount ?? 0}) • Paid online`;
+    case 'QUEUED':
+      return `REFUND QUEUED (₹${tokens.amount ?? 0}) • Paid online`;
+    case 'NOT CAPTURED':
+      return 'NO REFUND DUE • Online payment not captured';
+    case 'NONE DUE':
+      return 'NO REFUND DUE • Paid online';
+  }
+}
+
 
 export default function CancelledOrderCard({
   order,
@@ -87,15 +124,14 @@ export default function CancelledOrderCard({
   onReturnResolved,
 }: CancelledOrderCardProps) {
   const isCase1 = returnRow?.status === 'pending';
-  const [detailsOpen, setDetailsOpen] = useState(isCase1 || highlighted);
-  const [sourceOpen, setSourceOpen] = useState(isCase1 || highlighted);
+  const [detailsOpen, setDetailsOpen] = useState(true);
+  const [sourceOpen, setSourceOpen] = useState(true);
 
   const riderName = order.riders?.name || 'Rider';
   const riderPhone = order.riders?.phone || order.rider_phone || '—';
-  const refundFooter = formatRefundFooter(order);
+  const refundFooter = getRefundFooterTokens(order);
   const cancelSource = getCancelledSourceLabel(order.cancelled_by);
   const cancelReason = order.cancel_reason?.trim() || 'No reason provided';
-  const placedAt = formatDateTime(order.created_at);
 
   return (
     <div
@@ -104,15 +140,15 @@ export default function CancelledOrderCard({
       data-friendly-id={order.friendly_id ?? ''}
       data-highlighted={highlighted ? 'true' : 'false'}
       data-case={isCase1 ? '1' : '2'}
-      className={`scroll-m-28 rounded-2xl overflow-hidden border bg-white shadow-sm transition-all ${
+      className={`scroll-m-28 rounded-xl overflow-hidden border-2 transition-all ${
         highlighted
           ? 'border-[#E61D49] bg-rose-50/30 ring-2 ring-[#E61D49]'
-          : 'border-slate-200/80'
+          : 'border-order-card-border bg-white'
       }`}
     >
       {/* Maroon header band */}
       <div className="bg-order-band-cancelled px-4 py-3.5 text-white">
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center justify-between gap-2">
           <span className="font-mono font-extrabold text-base tracking-tight min-w-0">
             {formatFriendlyId(order.friendly_id, order.id)}
             <span className="ml-2 font-sans text-xs font-bold uppercase tracking-[0.12em] text-white/95">
@@ -126,48 +162,42 @@ export default function CancelledOrderCard({
             {isCase1 ? 'RETURN PENDING' : 'CANCELLED'}
           </span>
         </div>
-        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-white/90">
-          <span className="font-medium">{order.customer_name}</span>
-          {placedAt && <span>Placed {placedAt}</span>}
-        </div>
       </div>
 
       <div className="p-4 space-y-3">
         {/* Order details accordion */}
-        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="rounded-lg border border-order-panel-border bg-white overflow-hidden">
           <button
             type="button"
             aria-expanded={detailsOpen}
             onClick={() => setDetailsOpen((prev) => !prev)}
-            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-semibold text-order-ink"
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-3 text-sm font-semibold text-order-detail"
           >
             <span className="flex items-center gap-2 min-w-0">
-              <FileText size={15} className="shrink-0 text-slate-400" />
+              <FileText size={16} className="shrink-0 text-order-muted" />
               <span>Order details</span>
             </span>
             <span className="flex items-center gap-2 shrink-0">
-              <span className="font-mono font-bold tabular-nums text-order-ink">
+              <span className="font-mono font-bold tabular-nums text-order-detail">
                 ₹{Number(order.total_amount ?? 0)}
               </span>
               <ChevronDown
-                size={14}
-                className={`text-slate-400 transition-transform ${detailsOpen ? 'rotate-180' : ''}`}
+                size={16}
+                className={`text-order-muted transition-transform ${detailsOpen ? 'rotate-180' : ''}`}
               />
             </span>
           </button>
           {detailsOpen && (
-            <div className="border-t border-slate-200 px-3.5 py-2.5 space-y-2 text-xs text-order-ink">
+            <div className="border-t border-order-panel-border px-3.5 py-2.5 space-y-2 text-xs text-order-detail">
               <div className="flex flex-wrap items-center gap-1.5">
-                <User size={13} className="shrink-0 text-slate-400" />
+                <User size={14} className="shrink-0 text-order-muted" />
                 <span>
                   {order.customer_name}
                   {order.customer_phone ? ` • ${order.customer_phone}` : ''}
                 </span>
               </div>
               <div className="flex items-start gap-1.5">
-                <span className="mt-0.5 shrink-0 text-slate-400" aria-hidden="true">
-                  &#9679;
-                </span>
+                <MapPin size={14} className="shrink-0 mt-0.5 text-order-muted" />
                 <span className="break-words">{order.delivery_address}</span>
               </div>
               {order.items.length > 0 && (
@@ -194,7 +224,7 @@ export default function CancelledOrderCard({
                   })}
                 </ul>
               )}
-              <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-2 font-bold">
+              <div className="flex items-center justify-end gap-2 border-t border-order-panel-border pt-2 font-bold">
                 <span>Total: ₹{Number(order.total_amount ?? 0)}</span>
               </div>
             </div>
@@ -202,26 +232,26 @@ export default function CancelledOrderCard({
         </div>
 
         {/* Cancel Source & Reason accordion */}
-        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="rounded-lg border border-order-panel-border bg-white overflow-hidden">
           <button
             type="button"
             aria-expanded={sourceOpen}
             onClick={() => setSourceOpen((prev) => !prev)}
-            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-semibold text-order-ink"
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-3 text-sm font-semibold text-order-detail"
           >
             <span className="flex items-center gap-2 min-w-0">
-              <X size={15} className="shrink-0 text-slate-400" />
+              <X size={16} className="shrink-0 text-order-muted" />
               <span>Cancel Source &amp; Reason</span>
             </span>
             <ChevronDown
-              size={14}
-              className={`shrink-0 text-slate-400 transition-transform ${
+              size={16}
+              className={`shrink-0 text-order-muted transition-transform ${
                 sourceOpen ? 'rotate-180' : ''
               }`}
             />
           </button>
           {sourceOpen && (
-            <div className="border-t border-slate-200 px-3.5 py-2.5 space-y-1.5 text-xs text-order-ink">
+            <div className="border-t border-order-panel-border px-3.5 py-2.5 space-y-1.5 text-xs text-order-detail">
               <div>
                 <span className="font-semibold">Source: </span>
                 {cancelSource}
@@ -242,15 +272,15 @@ export default function CancelledOrderCard({
           <>
             <div
               data-testid="cancelled-rider-status"
-              className="rounded-xl border border-[#F2D6B8] bg-[#FBF4EC] px-3.5 py-2.5 text-xs text-order-ink"
+              className="flex items-center gap-2.5 rounded-lg border border-[#F2D6B8] bg-[#FBF4EC] px-3.5 py-2.5 text-xs text-order-detail"
             >
-              <p className="font-semibold text-[#B04113]">Rider Status</p>
-              <p className="mt-0.5 flex items-start gap-1.5 font-medium text-[#7A3A18]">
-                <Bike size={14} className="shrink-0 mt-0.5" />
-                <span className="min-w-0 break-words">
+              <Bike size={18} className="shrink-0 text-[#B04113]" />
+              <div className="min-w-0">
+                <p className="font-semibold text-[#B04113]">Rider Status</p>
+                <p className="mt-0.5 font-medium text-[#7A3A18] break-words">
                   Rider: {riderName} ({riderPhone}) • Returning items
-                </span>
-              </p>
+                </p>
+              </div>
             </div>
             <ReturnControl
               orderId={order.id}
@@ -270,9 +300,43 @@ export default function CancelledOrderCard({
       {/* Payment/refund footer band */}
       <div
         data-testid="cancelled-refund-footer"
-        className="bg-order-band-cancelled px-4 py-3 text-[11px] font-bold uppercase tracking-wide text-white"
+        className="bg-order-band-cancelled px-4 py-3 text-xs font-semibold tracking-wide text-white flex flex-wrap items-center gap-2"
       >
-        PAYMENT STATUS: {refundFooter}
+        <span>PAYMENT STATUS:</span>{' '}
+        <span
+          data-testid="cancelled-refund-status"
+          className="inline-flex flex-wrap items-center gap-1.5"
+        >
+          <span
+            data-testid="cancelled-refund-label"
+            className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide bg-[#F6D9DE] text-[#8E1F3D]"
+          >
+            {refundFooter.refund}
+          </span>{' '}
+          <span aria-hidden="true" className="font-bold">
+            :
+          </span>{' '}
+          <span
+            data-testid="cancelled-refund-state"
+            className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide bg-[#F6D9DE] text-[#8E1F3D]"
+          >
+            {refundFooter.state}
+          </span>
+        </span>
+        {refundFooter.amount !== null && (
+          <>
+            {' '}
+            <span data-testid="cancelled-refund-amount" className="tabular-nums">
+              (₹{refundFooter.amount})
+            </span>
+          </>
+        )}
+        {refundFooter.method && (
+          <>
+            {' '}
+            <span data-testid="cancelled-refund-method">• {refundFooter.method}</span>
+          </>
+        )}
       </div>
     </div>
   );

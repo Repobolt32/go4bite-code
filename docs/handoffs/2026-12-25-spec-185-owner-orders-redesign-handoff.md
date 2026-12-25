@@ -57,7 +57,8 @@ Fix summary: (1) active snapshot poll is authoritative without `since`/cursor me
 
 ## Next steps
 
-1. **Committed and pushed** as `25e6921` on `origin/feat/185-owner-orders-redesign` (pre-existing `GLOSSARY.md` change excluded and left uncommitted). No further code changes known outstanding.
+0. **Next session — UI reference alignment (NOT STARTED):** follow `docs/plans/2026-12-25-owner-orders-ui-reference-alignment.md` (locked card/layout/timer/cancelled-card decisions from user's reference review + uncommitted Dispatch wording change). Do not re-derive the plan from this handoff.
+1. **Committed and pushed** as `25e6921` on `origin/feat/185-owner-orders-redesign` (pre-existing `GLOSSARY.md` change excluded and left uncommitted). No further code changes known outstanding besides item 0.
 2. Only if asked: open PR for `feat/185-owner-orders-redesign` and close #195–#203 / #185. Do not open PR/comment on issues without explicit user request.
 3. If re-running the complete gate as one command, run foreground on a machine with sufficient free memory (or `npm run test` + `npm run build` separately, as done here).
 

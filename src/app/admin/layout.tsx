@@ -199,8 +199,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     };
   }, []);
 
-  // The orders dashboard owns its own online toggle; mirror its optimistic
-  // changes here so the layout bell silences or rings without waiting a poll.
+  // Same-tab broadcasts from this top-bar toggle keep the bell state in sync.
   useEffect(() => subscribeDeliveryStatus(setDeliveryEnabled), []);
 
   // Polling only (Realtime on views never fires). Keeps confirmed + cancelled in sync.
@@ -528,10 +527,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           </div>
 
           <div className="flex items-center gap-2 md:gap-4">
-            {/* Delivery Toggle */}
+            {/* Store Online Toggle */}
             <div className="flex items-center gap-3 px-4 py-2 bg-slate-50 border border-slate-100 rounded-xl">
               <div className="hidden sm:block text-right">
-                <p className="text-[9px] font-semibold uppercase tracking-wide text-slate-400 leading-none mb-0.5">Delivery</p>
+                <p className="text-[9px] font-semibold uppercase tracking-wide text-slate-400 leading-none mb-0.5">Store</p>
                 <p data-testid="delivery-status" className={`text-[11px] font-bold leading-none ${deliveryEnabled ? 'text-green-600' : 'text-red-500'}`}>
                   {deliveryEnabled ? 'ONLINE' : 'OFFLINE'}
                 </p>

@@ -122,7 +122,7 @@ describe('createRapidoDropUrl', () => {
       expect(result.success).toBe(true);
       if (!result.success) continue;
       expect(result.data.url).toMatch(/^https:\/\/resto\.example\.com\/drop\/.+$/);
-      expect(result.data.expiresAt).toBe('2026-12-21T10:10:00.000Z');
+      expect(result.data.expiresAt).toBe('2026-12-21T10:30:00.000Z');
 
       const token = result.data.url.split('/drop/')[1];
       expect(await verifyRapidoDropToken(token)).toEqual({ valid: true, orderId: ORDER_ID });

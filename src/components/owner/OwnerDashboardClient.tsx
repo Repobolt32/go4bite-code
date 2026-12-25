@@ -4,7 +4,7 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { listsEqualById, keyedMapsEqual } from '@/lib/listEquality';
 import { logger } from '@/lib/logger';
 import { useSearchParams } from 'next/navigation';
-import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, toggleOnlineStatus, combineAndDispatch, combineHeldPair, bookForRapido, unbookRapido } from '@/app/actions/ownerActions';
+import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, combineAndDispatch, combineHeldPair, bookForRapido, unbookRapido } from '@/app/actions/ownerActions';
 import { cancelOrderByOwner } from '@/app/actions/ownerOrderCancelActions';
 import type { BatchRecommendationResult, LostBatchAlert } from '@/app/actions/ownerActions';
 import type { MonthlyUsageData } from '@/lib/monthlyUsage';
@@ -18,12 +18,9 @@ import {
 } from '@/lib/cancelledOrdersRead';
 import type { CompletedOrdersPage } from '@/lib/completedOrdersRead';
 import { sanitizeOrderSearchQuery } from '@/lib/orderSearch';
-import { emitDeliveryStatus, subscribeDeliveryStatus } from '@/lib/deliveryStatus';
-import { ChefHat, Truck } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { printReceipt, canPrint, PRINT_SKIPPED } from '@/lib/printing/client';
 import OrderCard from './OrderCard';
-import OnlineToggle from './OnlineToggle';
 import PlanUsageBanner from './PlanUsageBanner';
 import CancelledOrdersSection from './CancelledOrdersSection';
 import CompletedOrdersTable from './CompletedOrdersTable';
@@ -93,18 +90,15 @@ function preservePendingOrders(
 
 export default function OwnerDashboardClient({
   initialOrders,
-  initialOnlineStatus,
   initialCancelledData,
 }: {
   initialOrders: OrderRecord[];
-  initialOnlineStatus: boolean;
+  initialOnlineStatus?: boolean;
   initialCancelledData?: CancelledOrdersPage;
 }) {
   const { push } = useToast();
   const [orders, setOrders] = useState<OrderRecord[]>(initialOrders);
   const [updating, setUpdating] = useState<string | null>(null);
-  const [online, setOnline] = useState(initialOnlineStatus);
-  const [toggleLoading, setToggleLoading] = useState(false);
   const [recommendations, setRecommendations] = useState<Map<string, BatchRecommendationResult>>(new Map());
   // Post-hoc merge alerts live in a SEPARATE map (keyed orderAId → alert).
   // Never overloaded onto `recommendations`: combine and merge are different
@@ -117,10 +111,6 @@ export default function OwnerDashboardClient({
   const [printReady, setPrintReady] = useState(false);
   const [usage, setUsage] = useState<MonthlyUsageData | null>(null);
   useEffect(() => { setPrintReady(canPrint()); }, []);
-
-  // The admin layout header owns the other online toggle; mirror its changes
-  // so both controls and the layout bell agree on the same setting.
-  useEffect(() => subscribeDeliveryStatus(setOnline), []);
 
   // Active ?q= search, read through a ref so the 15s poll effect below keeps
   // its [] deps (no interval teardown per keystroke) yet always polls with
@@ -136,8 +126,9 @@ export default function OwnerDashboardClient({
     setActiveView(urlView);
   }, [urlView]);
   const isAllView = activeView === 'all' || activeView === 'completed';
+  const isCancelledView = activeView === 'cancelled';
 
-  // Cancelled section (unresolved-by-default read; its search is independent
+  // Cancelled view (unresolved-by-default read; its search is independent
   // from the active-board ?q= and from All Orders search).
   const initialCancelledQuery = sanitizeOrderSearchQuery(initialCancelledData?.query ?? '');
   const [cancelledData, setCancelledData] = useState<CancelledOrdersPage>(
@@ -157,7 +148,6 @@ export default function OwnerDashboardClient({
   const [cancelledSearching, setCancelledSearching] = useState(false);
   const [loadingMoreCancelled, setLoadingMoreCancelled] = useState(false);
   const [loadMoreCancelledError, setLoadMoreCancelledError] = useState<string | null>(null);
-  const cancelledSectionRef = useRef<HTMLDivElement | null>(null);
   const cancelledFetchAbortRef = useRef<AbortController | null>(null);
   const cancelledLoadMoreAbortRef = useRef<AbortController | null>(null);
   const appliedCancelledRequestRef = useRef<string>(
@@ -250,11 +240,6 @@ export default function OwnerDashboardClient({
 
     return () => controller.abort();
   }, [appliedCancelledQuery, cancelledFetchTick, linkedOrderParam, linkedOrderIdParam]);
-
-  useEffect(() => {
-    if (isAllView || activeView !== 'cancelled' || cancelledData.highlightedId) return;
-    cancelledSectionRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
-  }, [isAllView, activeView, cancelledData.highlightedId]);
 
   // All Orders (lazy: fetched only when the tab is opened/changed, never SSR/polled).
   const [allData, setAllData] = useState<CompletedOrdersPage | null>(null);
@@ -616,7 +601,23 @@ export default function OwnerDashboardClient({
     setUpdating(orderId);
     try {
       const result = await markFoodReady(orderId);
-      if (!result.success) push('Failed: ' + result.error, 'error');
+      if (!result.success) {
+        push('Failed: ' + result.error, 'error');
+      } else {
+        const updatedRow = 'data' in result ? result.data : undefined;
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === orderId
+              ? ({
+                  ...o,
+                  order_status: updatedRow?.order_status ?? 'ready',
+                  food_ready_at:
+                    updatedRow?.food_ready_at ?? o.food_ready_at ?? new Date().toISOString(),
+                } as OrderRecord)
+              : o,
+          ),
+        );
+      }
     } finally {
       invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
@@ -657,8 +658,8 @@ export default function OwnerDashboardClient({
         });
         push(
           result.dispatchedVia === 'owner'
-            ? 'Manual dispatch recorded - no rider assigned'
-            : 'Manual dispatch recorded with the assigned rider',
+            ? 'Dispatch recorded - no rider assigned'
+            : 'Dispatch recorded with the assigned rider',
           'success'
         );
       }
@@ -878,6 +879,17 @@ export default function OwnerDashboardClient({
         const error = result.error ?? 'Failed to book Rapido';
         return { success: false, error };
       } else {
+        const serverBookedAt =
+          'data' in result && result.data && typeof result.data.rapido_booked_at === 'string'
+            ? result.data.rapido_booked_at
+            : null;
+        if (serverBookedAt) {
+          setOrders((prev) =>
+            prev.map((o) =>
+              o.id === orderId ? ({ ...o, rapido_booked_at: serverBookedAt } as OrderRecord) : o,
+            ),
+          );
+        }
         push('Order booked for Rapido', 'success', {
           label: 'Undo',
           onClick: () => { void handleUnbookRapido(orderId); },
@@ -923,21 +935,6 @@ export default function OwnerDashboardClient({
     }
   }, [push, invalidateInflightOrdersPoll, setCancelledFetchTick]);
 
-  const handleToggleOnline = useCallback(async (newState: boolean) => {
-    setToggleLoading(true);
-    setOnline(newState); // Optimistic
-    // Same-tab broadcast: the layout bell must silence the moment we go
-    // offline, not on its next poll.
-    emitDeliveryStatus(newState);
-    const result = await toggleOnlineStatus(newState);
-    if (!result.success) {
-      setOnline(!newState); // Rollback
-      emitDeliveryStatus(!newState);
-      push('Failed to update status', 'error');
-    }
-    setToggleLoading(false);
-  }, [push]);
-
   const handlePrintBill = useCallback(async (orderId: string) => {
     const res = await printReceipt('bill', orderId);
     if (!res.ok) {
@@ -953,13 +950,15 @@ export default function OwnerDashboardClient({
   }, [push]);
 
   const handleSelectView = useCallback(
-    (nextView: '' | 'all') => {
+    (nextView: '' | 'all' | 'cancelled') => {
       const params = new URLSearchParams(
         searchParams?.toString() ??
           (typeof window !== 'undefined' ? window.location.search : ''),
       );
       if (nextView === 'all') {
         params.set('view', 'all');
+      } else if (nextView === 'cancelled') {
+        params.set('view', 'cancelled');
       } else {
         params.delete('view');
       }
@@ -1110,45 +1109,54 @@ export default function OwnerDashboardClient({
     prevIsAllViewRef.current = isAllView;
   }, [isAllView, searchQuery, allSearchInput, allAppliedQuery]);
 
-  const confirmedOrders = orders.filter(o => o.order_status === 'confirmed');
-  const activeOrders = orders.filter(o => o.order_status === 'preparing' || o.order_status === 'ready');
-  const currentOrders = [...confirmedOrders, ...activeOrders];
-  const dispatchedOrders = orders.filter(o => o.order_status === 'out_for_delivery');
+  const currentOrders = [
+    ...orders.filter(o => o.order_status === 'confirmed'),
+    ...orders.filter(o => o.order_status === 'preparing'),
+    ...orders.filter(o => o.order_status === 'ready'),
+    ...orders.filter(o => o.order_status === 'out_for_delivery'),
+  ];
+  const showPlanUsageBanner =
+    usage != null &&
+    usage.daysUntilExpiry !== null &&
+    (usage.daysUntilExpiry <= 3 || usage.licenseState === 'grace');
 
   return (
     <div className="space-y-8 pb-32 relative">
-      {/* Online Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="font-heading text-3xl font-bold tracking-tight text-slate-900">Owner Dashboard</h1>
-          <p className="text-slate-500 font-medium tracking-wide">Manage orders, prep, and dispatch</p>
-          <a
-            href="/admin/settlements"
-            className="text-xs font-semibold uppercase tracking-wide text-primary hover:text-primary/80 underline underline-offset-4"
-          >
-            View Rider Payouts
-          </a>
-        </div>
-        <OnlineToggle online={online} loading={toggleLoading} onChange={handleToggleOnline} />
+      <div>
+        <h1 className="font-heading text-3xl font-bold tracking-tight text-slate-900">Owner Dashboard</h1>
+        <p className="text-slate-500 font-medium tracking-wide">Manage orders, prep, and dispatch</p>
       </div>
 
-      {/* Plan usage meter — advisory; renders nothing if usage is unavailable */}
-      <PlanUsageBanner usage={usage} snapshotManaged={true} />
+      {/* Plan usage meter — advisory; only surfaces near expiry/grace */}
+      {showPlanUsageBanner && <PlanUsageBanner usage={usage} snapshotManaged={true} />}
 
-      {/* Top view switcher: live Orders board vs lazy read-only All Orders log */}
+      {/* Top view switcher: live Orders board, Cancelled handoffs, lazy All Orders log */}
       <div role="tablist" aria-label="Orders views" className="inline-flex items-center gap-1 rounded-full bg-slate-100 p-1">
         <button
           type="button"
           role="tab"
-          aria-selected={!isAllView}
+          aria-selected={!isAllView && !isCancelledView}
           onClick={() => handleSelectView('')}
           className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-all ${
-            !isAllView
+            !isAllView && !isCancelledView
               ? 'bg-[#E61D49] text-white shadow-sm'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
           Orders
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={isCancelledView}
+          onClick={() => handleSelectView('cancelled')}
+          className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-all ${
+            isCancelledView
+              ? 'bg-[#E61D49] text-white shadow-sm'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          Cancelled
         </button>
         <button
           type="button"
@@ -1184,103 +1192,64 @@ export default function OwnerDashboardClient({
           }
           onRangeSelect={handleSelectAllRange}
         />
+      ) : isCancelledView ? (
+        /* Cancelled / pending-return handoff cards — own tab/view */
+        <div id="cancelled-orders-section" tabIndex={-1} className="space-y-8">
+          <CancelledOrdersSection
+            data={cancelledData}
+            searchValue={cancelledSearchInput}
+            onSearchValueChange={setCancelledSearchInput}
+            searching={cancelledSearching}
+            onLoadMore={handleLoadMoreCancelled}
+            loadingMore={loadingMoreCancelled}
+            loadMoreError={loadMoreCancelledError}
+            onReturnResolved={handleReturnResolved}
+          />
+        </div>
       ) : (
-        <>
-          {/* Section 1: Current Orders (Pending Acceptance + Kitchen combined) */}
-          <section id="current-orders-section">
-            <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
-              <ChefHat size={16} className="text-primary" /> Current Orders ({currentOrders.length})
-            </h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-              <AnimatePresence mode="popLayout">
-                {currentOrders.map((order) => (
-                  <OrderCard
-                    key={order.id}
-                    order={order}
-                    updating={updating === order.id}
-                    onAccept={handleAccept}
-                    onFoodReady={handleFoodReady}
-                    onDispatch={handleDispatch}
-                    onMarkDelivered={handleMarkDelivered}
-                    onConfirmDeliveryOverride={handleConfirmDeliveryOverride}
-                    recommendation={recommendations.get(order.id)}
-                    anchorFriendlyId={
-                      (() => {
-                        const rec = recommendations.get(order.id);
-                        if (!rec) return undefined;
-                        return orders.find((o) => o.id === rec.orderAId)?.friendly_id || undefined;
-                      })()
-                    }
-                    onCombine={handleCombine}
-                    combinedRiderName={combinedNames.get(order.id)}
-                    mergeAlert={lostBatchAlerts.get(order.id)}
-                    onMerge={handleMerge}
-                    onBookRapido={handleBookRapido}
-                    onUnbookRapido={handleUnbookRapido}
-                    dispatchError={dispatchErrors.get(order.id) ?? null}
-                    onPrintBill={printReady ? handlePrintBill : undefined}
-                    onPrintKot={printReady ? handlePrintKot : undefined}
-                    onCancelOrder={handleCancelOrder}
-                  />
-                ))}
-              </AnimatePresence>
-            </div>
-            {currentOrders.length === 0 && (
-              <div className="text-center py-20 bg-slate-50/50 rounded-[2.5rem] border border-dashed border-slate-200">
-                <p className="text-slate-400 font-bold uppercase tracking-wide text-xs">No active orders in kitchen</p>
-              </div>
-            )}
-          </section>
-
-          {/* Section 2: Dispatched Orders (Out for Delivery) */}
-          <section id="dispatched-orders-section">
-            <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
-              <Truck size={16} /> Dispatched Orders ({dispatchedOrders.length})
-            </h3>
-            {dispatchedOrders.length > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-                <AnimatePresence mode="popLayout">
-                  {dispatchedOrders.map((order) => (
-                    <OrderCard
-                      key={order.id}
-                      order={order}
-                      updating={updating === order.id}
-                      onAccept={handleAccept}
-                      onFoodReady={handleFoodReady}
-                      onDispatch={handleDispatch}
-                      onMarkDelivered={handleMarkDelivered}
-                      onConfirmDeliveryOverride={handleConfirmDeliveryOverride}
-                      onBookRapido={handleBookRapido}
-                      onUnbookRapido={handleUnbookRapido}
-                      dispatchError={dispatchErrors.get(order.id) ?? null}
-                      onPrintBill={printReady ? handlePrintBill : undefined}
-                      onPrintKot={printReady ? handlePrintKot : undefined}
-                      onCancelOrder={handleCancelOrder}
-                    />
-                  ))}
-                </AnimatePresence>
-              </div>
-            ) : (
-              <div className="text-center py-12 bg-slate-50/50 rounded-[2rem] border border-dashed border-slate-200">
-                <p className="text-slate-400 font-bold uppercase tracking-wide text-xs">No orders out for delivery</p>
-              </div>
-            )}
-          </section>
-
-          {/* Section 3: Cancelled / pending-return handoff cards */}
-          <div id="cancelled-orders-section" ref={cancelledSectionRef} tabIndex={-1} className="scroll-mt-24 space-y-8">
-            <CancelledOrdersSection
-              data={cancelledData}
-              searchValue={cancelledSearchInput}
-              onSearchValueChange={setCancelledSearchInput}
-              searching={cancelledSearching}
-              onLoadMore={handleLoadMoreCancelled}
-              loadingMore={loadingMoreCancelled}
-              loadMoreError={loadMoreCancelledError}
-              onReturnResolved={handleReturnResolved}
-            />
+        /* Current Orders — all active statuses in one grid */
+        <section id="current-orders-section">
+          <h3 className="text-base font-semibold text-slate-900 mb-4">Current Orders</h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+            <AnimatePresence mode="popLayout">
+              {currentOrders.map((order) => (
+                <OrderCard
+                  key={order.id}
+                  order={order}
+                  updating={updating === order.id}
+                  onAccept={handleAccept}
+                  onFoodReady={handleFoodReady}
+                  onDispatch={handleDispatch}
+                  onMarkDelivered={handleMarkDelivered}
+                  onConfirmDeliveryOverride={handleConfirmDeliveryOverride}
+                  recommendation={recommendations.get(order.id)}
+                  anchorFriendlyId={
+                    (() => {
+                      const rec = recommendations.get(order.id);
+                      if (!rec) return undefined;
+                      return orders.find((o) => o.id === rec.orderAId)?.friendly_id || undefined;
+                    })()
+                  }
+                  onCombine={handleCombine}
+                  combinedRiderName={combinedNames.get(order.id)}
+                  mergeAlert={lostBatchAlerts.get(order.id)}
+                  onMerge={handleMerge}
+                  onBookRapido={handleBookRapido}
+                  onUnbookRapido={handleUnbookRapido}
+                  dispatchError={dispatchErrors.get(order.id) ?? null}
+                  onPrintBill={printReady ? handlePrintBill : undefined}
+                  onPrintKot={printReady ? handlePrintKot : undefined}
+                  onCancelOrder={handleCancelOrder}
+                />
+              ))}
+            </AnimatePresence>
           </div>
-        </>
+          {currentOrders.length === 0 && (
+            <div className="text-center py-20 bg-slate-50/50 rounded-[2.5rem] border border-dashed border-slate-200">
+              <p className="text-slate-400 font-bold uppercase tracking-wide text-xs">No active orders in kitchen</p>
+            </div>
+          )}
+        </section>
       )}
     </div>
   );

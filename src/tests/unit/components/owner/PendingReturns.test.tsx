@@ -1,4 +1,4 @@
-import { render, screen, waitFor, act, within } from '@testing-library/react';
+import { render, screen, waitFor, act, within, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { CancelledOrdersPage } from '@/lib/cancelledOrdersRead';
 import type { OrderRecord } from '@/types/orders';
@@ -175,7 +175,7 @@ describe('PendingReturns — handoff cards live only in Cancelled (#196, #199)',
     vi.unstubAllGlobals();
   });
 
-  it('renders pending-return cancelled orders in the Cancelled section with handoff controls and no separate Food Returns section', async () => {
+  it('renders pending-return cancelled orders in the Cancelled tab with handoff controls and no separate Food Returns section', async () => {
     const orderA = makeOrder({
       id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
       order_status: 'cancelled',
@@ -190,6 +190,8 @@ describe('PendingReturns — handoff cards live only in Cancelled (#196, #199)',
         initialCancelledData={makeCancelledPage(orderA)}
       />,
     );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Cancelled' }));
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
@@ -211,7 +213,7 @@ describe('PendingReturns — handoff cards live only in Cancelled (#196, #199)',
     );
   });
 
-  it('does not render pending return controls on active cards; an active order appears once in Current Orders', async () => {
+  it('does not render pending return controls on active cards; Current Orders and Cancelled are separate tabs', async () => {
     const orderB = makeOrder({
       id: 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
       order_status: 'preparing',
@@ -242,19 +244,24 @@ describe('PendingReturns — handoff cards live only in Cancelled (#196, #199)',
       await Promise.resolve();
     });
 
-    expect(screen.getByText(/Current Orders \(1\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Current Orders' })).toBeInTheDocument();
     expect(screen.queryByText(/Food Returns/i)).not.toBeInTheDocument();
-
-    // Only the cancelled card renders a ReturnControl; the active order renders once.
-    expect(screen.getAllByText('Confirm food returned')).toHaveLength(1);
-    expect(screen.getAllByText('Test User')).toHaveLength(2);
+    expect(screen.queryByText('Confirm food returned')).not.toBeInTheDocument();
     expect(screen.queryByText(/Dispatcher/i)).not.toBeInTheDocument();
+    expect(document.getElementById('cancelled-orders-section')).toBeNull();
 
     const currentSection = document.getElementById('current-orders-section') as HTMLElement;
-    const cancelledSection = document.getElementById('cancelled-orders-section') as HTMLElement;
+    expect(within(currentSection).getAllByText(/Test User/).length).toBeGreaterThanOrEqual(1);
     expect(within(currentSection).getByText(/Pan?eer|Paneer/)).toBeInTheDocument();
-    expect(within(currentSection).queryByText('Confirm food returned')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Cancelled' }));
+
+    expect(screen.queryByRole('heading', { name: 'Current Orders' })).not.toBeInTheDocument();
+    expect(document.getElementById('current-orders-section')).toBeNull();
+    const cancelledSection = document.getElementById('cancelled-orders-section') as HTMLElement;
+    expect(within(cancelledSection).getAllByText(/Test User/).length).toBeGreaterThanOrEqual(1);
     expect(within(cancelledSection).getByText('Confirm food returned')).toBeInTheDocument();
+    expect(screen.getAllByText('Confirm food returned')).toHaveLength(1);
   });
 
   it('renders the single Return Code from getOrderReturnOtp in the cancelled card without removed attempt text', async () => {
@@ -275,6 +282,8 @@ describe('PendingReturns — handoff cards live only in Cancelled (#196, #199)',
         initialCancelledData={makeCancelledPage(cancelled)}
       />,
     );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Cancelled' }));
 
     expect(await screen.findByTestId('return-otp-code')).toHaveTextContent('4821');
     expect(screen.getByText('Return Code:')).toBeInTheDocument();

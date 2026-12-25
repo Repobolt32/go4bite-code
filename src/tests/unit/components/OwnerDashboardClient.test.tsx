@@ -146,10 +146,11 @@ describe('OwnerDashboardClient', () => {
     expect(screen.getByText('No active orders in kitchen')).toBeDefined();
   });
 
-  it('should render online toggle', () => {
+  it('does not render a duplicate online toggle', () => {
     render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
 
-    expect(screen.getByText('ONLINE')).toBeDefined();
+    expect(screen.queryByTestId('online-toggle')).not.toBeInTheDocument();
+    expect(screen.queryByText('ONLINE')).not.toBeInTheDocument();
   });
 
   it('does not auto-print KOT after a successful accept (manual print only)', async () => {

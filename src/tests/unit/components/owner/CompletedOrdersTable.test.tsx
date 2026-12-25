@@ -163,7 +163,7 @@ describe('CompletedOrdersTable — All Orders read-only log (#201)', () => {
     const row2 = within(rows[1]);
     expect(row2.getByText('Auto-completed')).toBeInTheDocument();
     expect(row2.getByText('COD')).toBeInTheDocument();
-    expect(row2.getByText(/Manual dispatch/i)).toBeInTheDocument();
+    expect(row2.getByText(/Dispatch/i)).toBeInTheDocument();
     expect(row2.getByText(/Owner override/i)).toBeInTheDocument();
 
     const row3 = within(rows[2]);

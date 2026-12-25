@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, type ReactNode } from 'react';
+import { CheckCircle2 } from 'lucide-react';
 import { confirmFoodReturn, forceCloseReturn } from '@/app/actions/ownerActions';
 import { RETURN_FORCE_CLOSE_MINUTES } from '@/lib/cancellation';
 
@@ -141,14 +142,15 @@ export default function ReturnControl({
 
   return (
     <div className="space-y-2.5" data-testid="cancelled-handoff-controls">
-      <div className="flex flex-wrap items-stretch gap-2">
+      <div className="flex items-stretch gap-2">
         {codeSlot}
         <button
           type="button"
           onClick={confirmNormal}
           disabled={busy}
-          className="flex-1 min-w-[150px] px-3 py-2.5 bg-[#2E9E4F] hover:bg-[#257F40] text-white rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+          className="flex-1 min-h-[46px] px-3 py-2.5 bg-[#1FAE6B] hover:bg-[#178A54] text-white rounded-lg font-semibold text-sm flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
         >
+          <CheckCircle2 size={16} className="shrink-0" />
           Confirm food returned
         </button>
       </div>
@@ -158,7 +160,7 @@ export default function ReturnControl({
         onClick={openPenalty}
         disabled={busy}
         aria-expanded={showPenalty}
-        className="w-full py-2.5 px-3 bg-[#D02745] hover:bg-[#B0213A] text-white rounded-xl font-semibold text-xs transition-colors disabled:opacity-50"
+        className="w-full py-2.5 px-3 bg-order-rapido-yellow hover:bg-order-rapido-yellow-hover text-black border border-black/20 rounded-lg font-bold text-sm transition-colors disabled:opacity-50"
       >
         Confirm with penalty
       </button>
@@ -173,7 +175,7 @@ export default function ReturnControl({
           }}
           disabled={busy}
           aria-expanded={showForceClose}
-          className="w-full py-2.5 px-3 bg-[#252525] hover:bg-[#363636] text-white rounded-xl font-semibold text-xs transition-colors disabled:opacity-50"
+          className="w-full py-2.5 px-3 bg-[#252525] hover:bg-[#363636] text-white rounded-lg font-semibold text-sm transition-colors disabled:opacity-50"
         >
           Food not returned
         </button>
@@ -181,7 +183,7 @@ export default function ReturnControl({
 
       {showPenalty && (
         <div
-          className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 space-y-2.5"
+          className="rounded-lg border border-rose-200 bg-rose-50 p-3.5 space-y-2.5"
           data-testid="penalty-panel"
         >
           {cap <= 0 ? (
@@ -190,44 +192,57 @@ export default function ReturnControl({
             </p>
           ) : (
             <>
-              <p className="text-[10px] font-bold uppercase tracking-wide text-rose-700">
-                SELECT PENALTY AMOUNT (Order value: ₹{cap})
+              <p className="text-[11px] font-bold uppercase tracking-wide text-order-detail">
+                SELECT PENALTY AMOUNT{' '}
+                <span className="font-medium normal-case text-order-muted">
+                  (Order value: ₹{cap})
+                </span>
               </p>
 
-              <label className="flex items-center gap-2 text-xs font-semibold text-order-ink">
+              <label className="flex items-center gap-2 text-xs font-semibold text-order-detail">
                 <input
                   type="radio"
                   name={`penalty-mode-${orderId}`}
                   checked={penaltyMode === 'full'}
                   onChange={() => setPenaltyMode('full')}
+                  className="accent-[#D02745]"
                 />
                 <span>100% Penalty — ₹{cap}</span>
               </label>
 
-              <label className="flex items-center gap-2 text-xs font-semibold text-order-ink">
+              <label className="flex items-center gap-2 text-xs font-semibold text-order-detail">
                 <input
                   type="radio"
                   name={`penalty-mode-${orderId}`}
                   checked={penaltyMode === 'custom'}
                   onChange={() => setPenaltyMode('custom')}
+                  className="accent-[#D02745]"
                 />
                 <span>Custom Penalty amount</span>
               </label>
 
               {penaltyMode === 'custom' && (
-                <input
-                  type="number"
-                  aria-label="Custom penalty amount"
-                  min={1}
-                  max={cap}
-                  value={customAmount}
-                  onChange={(e) => setCustomAmount(e.target.value)}
-                  onBlur={() => {
-                    if (customAmount !== '') setCustomAmount(String(clampPenalty(customAmount, cap)));
-                  }}
-                  placeholder={`₹1 – ₹${cap}`}
-                  className="w-full p-2 border border-rose-200 rounded-lg text-xs bg-white"
-                />
+                <div className="flex items-center rounded-lg border border-rose-200 bg-white overflow-hidden focus-within:border-[#D02745]">
+                  <span
+                    className="px-2.5 self-stretch flex items-center text-xs font-semibold text-order-muted border-r border-rose-200"
+                    aria-hidden="true"
+                  >
+                    ₹
+                  </span>
+                  <input
+                    type="number"
+                    aria-label="Custom penalty amount"
+                    min={1}
+                    max={cap}
+                    value={customAmount}
+                    onChange={(e) => setCustomAmount(e.target.value)}
+                    onBlur={() => {
+                      if (customAmount !== '') setCustomAmount(String(clampPenalty(customAmount, cap)));
+                    }}
+                    placeholder={`₹1 – ₹${cap}`}
+                    className="w-full p-2 text-xs bg-white text-order-detail outline-none"
+                  />
+                </div>
               )}
 
               <textarea
@@ -235,31 +250,29 @@ export default function ReturnControl({
                 aria-label="Penalty reason"
                 value={penaltyReason}
                 onChange={(e) => setPenaltyReason(e.target.value)}
-                className="w-full p-2 border border-rose-200 rounded-lg text-xs bg-white"
+                className="w-full p-2 border border-rose-200 rounded-lg text-xs bg-white text-order-detail"
                 rows={2}
               />
 
-              <div className="flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => setShowPenalty(false)}
-                  className="text-xs font-semibold text-order-muted underline underline-offset-2 hover:text-order-ink"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={confirmPenalty}
-                  disabled={busy}
-                  className="flex-1 py-2.5 bg-[#D9303E] hover:bg-[#B92733] text-white rounded-xl font-semibold text-xs transition-colors disabled:opacity-50"
-                >
-                  {penaltyMode === 'full'
-                    ? `Confirm with 100% Penalty (₹${cap})`
-                    : parsedCustom !== null
-                      ? `Confirm with ₹${selectedPenalty} Penalty`
-                      : 'Confirm with Penalty'}
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={confirmPenalty}
+                disabled={busy}
+                className="w-full py-2.5 bg-[#D9303E] hover:bg-[#B92733] text-white rounded-lg font-semibold text-sm transition-colors disabled:opacity-50"
+              >
+                {penaltyMode === 'full'
+                  ? `Confirm with 100% Penalty (₹${cap})`
+                  : parsedCustom !== null
+                    ? `Confirm with ₹${selectedPenalty} Penalty`
+                    : 'Confirm with Penalty'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPenalty(false)}
+                className="mx-auto block text-xs font-semibold text-order-muted underline underline-offset-2 hover:text-order-detail"
+              >
+                Cancel
+              </button>
             </>
           )}
         </div>

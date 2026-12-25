@@ -73,6 +73,11 @@
   --color-order-rapido-bg: #FBF4EC;
   --color-order-rapido-text: #B04113;
   --color-order-rapido-border: #F2D6B8;
+  --color-order-rapido-yellow: #FFD400;
+  --color-order-rapido-yellow-hover: #F2C600;
+  --color-order-card-border: #4B5563;
+  --color-order-panel-border: #1F2937;
+  --color-order-detail: #1F2937;
   --color-sidebar-active: #E61D49;
   --color-online-active: #01C74E;
   --color-order-ink: #161C28;
@@ -209,6 +214,17 @@ body {
   transform: translateY(-2px);
 }
 
+/* Owner order card: flatter corners and a quiet, non-glassy shadow on top of
+   the shared .glass-card locator class (E2E specs query `.glass-card`). */
+.owner-order-card {
+  border-radius: 0.75rem;
+  box-shadow: 0 1px 2px rgb(16 24 40 / 0.06);
+}
+.owner-order-card:hover {
+  box-shadow: 0 1px 2px rgb(16 24 40 / 0.06);
+  transform: none;
+}
+
 /* Tap feedback for POS action buttons (consumed in Task 3) */
 .btn-press {
   transition: transform 0.2s ease-out, background-color 0.2s ease-out, color 0.2s ease-out;
@@ -248,4 +264,37 @@ body {
    heading. 6rem clears the tallest header state (desktop logo row + padding). */
 .customer-header-offset {
   padding-top: 6rem;
+}
+
+@keyframes rapidoRoadDash {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-48px);
+  }
+}
+
+@keyframes rapidoScooterBob {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+.rapido-road-dash {
+  animation: rapidoRoadDash 0.9s linear infinite;
+}
+
+.rapido-scooter-bob {
+  animation: rapidoScooterBob 1.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rapido-road-dash,
+  .rapido-scooter-bob {
+    animation: none !important;
+  }
 }

@@ -85,6 +85,12 @@ vi.mock('@/app/actions/rapidoDropActions', () => ({
   createRapidoDropUrl: vi.fn(),
 }));
 
+vi.mock('qrcode', () => ({
+  default: {
+    toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,QRDATA'),
+  },
+}));
+
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 
 function makeOrderRow(overrides: Partial<OrderRow> & { id: string }): OrderRow {
@@ -276,7 +282,7 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
     vi.useRealTimers();
   });
 
-  it('renders Current Orders, Dispatched Orders, and Cancelled sections with counts and no Food Returns', async () => {
+  it('renders one Current Orders section with all active statuses on Orders tab and Cancelled cards on their own tab, no Food Returns', async () => {
     vi.useFakeTimers();
     window.history.replaceState(null, '', '/admin/orders');
     const confirmed = toOrderRecord(makeOrderRow({ id: 'a1111111-1111-4111-8111-111111111111', order_status: 'confirmed', created_at: '2020-01-01T00:00:00.000Z' }));
@@ -298,11 +304,28 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
       await Promise.resolve();
     });
 
-    expect(screen.getByRole('heading', { name: /Current Orders \(3\)/i })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /Dispatched Orders \(1\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Current Orders' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /Dispatched Orders/i })).not.toBeInTheDocument();
+    expect(document.getElementById('dispatched-orders-section')).toBeNull();
+    expect(screen.queryByText(/Cancelled \(1\)/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Food Returns/i)).not.toBeInTheDocument();
+    expect(document.getElementById('cancelled-orders-section')).toBeNull();
+
+    const currentSection = document.getElementById('current-orders-section') as HTMLElement;
+    for (const order of [confirmed, preparing, ready, dispatched]) {
+      expect(currentSection.textContent).toContain(order.customer_name);
+    }
+    expect(screen.queryByTestId('cancelled-order-card')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Cancelled' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByRole('heading', { name: 'Current Orders' })).not.toBeInTheDocument();
+    expect(document.getElementById('current-orders-section')).toBeNull();
     expect(screen.getByText(/Cancelled \(1\)/i)).toBeInTheDocument();
     expect(screen.queryByText(/Food Returns/i)).not.toBeInTheDocument();
-
     expect(screen.getAllByTestId('cancelled-order-card')).toHaveLength(1);
     const cancelledSection = document.getElementById('cancelled-orders-section') as HTMLElement;
     expect(within(cancelledSection).getAllByText(/Cancelled c555/).length).toBeGreaterThanOrEqual(1);
@@ -344,7 +367,7 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(screen.getByRole('heading', { name: /Current Orders \(2\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Current Orders' })).toBeInTheDocument();
     expect(screen.getByText('Leaving Order')).toBeInTheDocument();
 
     await act(async () => {
@@ -354,7 +377,7 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
       await Promise.resolve();
     });
 
-    expect(screen.getByRole('heading', { name: /Current Orders \(1\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Current Orders' })).toBeInTheDocument();
     expect(screen.getByText('Staying Order')).toBeInTheDocument();
     expect(screen.queryByText('Leaving Order')).not.toBeInTheDocument();
 
@@ -368,7 +391,8 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
 
   it('fingerprint polling: unchanged fingerprint does not refetch cancelled; changed fingerprint and visibility refresh do', async () => {
     vi.useFakeTimers();
-    window.history.replaceState(null, '', '/admin/orders');
+    mocks.searchParams = new URLSearchParams('view=cancelled');
+    window.history.replaceState(null, '', '/admin/orders?view=cancelled');
     let fingerprint = 'fp-1';
     const initialCancelled = makeCancelledOrder('c1111111-1111-4111-8111-111111111111');
     const refreshed = makeCancelledOrder('c2222222-2222-4222-8222-222222222222', {
@@ -415,7 +439,7 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
       await Promise.resolve();
     });
     expect(ordersCalls((u) => u.searchParams.get('view') === 'cancelled')).toHaveLength(1);
-    expect(screen.getByText('Newly Cancelled')).toBeInTheDocument();
+    expect(screen.getByText(/Newly Cancelled/)).toBeInTheDocument();
 
     // Visibility refresh refetches cancelled even with unchanged fingerprint.
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
@@ -428,8 +452,8 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
 
   it('cancelled search debounces, aborts stale requests, uses cancelled_q independently, and clear restores unresolved', async () => {
     vi.useFakeTimers();
-    window.history.replaceState(null, '', '/admin/orders?q=ActiveFilter');
-    mocks.searchParams = new URLSearchParams('q=ActiveFilter');
+    window.history.replaceState(null, '', '/admin/orders?q=ActiveFilter&view=cancelled');
+    mocks.searchParams = new URLSearchParams('q=ActiveFilter&view=cancelled');
     const active = toOrderRecord(makeOrderRow({ id: 'a1111111-1111-4111-8111-111111111111', customer_name: 'Active Order' }));
     const initialCancelled = makeCancelledOrder('c1111111-1111-4111-8111-111111111111', { customer_name: 'Unresolved Default' });
     const priyaMatch = makeCancelledOrder('c2222222-2222-4222-8222-222222222222', {
@@ -491,8 +515,8 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
     const priyaCalls = ordersCalls((u) => u.searchParams.get('cancelled_q') === 'Priya');
     expect(priyaCalls).toHaveLength(1);
     expect(priyaCalls[0][0]).not.toContain('q=ActiveFilter');
-    expect(screen.getByText('Priya Match')).toBeInTheDocument();
-    expect(screen.getByText('Active Order')).toBeInTheDocument();
+    expect(screen.getByText(/Priya Match/)).toBeInTheDocument();
+    expect(screen.queryByText('Active Order')).not.toBeInTheDocument();
 
     // Clear restores unresolved-only membership with no cancelled_q.
     fireEvent.click(screen.getByTestId('cancelled-search-clear'));
@@ -502,8 +526,8 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
     });
     const clearCalls = ordersCalls((u) => !u.searchParams.has('cancelled_q'));
     expect(clearCalls.length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('Unresolved Default')).toBeInTheDocument();
-    expect(screen.queryByText('Priya Match')).not.toBeInTheDocument();
+    expect(screen.getByText(/Unresolved Default/)).toBeInTheDocument();
+    expect(screen.queryByText(/Priya Match/)).not.toBeInTheDocument();
     expect((input as HTMLInputElement).value).toBe('');
 
     // A hanging first request can be resolved late without corrupting state.
@@ -514,12 +538,13 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
       });
       await Promise.resolve();
     });
-    expect(screen.getByText('Unresolved Default')).toBeInTheDocument();
+    expect(screen.getByText(/Unresolved Default/)).toBeInTheDocument();
   });
 
   it('preserves the typed cancelled search across poll-driven cancelled refreshes', async () => {
     vi.useFakeTimers();
-    window.history.replaceState(null, '', '/admin/orders');
+    mocks.searchParams = new URLSearchParams('view=cancelled');
+    window.history.replaceState(null, '', '/admin/orders?view=cancelled');
     let fingerprint = 'fp-1';
     const match = makeCancelledOrder('c2222222-2222-4222-8222-222222222222', {
       customer_name: 'Priya Match',
@@ -555,7 +580,7 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(300);
     });
-    expect(screen.getByText('Priya Match')).toBeInTheDocument();
+    expect(screen.getByText(/Priya Match/)).toBeInTheDocument();
 
     fingerprint = 'fp-2';
     await act(async () => {
@@ -567,7 +592,7 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
     const priyaCalls = ordersCalls((u) => u.searchParams.get('cancelled_q') === 'Priya');
     expect(priyaCalls.length).toBeGreaterThanOrEqual(2);
     expect((screen.getByTestId('cancelled-search-input') as HTMLInputElement).value).toBe('Priya');
-    expect(screen.getByText('Priya Match')).toBeInTheDocument();
+    expect(screen.getByText(/Priya Match/)).toBeInTheDocument();
   });
 
   it('owner cancel removes the order from active sections, refreshes cancelled, and surfaces success', async () => {
@@ -607,7 +632,8 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(screen.getByText(/Current Orders \(1\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Current Orders' })).toBeInTheDocument();
+    expect(screen.getByText('Cancel Me')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('owner-cancel-button'));
     fireEvent.change(screen.getByTestId('owner-cancel-reason'), { target: { value: 'Out of stock' } });
@@ -621,16 +647,23 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
       'a1111111-1111-4111-8111-111111111111',
       'Out of stock',
     );
-    expect(screen.getByText(/Current Orders \(0\)/i)).toBeInTheDocument();
     expect(screen.queryByTestId('owner-cancel-button')).not.toBeInTheDocument();
     expect(ordersCalls((u) => u.searchParams.get('view') === 'cancelled').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByTestId('cancelled-order-card')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Cancelled' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
     expect(screen.getByTestId('cancelled-order-card')).toHaveAttribute('data-case', '2');
     expect(mocks.toastPush).toHaveBeenCalledWith('Order cancelled', 'success');
   });
 
   it('return resolution refreshes the cancelled read and the card follows membership/refund status', async () => {
     vi.useFakeTimers();
-    window.history.replaceState(null, '', '/admin/orders');
+    mocks.searchParams = new URLSearchParams('view=cancelled');
+    window.history.replaceState(null, '', '/admin/orders?view=cancelled');
     const pending = makeCancelledOrder('c1111111-1111-4111-8111-111111111111', {
       customer_name: 'Handoff Customer',
     });
@@ -845,7 +878,8 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
 
   it('drops stale cancelled load-more responses when the search changes', async () => {
     vi.useFakeTimers();
-    window.history.replaceState(null, '', '/admin/orders');
+    mocks.searchParams = new URLSearchParams('view=cancelled');
+    window.history.replaceState(null, '', '/admin/orders?view=cancelled');
     const initialCancelled = makeCancelledOrder('c1111111-1111-4111-8111-111111111111', {
       customer_name: 'Cancelled Initial',
     });
@@ -889,7 +923,7 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(screen.getByText('Cancelled Initial')).toBeInTheDocument();
+    expect(screen.getByText(/Cancelled Initial/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Load more/i }));
     await act(async () => {
@@ -905,7 +939,7 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
       await vi.advanceTimersByTimeAsync(300);
     });
     await flushPromises();
-    expect(screen.getByText('Cancelled Search')).toBeInTheDocument();
+    expect(screen.getByText(/Cancelled Search/)).toBeInTheDocument();
 
     await act(async () => {
       resolveLoadMore?.({
@@ -918,9 +952,9 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(screen.queryByText('Stale Cancelled Page')).not.toBeInTheDocument();
-    expect(screen.queryByText('Cancelled Initial')).not.toBeInTheDocument();
-    expect(screen.getByText('Cancelled Search')).toBeInTheDocument();
+    expect(screen.queryByText(/Stale Cancelled Page/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Cancelled Initial/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Cancelled Search/)).toBeInTheDocument();
   });
 
   it('All Orders is lazy, never fetched or polled on the live Orders view, then fetches search, range, load more, and renders read-only', async () => {
@@ -994,7 +1028,7 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
     // Read-only rows: no action controls inside the All Orders section rows.
     const row = screen.getByTestId('all-orders-row');
     expect(within(row).queryAllByRole('button')).toHaveLength(0);
-    expect(within(row).queryByRole('button', { name: /Cancel|Accept|Manual dispatch|Override/i })).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: /Cancel|Accept|Dispatch|Override/i })).not.toBeInTheDocument();
 
     // Search change fetches server-side.
     fireEvent.change(screen.getByTestId('all-orders-search-input'), {
@@ -1040,7 +1074,7 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
     });
     expect(ordersCalls((u) => u.searchParams.get('view') === 'all')).toHaveLength(allFetchCount);
 
-    // Cancelled search input did not affect All Orders request.
+    // All Orders requests never carry the cancelled-view search param.
     expect(
       ordersCalls((u) => u.searchParams.get('view') === 'all' && u.searchParams.has('cancelled_q')),
     ).toHaveLength(0);
@@ -1096,5 +1130,120 @@ describe('OwnerDashboardClient redesign (#195, #196, #201, #203)', () => {
     });
     expect(screen.getByText(/Delivered d111/i)).toBeInTheDocument();
     expect(attempts).toBe(2);
+  });
+
+  it('Rapido owner lifecycle: open panel without booking, book + Undo, rollback on failure, immediate Food Is Ready enables Dispatched, dispatch failure/success', async () => {
+    vi.useRealTimers();
+    window.history.replaceState(null, '', '/admin/orders');
+    const ownerActions = await import('@/app/actions/ownerActions');
+    const rapidoDrop = await import('@/app/actions/rapidoDropActions');
+    vi.mocked(rapidoDrop.createRapidoDropUrl).mockResolvedValue({
+      success: true,
+      data: { url: 'https://app.example.com/drop/t1', expiresAt: new Date(Date.now() + 1_800_000).toISOString() },
+    });
+    vi.mocked(ownerActions.bookForRapido)
+      .mockResolvedValueOnce({ success: false, error: 'Cannot book now' } as never)
+      .mockResolvedValueOnce({
+        success: true,
+        data: { rapido_booked_at: '2026-12-25T10:00:00.000Z' },
+      } as never);
+    vi.mocked(ownerActions.unbookRapido).mockResolvedValue({ success: true } as never);
+    vi.mocked(ownerActions.markFoodReady).mockResolvedValue({
+      success: true,
+      data: { order_status: 'ready', food_ready_at: '2026-12-25T10:02:00.000Z' },
+    } as never);
+    vi.mocked(ownerActions.dispatchOrder)
+      .mockResolvedValueOnce({ success: false, error: 'Dispatch rejected' } as never)
+      .mockResolvedValueOnce({ success: true, dispatchedVia: 'owner' } as never);
+
+    mocks.fetchMock.mockImplementation((url: string) => {
+      const u = new URL(String(url), 'http://localhost');
+      if (u.pathname === '/api/admin/dashboard-snapshot') {
+        return jsonOk(defaultSnapshot);
+      }
+      return jsonOk(null);
+    });
+
+    const initialOrder = toOrderRecord(
+      makeOrderRow({
+        id: '11111111-1111-4111-8111-111111111111',
+        order_status: 'preparing',
+        rider_id: null,
+        rapido_booked_at: null,
+      }),
+    );
+
+    render(
+      <OwnerDashboardClient
+        initialOrders={[initialOrder]}
+        initialOnlineStatus={true}
+        initialCancelledData={makeCancelledPage([])}
+      />,
+    );
+    await flushPromises();
+
+    // 1. Open Rapido panel -> no booking mutation
+    fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
+    expect(await screen.findByTestId('rapido-drop-qr')).toBeInTheDocument();
+    expect(ownerActions.bookForRapido).not.toHaveBeenCalled();
+    expect(screen.getByTestId('order-card-header').className).toContain('bg-order-band-unassigned');
+
+    // 2. Book failure rolls back to red and shows inline error
+    fireEvent.click(screen.getByRole('button', { name: /^Booked$/i }));
+    expect(await screen.findByTestId('rapido-control-error')).toHaveTextContent('Cannot book now');
+    expect(screen.getByTestId('order-card-header').className).toContain('bg-order-band-unassigned');
+
+    // 3. Book success -> green PREPARING · RAPIDO, Undo toast works
+    fireEvent.click(screen.getByRole('button', { name: /^Booked$/i }));
+    await flushPromises();
+    expect(screen.getByTestId('order-card-header').className).toContain('bg-order-band-assigned');
+    expect(screen.getByTestId('order-status-pill')).toHaveTextContent('PREPARING · RAPIDO');
+    expect(screen.getByTestId('rapido-booked-badge')).toBeInTheDocument();
+    const dispatchedBtn = screen.getByRole('button', { name: /^Dispatched$/i });
+    expect(dispatchedBtn).toBeDisabled();
+
+    // Trigger Undo from toast action
+    const lastToastCall = mocks.toastPush.mock.calls.find(
+      (call) => call[0] === 'Order booked for Rapido',
+    );
+    expect(lastToastCall?.[2]?.label).toBe('Undo');
+    await act(async () => {
+      lastToastCall?.[2]?.onClick();
+      await Promise.resolve();
+    });
+    expect(ownerActions.unbookRapido).toHaveBeenCalledWith(initialOrder.id);
+    expect(screen.getByTestId('order-card-header').className).toContain('bg-order-band-unassigned');
+
+    // Re-book for Food Is Ready -> Dispatched flow
+    vi.mocked(ownerActions.bookForRapido).mockResolvedValueOnce({
+      success: true,
+      data: { rapido_booked_at: '2026-12-25T10:01:00.000Z' },
+    } as never);
+    fireEvent.click(screen.getByRole('button', { name: /^Booked$/i }));
+    await flushPromises();
+    expect(screen.getByTestId('order-status-pill')).toHaveTextContent('PREPARING · RAPIDO');
+
+    // 4. Food Is Ready immediately updates card to READY · RAPIDO and enables Dispatched
+    fireEvent.click(screen.getByRole('button', { name: /^Food Is Ready$/i }));
+    await flushPromises();
+    expect(screen.getByTestId('order-status-pill')).toHaveTextContent('READY · RAPIDO');
+    expect(screen.getByRole('button', { name: /^Dispatched$/i })).toBeEnabled();
+
+    // 5. Dispatch failure keeps green ready card + inline dispatch error
+    fireEvent.click(screen.getByRole('button', { name: /^Dispatched$/i }));
+    await flushPromises();
+    expect(screen.getByText(/Dispatch failed: Dispatch rejected/i)).toBeInTheDocument();
+    expect(screen.getByTestId('order-status-pill')).toHaveTextContent('READY · RAPIDO');
+
+    // 6. Dispatch success moves to blue OFD card, removes panel, shows Dispatch+Rapido chips, Rapido OFD strip, active Delivered, no Override
+    fireEvent.click(screen.getByRole('button', { name: /^Dispatched$/i }));
+    await flushPromises();
+    expect(screen.getByTestId('order-card-header').className).toContain('bg-order-band-dispatched');
+    expect(screen.getByTestId('order-card-header')).toHaveTextContent('Dispatch');
+    expect(screen.getByTestId('order-card-header')).toHaveTextContent('Rapido');
+    expect(screen.getByTestId('ofd-rider-status')).toHaveTextContent('Rapido • Out for Delivery');
+    expect(screen.getByRole('button', { name: /^Delivered$/i })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /^Override$/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('rapido-panel')).not.toBeInTheDocument();
   });
 });

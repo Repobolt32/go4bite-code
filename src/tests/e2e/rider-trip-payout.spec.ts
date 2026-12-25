@@ -258,7 +258,7 @@ test.describe('Rider trip payout — return pay and peak pay acceptance', () => 
       await ownerPage.goto(`/admin/orders?q=${encodeURIComponent(customerName)}`);
       const card = ownerPage.locator('.glass-card', { hasText: customerName });
       await expect(card).toBeVisible({ timeout: 20_000 });
-      await card.getByRole('button', { name: /Food Ready/i }).click();
+      await card.getByRole('button', { name: /Food Is Ready/i }).click();
 
       await expect
         .poll(async () => (await getOrder(orderId)).order_status, { timeout: 20_000 })
@@ -266,7 +266,7 @@ test.describe('Rider trip payout — return pay and peak pay acceptance', () => 
 
       const pickupPanel = card.locator('[data-testid="pickup-code-panel"]');
       await expect(pickupPanel).toBeVisible({ timeout: 15_000 });
-      const pickupCode = ((await pickupPanel.locator('p.text-3xl').textContent()) ?? '').trim();
+      const pickupCode = ((await pickupPanel.locator('span.tabular-nums').textContent()) ?? '').trim();
       expect(pickupCode).toMatch(/^\d{4,6}$/);
 
       await riderPage.reload();

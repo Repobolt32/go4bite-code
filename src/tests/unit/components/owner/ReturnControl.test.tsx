@@ -47,7 +47,10 @@ describe('ReturnControl — Case 1 handoff controls (#199)', () => {
       <ReturnControl orderId={orderId} maxPenalty={590} onOpenPenalty={onOpenPenalty} />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm with penalty' }));
+    const penaltyTrigger = screen.getByRole('button', { name: 'Confirm with penalty' });
+    expect(penaltyTrigger.className).toContain('bg-order-rapido-yellow');
+    expect(penaltyTrigger.className).toContain('text-black');
+    fireEvent.click(penaltyTrigger);
 
     expect(onOpenPenalty).toHaveBeenCalled();
     const panel = screen.getByTestId('penalty-panel');
@@ -56,7 +59,9 @@ describe('ReturnControl — Case 1 handoff controls (#199)', () => {
     expect(screen.getByText('100% Penalty — ₹590')).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /100% Penalty/i })).toBeChecked();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm with 100% Penalty (₹590)' }));
+    const fullPenalty = screen.getByRole('button', { name: 'Confirm with 100% Penalty (₹590)' });
+    expect(fullPenalty.className).toContain('bg-[#D9303E]');
+    fireEvent.click(fullPenalty);
     expect(await screen.findByText('Penalty reason is required')).toBeInTheDocument();
     expect(confirmFoodReturn).not.toHaveBeenCalled();
 

@@ -34,14 +34,8 @@ export default function PrepTimer({ prepDeadline }: { prepDeadline: string }) {
   const isUrgent = remaining === '00:00' || (remaining !== '' && parseInt(remaining.split(':')[0] || '0', 10) < 5);
 
   return (
-    <div
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold tracking-wide border tabular-nums ${
-        isUrgent
-          ? 'bg-order-pill-unassigned-bg text-order-pill-unassigned-text border-order-pill-unassigned-bg animate-pulse'
-          : 'bg-white/15 text-white border-white/30'
-      }`}
-    >
-      <Clock size={12} className="shrink-0" />
+    <div className={`inline-flex items-center gap-1.5 font-bold tabular-nums ${isUrgent ? 'animate-pulse' : ''}`}>
+      <Clock size={13} className="shrink-0" />
       <span>Prep: {remaining || '--:--'}</span>
     </div>
   );

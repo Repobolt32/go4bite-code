@@ -22,9 +22,8 @@ vi.mock('@/app/actions/rapidoDropActions', () => ({
   createRapidoDropUrl: vi.fn(),
 }));
 
-import RapidoDispatch, { buildTrackingWaUrl } from '@/components/owner/RapidoDispatch';
+import RapidoDispatch from '@/components/owner/RapidoDispatch';
 import { createRapidoDropUrl } from '@/app/actions/rapidoDropActions';
-import { restaurant } from '../../../../config/restaurant';
 import OrderCard from '@/components/owner/OrderCard';
 import { toOrderRecord, type OrderRow } from '@/types/orders';
 
@@ -36,7 +35,7 @@ function mintOk(url = dropUrl) {
     success: true,
     data: {
       url,
-      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
     },
   };
 }
@@ -44,7 +43,7 @@ function mintOk(url = dropUrl) {
 function baseProps(overrides: Partial<React.ComponentProps<typeof RapidoDispatch>> = {}) {
   return {
     orderId,
-    friendlyId: '#GR-1001',
+    friendlyId: '#ORD-1001',
     customerName: 'Jane Doe',
     customerPhone: '9876543210',
     orderStatus: 'ready',
@@ -53,118 +52,142 @@ function baseProps(overrides: Partial<React.ComponentProps<typeof RapidoDispatch
     updating: false,
     onBookRapido: vi.fn().mockResolvedValue({ success: true }),
     onUnbookRapido: vi.fn().mockResolvedValue({ success: true }),
+    onDispatch: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }
 
-describe('RapidoDispatch — single control and Drop Page panel (#200)', () => {
+describe('RapidoDispatch — open-only panel, Booked declare, Dispatched, and in-panel Unbook', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(createRapidoDropUrl).mockResolvedValue(mintOk());
   });
 
-  it('buildTrackingWaUrl builds encoded wa.me link with tracking URL', () => {
-    const url = buildTrackingWaUrl('9000000001', 'Jane Doe', 'https://rapido.bike/track/xyz123');
-    expect(url).toContain('https://wa.me/919000000001?text=');
-    const rawText = decodeURIComponent(url.split('text=')[1]);
-    expect(rawText).toBe(
-      `Hi Jane Doe! 🛵 Your ${restaurant.name} order is on the way.\nTrack here: https://rapido.bike/track/xyz123`,
-    );
-  });
-
-  it('renders one control region with Book Rapido for eligible unbooked orders, books, and then opens the panel', async () => {
-    const props = baseProps();
-    const { rerender } = render(<RapidoDispatch {...props} />);
+  it('clicking Rapido opens the panel and mints QR without booking, and removes Get Address/tracking/WhatsApp/pre-book Dispatched', async () => {
+    const props = baseProps({ orderStatus: 'preparing' });
+    render(<RapidoDispatch {...props} />);
 
     expect(screen.getByTestId('rapido-control')).toBeInTheDocument();
     expect(screen.queryByTestId('rapido-panel')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Unbook/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Open Rapido/i })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Book Rapido/i }));
-    await waitFor(() => expect(props.onBookRapido).toHaveBeenCalledWith(orderId));
+    fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
 
     expect(await screen.findByTestId('rapido-panel')).toBeInTheDocument();
     expect(createRapidoDropUrl).toHaveBeenCalledWith(orderId);
+    expect(props.onBookRapido).not.toHaveBeenCalled();
 
-    rerender(<RapidoDispatch {...props} isRapidoBooked />);
-    expect(screen.getByRole('button', { name: /Booked for Rapido/i })).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: /Unbook/i })).toHaveLength(1);
+    const qr = await screen.findByTestId('rapido-drop-qr');
+    expect(qr).toHaveAttribute('src', 'data:image/png;base64,QRDATA');
+    expect(screen.getByRole('button', { name: /^Booked$/i })).toBeInTheDocument();
+    expect(screen.getByText(/Scan QR on phone/i)).toBeInTheDocument();
+
+    expect(screen.queryByTestId('rapido-get-address')).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/tracking link/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Paste Rapido tracking link/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Send Tracking to Customer/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Dispatched$/i })).not.toBeInTheDocument();
   });
 
-  it('does not open the panel when booking fails and shows the error inline without native dialogs', async () => {
+  it('clicking Booked inside the panel invokes onBookRapido once and prevents double-click races', async () => {
+    let resolveBook: ((v: { success: boolean }) => void) | undefined;
+    const onBookRapido = vi.fn(
+      () =>
+        new Promise<{ success: boolean }>((resolve) => {
+          resolveBook = resolve;
+        }),
+    );
+    const props = baseProps({ orderStatus: 'preparing', onBookRapido });
+    const { rerender } = render(<RapidoDispatch {...props} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
+    const bookBtn = await screen.findByRole('button', { name: /^Booked$/i });
+    fireEvent.click(bookBtn);
+    fireEvent.click(bookBtn);
+
+    expect(onBookRapido).toHaveBeenCalledTimes(1);
+    expect(onBookRapido).toHaveBeenCalledWith(orderId);
+
+    resolveBook?.({ success: true });
+    await waitFor(() => expect(bookBtn).not.toBeDisabled());
+
+    rerender(<RapidoDispatch {...props} isRapidoBooked />);
+    expect(screen.getByTestId('rapido-booked-badge')).toHaveTextContent('Booked');
+    expect(screen.queryByRole('button', { name: /^Booked$/i })).toBeInTheDocument(); // card control toggles panel
+    expect(screen.getByTestId('rapido-panel')).toBeInTheDocument();
+  });
+
+  it('shows inline error when booking fails without native dialogs and leaves card unbooked', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm');
     const props = baseProps({
       onBookRapido: vi.fn().mockResolvedValue({ success: false, error: 'Rapido unavailable' }),
     });
     render(<RapidoDispatch {...props} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Book Rapido/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Booked$/i }));
 
     expect(await screen.findByTestId('rapido-control-error')).toHaveTextContent('Rapido unavailable');
-    expect(screen.queryByTestId('rapido-panel')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Rapido$/i })).toBeInTheDocument();
     expect(confirmSpy).not.toHaveBeenCalled();
     confirmSpy.mockRestore();
   });
 
-  it('shows booked state where the primary area reopens the panel without unbooking and inline Unbook calls the action', async () => {
-    const props = baseProps({ isRapidoBooked: true });
-    render(<RapidoDispatch {...props} />);
+  it('booked state shows plain yellow Booked card control without inline Unbook, and post-book panel shows ✓ Booked, gated Dispatched, and in-panel Unbook', async () => {
+    const props = baseProps({ orderStatus: 'preparing', isRapidoBooked: true });
+    const { rerender } = render(<RapidoDispatch {...props} />);
 
-    const booked = screen.getByRole('button', { name: /Booked for Rapido/i });
-    fireEvent.click(booked);
-    expect(await screen.findByTestId('rapido-panel')).toBeInTheDocument();
+    const control = screen.getByTestId('rapido-control');
+    const cardBookedBtn = screen.getByRole('button', { name: /^Booked$/i });
+    expect(control).toContainElement(cardBookedBtn);
+    expect(screen.queryByRole('button', { name: /Unbook/i })).not.toBeInTheDocument();
+
+    fireEvent.click(cardBookedBtn);
+    const panel = await screen.findByTestId('rapido-panel');
+    expect(await screen.findByTestId('rapido-drop-qr')).toBeInTheDocument();
     expect(props.onUnbookRapido).not.toHaveBeenCalled();
-    expect(createRapidoDropUrl).toHaveBeenCalledTimes(1);
 
-    // Reopening mints a fresh link
-    fireEvent.click(screen.getByRole('button', { name: /Close Rapido panel/i }));
-    expect(screen.queryByTestId('rapido-panel')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Booked for Rapido/i }));
-    await waitFor(() => expect(createRapidoDropUrl).toHaveBeenCalledTimes(2));
+    const badge = screen.getByTestId('rapido-booked-badge');
+    expect(badge.tagName).not.toBe('BUTTON');
+    expect(badge).toHaveTextContent('Booked');
 
-    fireEvent.click(screen.getByRole('button', { name: /Unbook/i }));
-    await waitFor(() => expect(props.onUnbookRapido).toHaveBeenCalledWith(orderId));
+    // Preparing: Dispatched disabled with helper message
+    const dispatchedBtn = screen.getByRole('button', { name: /^Dispatched$/i });
+    expect(dispatchedBtn).toBeDisabled();
+    expect(screen.getByText('Mark Food Is Ready first')).toBeInTheDocument();
+
+    // Unbook lives inside the panel, not on the card toggle button
+    const unbookBtn = screen.getByRole('button', { name: /^Unbook$/i });
+    expect(panel).toContainElement(unbookBtn);
+    expect(cardBookedBtn).not.toContainElement(unbookBtn);
+
+    // Ready: Dispatched becomes enabled and calls onDispatch once
+    rerender(<RapidoDispatch {...props} orderStatus="ready" />);
+    const readyDispatched = screen.getByRole('button', { name: /^Dispatched$/i });
+    expect(readyDispatched).toBeEnabled();
+    expect(screen.queryByText('Mark Food Is Ready first')).not.toBeInTheDocument();
+    fireEvent.click(readyDispatched);
+    await waitFor(() => expect(props.onDispatch).toHaveBeenCalledTimes(1));
+    expect(props.onDispatch).toHaveBeenCalledWith(orderId);
   });
 
-  it('shows unbook failures inline', async () => {
-    const props = baseProps({
+  it('in-panel Unbook calls onUnbookRapido and closes panel on success, or shows error inline on failure', async () => {
+    const failingProps = baseProps({
       isRapidoBooked: true,
       onUnbookRapido: vi.fn().mockResolvedValue({ success: false, error: 'Cannot unbook' }),
     });
-    render(<RapidoDispatch {...props} />);
+    const { rerender } = render(<RapidoDispatch {...failingProps} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Unbook/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Booked$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Unbook$/i }));
     expect(await screen.findByTestId('rapido-control-error')).toHaveTextContent('Cannot unbook');
-  });
+    expect(screen.getByTestId('rapido-panel')).toBeInTheDocument();
 
-  it('renders the Drop Page QR immediately on open, Get Address opens the same URL in a new tab, and the tracking tool still works', async () => {
-    const props = baseProps({ isRapidoBooked: true });
-    render(<RapidoDispatch {...props} />);
-
-    fireEvent.click(screen.getByRole('button', { name: /Booked for Rapido/i }));
-
-    const qr = await screen.findByTestId('rapido-drop-qr');
-    expect(qr).toHaveAttribute('src', 'data:image/png;base64,QRDATA');
-
-    const getAddress = screen.getByTestId('rapido-get-address');
-    expect(getAddress).toHaveAttribute('href', dropUrl);
-    expect(getAddress).toHaveAttribute('target', '_blank');
-    expect(getAddress).toHaveAttribute('rel', 'noopener noreferrer');
-
-    // Removed shortcuts
-    expect(screen.queryByText(/Msg Customer/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Rapido WhatsApp tools/i)).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /Paste Rapido tracking link/i }));
-    const input = screen.getByPlaceholderText('Paste Rapido tracking link...');
-    fireEvent.change(input, { target: { value: 'https://rapido.bike/track/abc' } });
-    const sendLink = screen.getByRole('link', { name: /Send Tracking to Customer/i });
-    expect(sendLink.getAttribute('href')).toBe(
-      buildTrackingWaUrl('9876543210', 'Jane Doe', 'https://rapido.bike/track/abc'),
-    );
-    expect(sendLink).toHaveAttribute('target', '_blank');
-    expect(sendLink).toHaveAttribute('rel', 'noopener noreferrer');
+    const okUnbook = vi.fn().mockResolvedValue({ success: true });
+    rerender(<RapidoDispatch {...failingProps} onUnbookRapido={okUnbook} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Unbook$/i }));
+    await waitFor(() => expect(okUnbook).toHaveBeenCalledWith(orderId));
+    await waitFor(() => expect(screen.queryByTestId('rapido-panel')).not.toBeInTheDocument());
   });
 
   it('shows a mint error with Retry and recovers', async () => {
@@ -174,14 +197,14 @@ describe('RapidoDispatch — single control and Drop Page panel (#200)', () => {
     const props = baseProps({ isRapidoBooked: true });
     render(<RapidoDispatch {...props} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Booked for Rapido/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Booked$/i }));
     expect(await screen.findByTestId('rapido-mint-error')).toHaveTextContent('Mint failed');
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByTestId('rapido-drop-qr')).toBeInTheDocument();
   });
 
-  it('keeps a trigger and ineligible reason for non-eligible orders (prevents minting)', async () => {
+  it('keeps an ineligible panel for confirmed/rider-assigned orders with no QR, booking, dispatch, or tracking actions', () => {
     render(
       <RapidoDispatch
         {...baseProps({ orderStatus: 'confirmed', isRapidoBooked: false })}
@@ -189,17 +212,18 @@ describe('RapidoDispatch — single control and Drop Page panel (#200)', () => {
     );
 
     expect(screen.getByTestId('rapido-tools')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Book Rapido/i })).not.toBeInTheDocument();
-
     fireEvent.click(screen.getByRole('button', { name: /Open Rapido panel/i }));
     expect(screen.getByTestId('rapido-ineligible-reason')).toHaveTextContent(
       /only available for preparing or ready orders with no rider assigned/i,
     );
     expect(createRapidoDropUrl).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: /Paste Rapido tracking link/i })).toBeInTheDocument();
+    expect(screen.queryByTestId('rapido-drop-qr')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Booked$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Dispatched$/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/tracking link/i)).not.toBeInTheDocument();
   });
 
-  it('treats rider-assigned orders as ineligible for Drop Page minting', () => {
+  it('treats rider-assigned orders as ineligible for Drop Page minting without inline Unbook', () => {
     render(
       <RapidoDispatch
         {...baseProps({ orderStatus: 'ready', riderId: 'rider-1', isRapidoBooked: true })}
@@ -208,15 +232,15 @@ describe('RapidoDispatch — single control and Drop Page panel (#200)', () => {
 
     expect(screen.getByTestId('rapido-tools')).toBeInTheDocument();
     expect(screen.queryByTestId('rapido-control')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Unbook/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Unbook$/i })).not.toBeInTheDocument();
   });
 });
 
-describe('OrderCard Rapido integration (#200)', () => {
+describe('OrderCard Rapido integration', () => {
   function makeOrderRow(overrides: Partial<OrderRow> = {}): OrderRow {
     return {
       id: orderId,
-      friendly_id: '#GR-1001',
+      friendly_id: '#ORD-1001',
       customer_name: 'Jane Doe',
       customer_phone: '9876543210',
       delivery_address: '123 MG Road, Bengaluru',
@@ -243,8 +267,7 @@ describe('OrderCard Rapido integration (#200)', () => {
     ['preparing', 'rider-1', 'rapido-tools'],
     ['preparing', null, 'rapido-control'],
     ['ready', null, 'rapido-control'],
-    ['out_for_delivery', null, 'rapido-tools'],
-    ['delivered', null, 'rapido-tools'],
+    ['out_for_delivery', null, null],
   ] as const)('status %s with rider %s renders %s', (status, riderId, testId) => {
     const order = toOrderRecord(makeOrderRow({ order_status: status, rider_id: riderId }));
     render(
@@ -255,6 +278,82 @@ describe('OrderCard Rapido integration (#200)', () => {
         onUnbookRapido={vi.fn().mockResolvedValue({ success: true })}
       />,
     );
-    expect(screen.getByTestId(testId)).toBeInTheDocument();
+    if (testId) {
+      expect(screen.getByTestId(testId)).toBeInTheDocument();
+    } else {
+      expect(screen.queryByTestId(/^rapido-(control|tools)$/)).not.toBeInTheDocument();
+    }
+  });
+
+  it('renders green header with PREPARING · RAPIDO / READY · RAPIDO, hides footer Dispatch when booked, and preserves KOT/Bill actions', async () => {
+    const onPrintKot = vi.fn();
+    const onPrintBill = vi.fn();
+    const onFoodReady = vi.fn();
+    const onDispatch = vi.fn();
+
+    const preparingBooked = toOrderRecord(
+      makeOrderRow({ order_status: 'preparing', rapido_booked_at: '2026-12-25T10:00:00Z' }),
+    );
+    const { rerender } = render(
+      <OrderCard
+        order={preparingBooked}
+        updating={false}
+        onFoodReady={onFoodReady}
+        onDispatch={onDispatch}
+        onPrintKot={onPrintKot}
+        onPrintBill={onPrintBill}
+        onBookRapido={vi.fn().mockResolvedValue({ success: true })}
+        onUnbookRapido={vi.fn().mockResolvedValue({ success: true })}
+      />,
+    );
+
+    expect(screen.getByTestId('order-card-header').className).toContain('bg-order-band-assigned');
+    expect(screen.getByTestId('order-status-pill')).toHaveTextContent('PREPARING · RAPIDO');
+
+    // Open Rapido panel and verify KOT still fires
+    fireEvent.click(screen.getByRole('button', { name: /^Booked$/i }));
+    expect(await screen.findByTestId('rapido-panel')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^KOT$/i }));
+    expect(onPrintKot).toHaveBeenCalledWith(orderId);
+    expect(screen.getByRole('button', { name: /^Food Is Ready$/i })).toBeInTheDocument();
+
+    // Ready + Rapido booked: green header READY · RAPIDO, Bill kept, footer Dispatch hidden
+    const readyBooked = toOrderRecord(
+      makeOrderRow({ order_status: 'ready', rapido_booked_at: '2026-12-25T10:00:00Z' }),
+    );
+    rerender(
+      <OrderCard
+        order={readyBooked}
+        updating={false}
+        onFoodReady={onFoodReady}
+        onDispatch={onDispatch}
+        onPrintKot={onPrintKot}
+        onPrintBill={onPrintBill}
+        onBookRapido={vi.fn().mockResolvedValue({ success: true })}
+        onUnbookRapido={vi.fn().mockResolvedValue({ success: true })}
+      />,
+    );
+
+    expect(screen.getByTestId('order-card-header').className).toContain('bg-order-band-assigned');
+    expect(screen.getByTestId('order-status-pill')).toHaveTextContent('READY · RAPIDO');
+    expect(screen.queryByRole('button', { name: /^Dispatch$/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Bill$/i }));
+    expect(onPrintBill).toHaveBeenCalledWith(orderId);
+  });
+
+  it('renders no Rapido controls on inactive delivered/cancelled cards', () => {
+    for (const status of ['delivered', 'cancelled'] as const) {
+      const order = toOrderRecord(makeOrderRow({ order_status: status, rider_id: null }));
+      const { unmount } = render(
+        <OrderCard
+          order={order}
+          updating={false}
+          onBookRapido={vi.fn().mockResolvedValue({ success: true })}
+          onUnbookRapido={vi.fn().mockResolvedValue({ success: true })}
+        />,
+      );
+      expect(screen.queryByTestId(/^rapido-(control|tools)$/)).not.toBeInTheDocument();
+      unmount();
+    }
   });
 });
