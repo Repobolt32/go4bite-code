@@ -128,4 +128,5 @@ config modules/parsers; order placement freeze; downstream batch,
 cancellation, rider, owner, settlement, and report paths using only rider
 config/frozen values; owner settings card split; unit regression plus hosted-DB
 integration coverage for placement, batch repricing, cancellation, settlement,
-and reports; no new tables, columns, ledger, or dependency changes.
+and reports; no new tables or ledger beyond the additive rider base pair
+columns in D1, and no dependency changes.
