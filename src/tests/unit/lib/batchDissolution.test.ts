@@ -120,6 +120,37 @@ describe('dissolveBatchForOrder', () => {
     });
   });
 
+  it('prices the survivor from the rider payout config and frozen peak, never the customer delivery charge', async () => {
+    mocks.mockPayoutConfig.mockResolvedValue({
+      flatUpTo2Km: 30,
+      perKmAbove2: 20,
+      returnPayEnabled: true,
+      returnPayPerKm: 4,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    });
+    arrangeMembers([
+      member({ id: ORDER_ID, order_status: 'cancelled', distance_km: 3.3, delivery_fee: 10 }),
+      member({ distance_km: 5, lat: 24.81, lng: 85.03, delivery_fee: 10, rider_peak_pay: 15 }),
+    ]);
+
+    const result = await dissolveBatchForOrder(ORDER_ID, BATCH_ID);
+
+    expect(result).toEqual({ success: true });
+    // Rider config 30/20 + return 4/km + frozen peak 15:
+    // base 5 * 20 = 100, return round(5 * 4) = 20, peak 15 => 135.
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dissolve_batch', {
+      p_order_id: ORDER_ID,
+      p_survivor_earning: 135,
+      p_solo_duration_seconds: 600,
+      p_solo_eta_minutes: 10,
+      p_survivor_base_pay: 100,
+      p_survivor_return_pay: 20,
+    });
+  });
+
   it('falls back to the road estimate when the route is unavailable', async () => {
     mocks.mockRoute.mockResolvedValue(null);
     arrangeMembers([

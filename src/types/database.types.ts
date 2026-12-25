@@ -232,6 +232,8 @@ export type Database = {
           resto_lng: number | null
           return_pay_enabled: boolean
           return_pay_per_km: number
+          rider_base_flat_upto_2_km: number
+          rider_base_per_km_above_2: number
           rider_pay_per_km: number
           rider_pay_up_to_2_km: number
           rider_pay_up_to_3_5_km: number
@@ -257,6 +259,8 @@ export type Database = {
           resto_lng?: number | null
           return_pay_enabled?: boolean
           return_pay_per_km?: number
+          rider_base_flat_upto_2_km?: number
+          rider_base_per_km_above_2?: number
           rider_pay_per_km?: number
           rider_pay_up_to_2_km?: number
           rider_pay_up_to_3_5_km?: number
@@ -282,6 +286,8 @@ export type Database = {
           resto_lng?: number | null
           return_pay_enabled?: boolean
           return_pay_per_km?: number
+          rider_base_flat_upto_2_km?: number
+          rider_base_per_km_above_2?: number
           rider_pay_per_km?: number
           rider_pay_up_to_2_km?: number
           rider_pay_up_to_3_5_km?: number
@@ -2101,6 +2107,8 @@ type DatabaseWithoutInternals = Omit<Database, "__InternalSupabase">
 export interface AppSettingsFeePatch {
   delivery_flat_upto_2_km: number
   delivery_per_km_above_2: number
+  rider_base_flat_upto_2_km: number
+  rider_base_per_km_above_2: number
 }
 
 type DefaultSchema = DatabaseWithoutInternals[Extract<keyof Database, "public">]

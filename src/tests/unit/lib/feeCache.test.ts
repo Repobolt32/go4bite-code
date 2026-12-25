@@ -57,6 +57,8 @@ describe('feeCache - wrapper-level unstable_cache contract & keying (T4.2)', () 
       data: {
         delivery_flat_upto_2_km: 25,
         delivery_per_km_above_2: 15,
+        rider_base_flat_upto_2_km: 40,
+        rider_base_per_km_above_2: 30,
       },
       error: null,
     });
@@ -66,6 +68,6 @@ describe('feeCache - wrapper-level unstable_cache contract & keying (T4.2)', () 
 
     expect(dbQueryMock).toHaveBeenCalledTimes(1);
     expect(res1).toEqual(res2);
-    expect(res1.flatUpTo2Km).toBe(25);
+    expect(res1).toEqual({ flatUpTo2Km: 25, perKmAbove2: 15 });
   });
 });

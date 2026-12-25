@@ -4,7 +4,11 @@ import { useEffect, useState } from 'react';
 import { getAppSettings, updateAppSettings } from '@/app/actions/settingsActions';
 import { getRestaurantSettings, updateOperatingHours } from '@/app/actions/ownerActions';
 import {
+  DEFAULT_DELIVERY_FEE_CONFIG,
   calculateDeliveryFee,
+  deliveryFeeConfigFromRow,
+  validateDeliveryFeeConfig,
+  type DeliveryFeeConfig,
 } from '@/lib/deliveryFee';
 import {
   DEFAULT_RIDER_PAYOUT,
@@ -17,7 +21,8 @@ import { useToast } from '@/components/ui/ToastProvider';
 
 export default function DeliverySettingsForm() {
   const { push } = useToast();
-  const [config, setConfig] = useState<RiderPayoutConfig>(DEFAULT_RIDER_PAYOUT);
+  const [customerConfig, setCustomerConfig] = useState<DeliveryFeeConfig>(DEFAULT_DELIVERY_FEE_CONFIG);
+  const [payoutConfig, setPayoutConfig] = useState<RiderPayoutConfig>(DEFAULT_RIDER_PAYOUT);
   const [openAt, setOpenAt] = useState('');
   const [closeAt, setCloseAt] = useState('');
   const [loading, setLoading] = useState(true);
@@ -39,7 +44,9 @@ export default function DeliverySettingsForm() {
           failLoad();
           return;
         }
-        setConfig(payoutConfigFromRow(appRes.data as Record<string, unknown>));
+        const row = appRes.data as Record<string, unknown>;
+        setCustomerConfig(deliveryFeeConfigFromRow(row));
+        setPayoutConfig(payoutConfigFromRow(row));
         const r = restoRes.data as { open_time?: string | null; close_time?: string | null };
         setOpenAt(r.open_time ? r.open_time.slice(0, 5) : '');
         setCloseAt(r.close_time ? r.close_time.slice(0, 5) : '');
@@ -49,19 +56,30 @@ export default function DeliverySettingsForm() {
     return () => { cancelled = true; };
   }, []);
 
-  const setNumericField = (key: 'flatUpTo2Km' | 'perKmAbove2' | 'returnPayPerKm' | 'peakPayAmount') => (
+  const setCustomerNumericField = (key: 'flatUpTo2Km' | 'perKmAbove2') => (
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
     const raw = event.target.value;
-    setConfig((prev) => ({ ...prev, [key]: raw === '' ? NaN : Number(raw) }));
+    setCustomerConfig((prev) => ({ ...prev, [key]: raw === '' ? NaN : Number(raw) }));
+  };
+
+  const setPayoutNumericField = (
+    key: 'flatUpTo2Km' | 'perKmAbove2' | 'returnPayPerKm' | 'peakPayAmount',
+  ) => (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const raw = event.target.value;
+    setPayoutConfig((prev) => ({ ...prev, [key]: raw === '' ? NaN : Number(raw) }));
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (loadError) return;
     setError('');
-    const validation = validateRiderPayoutConfig(config);
-    if (validation) { setError(validation); return; }
+    const customerValidation = validateDeliveryFeeConfig(customerConfig);
+    if (customerValidation) { setError(customerValidation); return; }
+    const payoutValidation = validateRiderPayoutConfig(payoutConfig);
+    if (payoutValidation) { setError(payoutValidation); return; }
     const openNorm = openAt.trim();
     const closeNorm = closeAt.trim();
     if ((openNorm && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(openNorm)) || (closeNorm && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(closeNorm))) {
@@ -79,14 +97,16 @@ export default function DeliverySettingsForm() {
     setSubmitting(true);
     try {
       const feeRes = await updateAppSettings({
-        delivery_flat_upto_2_km: config.flatUpTo2Km,
-        delivery_per_km_above_2: config.perKmAbove2,
-        return_pay_enabled: config.returnPayEnabled,
-        return_pay_per_km: config.returnPayPerKm,
-        peak_pay_enabled: config.peakPayEnabled,
-        peak_pay_start: config.peakPayStart || null,
-        peak_pay_end: config.peakPayEnd || null,
-        peak_pay_amount: config.peakPayAmount,
+        delivery_flat_upto_2_km: customerConfig.flatUpTo2Km,
+        delivery_per_km_above_2: customerConfig.perKmAbove2,
+        rider_base_flat_upto_2_km: payoutConfig.flatUpTo2Km,
+        rider_base_per_km_above_2: payoutConfig.perKmAbove2,
+        return_pay_enabled: payoutConfig.returnPayEnabled,
+        return_pay_per_km: payoutConfig.returnPayPerKm,
+        peak_pay_enabled: payoutConfig.peakPayEnabled,
+        peak_pay_start: payoutConfig.peakPayStart || null,
+        peak_pay_end: payoutConfig.peakPayEnd || null,
+        peak_pay_amount: payoutConfig.peakPayAmount,
       });
       if (!feeRes.success) { setError(feeRes.error ?? 'Failed to save delivery settings'); return; }
       const hoursRes = await updateOperatingHours(openNorm || null, closeNorm || null);
@@ -101,26 +121,39 @@ export default function DeliverySettingsForm() {
 
   const controlsDisabled = loading || submitting || !!loadError;
   const previewValid =
-    Number.isFinite(config.flatUpTo2Km) &&
-    config.flatUpTo2Km > 0 &&
-    Number.isFinite(config.perKmAbove2) &&
-    config.perKmAbove2 > 0 &&
-    (!config.returnPayEnabled || (Number.isFinite(config.returnPayPerKm) && config.returnPayPerKm >= 1));
+    Number.isFinite(customerConfig.flatUpTo2Km) &&
+    customerConfig.flatUpTo2Km > 0 &&
+    Number.isFinite(customerConfig.perKmAbove2) &&
+    customerConfig.perKmAbove2 > 0 &&
+    Number.isFinite(payoutConfig.flatUpTo2Km) &&
+    payoutConfig.flatUpTo2Km > 0 &&
+    Number.isFinite(payoutConfig.perKmAbove2) &&
+    payoutConfig.perKmAbove2 > 0 &&
+    (!payoutConfig.returnPayEnabled ||
+      (Number.isFinite(payoutConfig.returnPayPerKm) && payoutConfig.returnPayPerKm >= 1));
   const previewPeakPay =
-    config.peakPayEnabled &&
-    Number.isInteger(config.peakPayAmount) &&
-    config.peakPayAmount >= 1 &&
-    config.peakPayAmount <= 1000
-      ? config.peakPayAmount
+    payoutConfig.peakPayEnabled &&
+    Number.isInteger(payoutConfig.peakPayAmount) &&
+    payoutConfig.peakPayAmount >= 1 &&
+    payoutConfig.peakPayAmount <= 1000
+      ? payoutConfig.peakPayAmount
       : 0;
-  const preview2KmFee = previewValid ? calculateDeliveryFee(2, config) : null;
+  const preview2KmFee = previewValid ? calculateDeliveryFee(2, customerConfig) : null;
   const preview2KmTrip = previewValid
-    ? calculateTripPayout(2, config, { frozenPeakPay: previewPeakPay })
+    ? calculateTripPayout(2, payoutConfig, { frozenPeakPay: previewPeakPay })
     : null;
-  const preview33KmFee = previewValid ? calculateDeliveryFee(3.3, config) : null;
+  const preview33KmFee = previewValid ? calculateDeliveryFee(3.3, customerConfig) : null;
   const preview33KmTrip = previewValid
-    ? calculateTripPayout(3.3, config, { frozenPeakPay: previewPeakPay })
+    ? calculateTripPayout(3.3, payoutConfig, { frozenPeakPay: previewPeakPay })
     : null;
+  const preview2KmGap =
+    preview2KmFee !== null && preview2KmTrip !== null
+      ? Math.max(0, preview2KmTrip.total - preview2KmFee)
+      : 0;
+  const preview33KmGap =
+    preview33KmFee !== null && preview33KmTrip !== null
+      ? Math.max(0, preview33KmTrip.total - preview33KmFee)
+      : 0;
 
   return (
     <form onSubmit={handleSubmit} noValidate className="max-w-xl space-y-4 bg-white p-6 rounded-2xl border border-slate-200">
@@ -143,128 +176,180 @@ export default function DeliverySettingsForm() {
         </p>
       )}
 
-      <label className="block text-xs font-bold uppercase text-slate-500">
-        Flat charge up to 2 km (₹)
-        <input
-          aria-label="Flat charge up to 2 km (₹)"
-          type="number"
-          min={1}
-          max={10000}
-          step={1}
-          value={Number.isNaN(config.flatUpTo2Km) ? '' : config.flatUpTo2Km}
-          onChange={setNumericField('flatUpTo2Km')}
-          disabled={controlsDisabled}
-          className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
-        />
-      </label>
-
-      <label className="block text-xs font-bold uppercase text-slate-500">
-        Per-km rate above 2 km (₹/km)
-        <input
-          aria-label="Per-km rate above 2 km (₹/km)"
-          type="number"
-          min={1}
-          max={1000}
-          step={1}
-          value={Number.isNaN(config.perKmAbove2) ? '' : config.perKmAbove2}
-          onChange={setNumericField('perKmAbove2')}
-          disabled={controlsDisabled}
-          className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
-        />
-      </label>
-
-      <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-        <label className="flex items-center justify-between gap-3 cursor-pointer">
-          <div>
-            <span className="block text-xs font-bold uppercase text-slate-700">Enable return pay</span>
-            <span className="block text-xs text-slate-500">
-              Pay riders for the return leg from the final drop back to the restaurant.
-            </span>
-          </div>
-          <input
-            aria-label="Enable return pay"
-            type="checkbox"
-            checked={config.returnPayEnabled}
-            onChange={(e) => setConfig((prev) => ({ ...prev, returnPayEnabled: e.target.checked }))}
-            disabled={controlsDisabled}
-            className="h-5 w-5 rounded border-slate-300 text-primary focus:ring-primary"
-          />
-        </label>
-
+      <section
+        aria-labelledby="customer-delivery-charge-heading"
+        className="rounded-xl border border-slate-200 p-4 space-y-3"
+      >
+        <h3
+          id="customer-delivery-charge-heading"
+          className="text-sm font-bold uppercase tracking-wide text-slate-700"
+        >
+          Customer delivery charge
+        </h3>
         <label className="block text-xs font-bold uppercase text-slate-500">
-          Return pay rate (₹/km)
+          Flat charge up to 2 km (₹)
           <input
-            aria-label="Return pay rate (₹/km)"
+            aria-label="Flat charge up to 2 km (₹)"
             type="number"
             min={1}
-            max={1000}
+            max={10000}
             step={1}
-            value={Number.isNaN(config.returnPayPerKm) ? '' : config.returnPayPerKm}
-            onChange={setNumericField('returnPayPerKm')}
+            value={Number.isNaN(customerConfig.flatUpTo2Km) ? '' : customerConfig.flatUpTo2Km}
+            onChange={setCustomerNumericField('flatUpTo2Km')}
             disabled={controlsDisabled}
             className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
           />
         </label>
-      </div>
 
-      <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-        <label className="flex items-center justify-between gap-3 cursor-pointer">
-          <div>
-            <span className="block text-xs font-bold uppercase text-slate-700">Enable peak pay</span>
-            <span className="block text-xs text-slate-500">
-              Add a fixed bonus per order placed inside one daily IST peak window.
-            </span>
-          </div>
+        <label className="block text-xs font-bold uppercase text-slate-500">
+          Per-km rate above 2 km (₹/km)
           <input
-            aria-label="Enable peak pay"
-            type="checkbox"
-            checked={config.peakPayEnabled}
-            onChange={(e) => setConfig((prev) => ({ ...prev, peakPayEnabled: e.target.checked }))}
+            aria-label="Per-km rate above 2 km (₹/km)"
+            type="number"
+            min={1}
+            max={1000}
+            step={1}
+            value={Number.isNaN(customerConfig.perKmAbove2) ? '' : customerConfig.perKmAbove2}
+            onChange={setCustomerNumericField('perKmAbove2')}
             disabled={controlsDisabled}
-            className="h-5 w-5 rounded border-slate-300 text-primary focus:ring-primary"
+            className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
+          />
+        </label>
+      </section>
+
+      <section
+        aria-labelledby="rider-payout-heading"
+        className="rounded-xl border border-slate-200 p-4 space-y-3"
+      >
+        <h3
+          id="rider-payout-heading"
+          className="text-sm font-bold uppercase tracking-wide text-slate-700"
+        >
+          Rider payout
+        </h3>
+        <label className="block text-xs font-bold uppercase text-slate-500">
+          Rider base pay flat up to 2 km (₹)
+          <input
+            aria-label="Rider base pay flat up to 2 km (₹)"
+            type="number"
+            min={1}
+            max={10000}
+            step={1}
+            value={Number.isNaN(payoutConfig.flatUpTo2Km) ? '' : payoutConfig.flatUpTo2Km}
+            onChange={setPayoutNumericField('flatUpTo2Km')}
+            disabled={controlsDisabled}
+            className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
           />
         </label>
 
-        <div className="grid grid-cols-2 gap-4">
-          <label className="block text-xs font-bold uppercase text-slate-500">
-            Peak pay start time
+        <label className="block text-xs font-bold uppercase text-slate-500">
+          Rider base pay per-km above 2 km (₹/km)
+          <input
+            aria-label="Rider base pay per-km above 2 km (₹/km)"
+            type="number"
+            min={1}
+            max={1000}
+            step={1}
+            value={Number.isNaN(payoutConfig.perKmAbove2) ? '' : payoutConfig.perKmAbove2}
+            onChange={setPayoutNumericField('perKmAbove2')}
+            disabled={controlsDisabled}
+            className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
+          />
+        </label>
+
+        <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <span className="block text-xs font-bold uppercase text-slate-700">Enable return pay</span>
+              <span className="block text-xs text-slate-500">
+                Pay riders for the return leg from the final drop back to the restaurant.
+              </span>
+            </div>
             <input
-              aria-label="Peak pay start time"
-              type="time"
-              value={config.peakPayStart ?? ''}
-              onChange={(e) => setConfig((prev) => ({ ...prev, peakPayStart: e.target.value || null }))}
+              aria-label="Enable return pay"
+              type="checkbox"
+              checked={payoutConfig.returnPayEnabled}
+              onChange={(e) => setPayoutConfig((prev) => ({ ...prev, returnPayEnabled: e.target.checked }))}
               disabled={controlsDisabled}
-              className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
+              className="h-5 w-5 rounded border-slate-300 text-primary focus:ring-primary"
             />
           </label>
+
           <label className="block text-xs font-bold uppercase text-slate-500">
-            Peak pay end time
+            Return pay rate (₹/km)
             <input
-              aria-label="Peak pay end time"
-              type="time"
-              value={config.peakPayEnd ?? ''}
-              onChange={(e) => setConfig((prev) => ({ ...prev, peakPayEnd: e.target.value || null }))}
+              aria-label="Return pay rate (₹/km)"
+              type="number"
+              min={1}
+              max={1000}
+              step={1}
+              value={Number.isNaN(payoutConfig.returnPayPerKm) ? '' : payoutConfig.returnPayPerKm}
+              onChange={setPayoutNumericField('returnPayPerKm')}
               disabled={controlsDisabled}
               className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
             />
           </label>
         </div>
 
-        <label className="block text-xs font-bold uppercase text-slate-500">
-          Peak pay amount (₹/order)
-          <input
-            aria-label="Peak pay amount (₹/order)"
-            type="number"
-            min={0}
-            max={1000}
-            step={1}
-            value={Number.isNaN(config.peakPayAmount) ? '' : config.peakPayAmount}
-            onChange={setNumericField('peakPayAmount')}
-            disabled={controlsDisabled}
-            className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
-          />
-        </label>
-      </div>
+        <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <span className="block text-xs font-bold uppercase text-slate-700">Enable peak pay</span>
+              <span className="block text-xs text-slate-500">
+                Add a fixed bonus per order placed inside one daily IST peak window.
+              </span>
+            </div>
+            <input
+              aria-label="Enable peak pay"
+              type="checkbox"
+              checked={payoutConfig.peakPayEnabled}
+              onChange={(e) => setPayoutConfig((prev) => ({ ...prev, peakPayEnabled: e.target.checked }))}
+              disabled={controlsDisabled}
+              className="h-5 w-5 rounded border-slate-300 text-primary focus:ring-primary"
+            />
+          </label>
+
+          <div className="grid grid-cols-2 gap-4">
+            <label className="block text-xs font-bold uppercase text-slate-500">
+              Peak pay start time
+              <input
+                aria-label="Peak pay start time"
+                type="time"
+                value={payoutConfig.peakPayStart ?? ''}
+                onChange={(e) => setPayoutConfig((prev) => ({ ...prev, peakPayStart: e.target.value || null }))}
+                disabled={controlsDisabled}
+                className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
+              />
+            </label>
+            <label className="block text-xs font-bold uppercase text-slate-500">
+              Peak pay end time
+              <input
+                aria-label="Peak pay end time"
+                type="time"
+                value={payoutConfig.peakPayEnd ?? ''}
+                onChange={(e) => setPayoutConfig((prev) => ({ ...prev, peakPayEnd: e.target.value || null }))}
+                disabled={controlsDisabled}
+                className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
+              />
+            </label>
+          </div>
+
+          <label className="block text-xs font-bold uppercase text-slate-500">
+            Peak pay amount (₹/order)
+            <input
+              aria-label="Peak pay amount (₹/order)"
+              type="number"
+              min={0}
+              max={1000}
+              step={1}
+              value={Number.isNaN(payoutConfig.peakPayAmount) ? '' : payoutConfig.peakPayAmount}
+              onChange={setPayoutNumericField('peakPayAmount')}
+              disabled={controlsDisabled}
+              className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
+            />
+          </label>
+        </div>
+      </section>
 
       {preview2KmFee !== null && preview2KmTrip !== null && preview33KmFee !== null && preview33KmTrip !== null && (
         <div
@@ -275,10 +360,22 @@ export default function DeliverySettingsForm() {
           <p>
             <span className="font-medium">2 km:</span> Customer pays ₹{preview2KmFee} · Rider earns ₹{preview2KmTrip.total}{' '}
             (Base ₹{preview2KmTrip.basePay} + Return ₹{preview2KmTrip.returnPay} + Peak ₹{preview2KmTrip.peakPay})
+            {preview2KmGap > 0 && (
+              <>
+                {' · '}
+                <span className="font-medium text-amber-700">Owner-funded gap ₹{preview2KmGap}</span>
+              </>
+            )}
           </p>
           <p>
             <span className="font-medium">3.3 km:</span> Customer pays ₹{preview33KmFee} · Rider earns ₹{preview33KmTrip.total}{' '}
             (Base ₹{preview33KmTrip.basePay} + Return ₹{preview33KmTrip.returnPay} + Peak ₹{preview33KmTrip.peakPay})
+            {preview33KmGap > 0 && (
+              <>
+                {' · '}
+                <span className="font-medium text-amber-700">Owner-funded gap ₹{preview33KmGap}</span>
+              </>
+            )}
           </p>
         </div>
       )}
