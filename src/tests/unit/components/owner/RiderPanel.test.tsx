@@ -94,6 +94,70 @@ describe('RiderPanel', () => {
     expect(onPresence).toHaveBeenLastCalledWith(true);
   });
 
+  it('renders the pickup code only inside the strip for preparing/ready orders (#197)', async () => {
+    mocks.fetchMock.mockImplementation((url: string) => {
+      if (String(url).includes('/pickup-code')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: { code: '2946' } }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: { name: 'Vikram', phone: '9123456789', is_online: true },
+        }),
+      });
+    });
+
+    for (const status of ['preparing', 'ready'] as const) {
+      const { unmount } = render(
+        <RiderPanel
+          variant="strip"
+          orderId="order-1"
+          orderStatus={status}
+          riderId={null}
+          riderPhone={null}
+        />,
+      );
+      const strip = screen.getByTestId('rider-strip');
+      expect(await screen.findByTestId('pickup-code-panel')).toBeInTheDocument();
+      expect(strip.contains(screen.getByTestId('pickup-code-panel'))).toBe(true);
+      unmount();
+    }
+
+    // Assigned rider strip also keeps pickup code inside the strip.
+    const assigned = render(
+      <RiderPanel
+        variant="strip"
+        orderId="order-2"
+        orderStatus="ready"
+        riderId="rider-2"
+        riderPhone="9988776655"
+      />,
+    );
+    const assignedStrip = screen.getByTestId('rider-strip');
+    expect(await screen.findByTestId('pickup-code-panel')).toBeInTheDocument();
+    expect(assignedStrip.contains(screen.getByTestId('pickup-code-panel'))).toBe(true);
+    assigned.unmount();
+
+    // No pickup code outside preparing/ready.
+    for (const status of ['confirmed', 'out_for_delivery'] as const) {
+      const { unmount } = render(
+        <RiderPanel
+          variant="strip"
+          orderId="order-3"
+          orderStatus={status}
+          riderId={null}
+          riderPhone={null}
+        />,
+      );
+      expect(screen.queryByTestId('pickup-code-panel')).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
   it('fails open without offline chip when fetch errors, returns 404/null, or aborts on timeout', async () => {
     vi.useFakeTimers();
     const onPresence = vi.fn();

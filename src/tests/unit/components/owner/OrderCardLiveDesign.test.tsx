@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('framer-motion', () => ({
@@ -171,6 +171,13 @@ describe('OrderCard live redesign contract (#164)', () => {
     expect(screen.getByText('₹400')).toBeInTheDocument();
     expect(screen.getByText('₹82')).toBeInTheDocument();
     expect(screen.getByText("Don't send cutlery, tissues and straws")).toBeInTheDocument();
+
+    const panel = screen.getByTestId('customer-details-panel');
+    expect(panel.className).toContain('bg-slate-100');
+    expect(panel.className).toContain('overflow-y-auto');
+    expect(panel.className).toContain('max-h-');
+    expect(within(panel).getByText('Order total')).toBeInTheDocument();
+    expect(within(panel).getByText('₹482')).toBeInTheDocument();
   });
 
   it('shows unassigned rider strip with tap toggle and avoids duplicate offline chips', async () => {
@@ -184,35 +191,39 @@ describe('OrderCard live redesign contract (#164)', () => {
     expect(screen.getByText(/rider app/i)).toBeInTheDocument();
   });
 
-  it('shows single code slot: PickupCodePanel on live preparing/ready, ReturnOtpPanel only when showReturnOtp is set (no PickupCodePanel)', async () => {
-    const liveOrder = makeOrder({ order_status: 'preparing' });
-    const { unmount } = render(<OrderCard order={liveOrder} updating={false} {...handlers} />);
+  it('renders the pickup code only inside the rider strip for preparing/ready live cards', async () => {
+    const preparing = makeOrder({ order_status: 'preparing' });
+    const { unmount } = render(<OrderCard order={preparing} updating={false} {...handlers} />);
 
-    expect(await screen.findByTestId('pickup-code-panel')).toBeInTheDocument();
+    const strip = screen.getByTestId('rider-strip');
+    expect(await within(strip).findByTestId('pickup-code-panel')).toBeInTheDocument();
+    expect(screen.getAllByTestId('pickup-code-panel')).toHaveLength(1);
     expect(screen.getByText('2946')).toBeInTheDocument();
     expect(screen.queryByTestId('return-otp-code')).not.toBeInTheDocument();
     unmount();
 
-    const returnOrder = makeOrder({ order_status: 'preparing' });
-    render(
-      <OrderCard
-        order={returnOrder}
-        updating={false}
-        hasPendingReturn={true}
-        showReturnOtp={true}
-      />,
-    );
-
-    expect(await screen.findByTestId('return-otp-code')).toHaveTextContent('654321');
+    const confirmed = makeOrder({ order_status: 'confirmed' });
+    render(<OrderCard order={confirmed} updating={false} {...handlers} />);
     expect(screen.queryByTestId('pickup-code-panel')).not.toBeInTheDocument();
   });
 
-  it('renders no generic Cancel button on live cards across statuses and uses primary orange CTA token', () => {
+  it('uses primary orange CTA token and shows Cancel only on cancellable active cards', () => {
+    const onCancelOrder = vi.fn().mockResolvedValue({ success: true });
     for (const status of ['confirmed', 'preparing', 'ready', 'out_for_delivery'] as const) {
-      const order = makeOrder({ order_status: status, rider_id: status === 'out_for_delivery' ? 'rider-1' : null });
-      const { unmount } = render(<OrderCard order={order} updating={false} {...handlers} />);
+      const order = makeOrder({
+        order_status: status,
+        rider_id: status === 'out_for_delivery' ? 'rider-1' : null,
+        created_at: '2026-12-20T00:00:00.000Z',
+      });
+      const { unmount } = render(
+        <OrderCard order={order} updating={false} {...handlers} onCancelOrder={onCancelOrder} />,
+      );
 
-      expect(screen.queryByRole('button', { name: /^Cancel$/i })).not.toBeInTheDocument();
+      if (status === 'out_for_delivery') {
+        expect(screen.queryByRole('button', { name: /^Cancel$/i })).not.toBeInTheDocument();
+      } else {
+        expect(screen.getByTestId('owner-cancel-button')).toBeInTheDocument();
+      }
 
       const primaryLabels: Record<typeof status, RegExp> = {
         confirmed: /^Accept Order$/i,

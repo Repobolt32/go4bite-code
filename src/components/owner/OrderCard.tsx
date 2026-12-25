@@ -18,11 +18,13 @@ import type { OrderRecord } from '@/types/orders';
 import type { BatchRecommendationResult, LostBatchAlert } from '@/app/actions/ownerActions';
 import PrepTimer from './PrepTimer';
 import RiderPanel from './RiderPanel';
-import PickupCodePanel from './PickupCodePanel';
-import ReturnControl from './ReturnControl';
-import ReturnOtpPanel from './ReturnOtpPanel';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import RapidoDispatch from './RapidoDispatch';
+import { CANCEL_FREE_WINDOW_SECONDS } from '@/lib/cancellation';
+import { resolveReleaseAnchorMs } from '@/lib/releaseWindow';
+
+type OwnerCancelResult = { success: boolean; error?: string };
+type RapidoActionResult = { success: boolean; error?: string };
 
 interface OrderCardProps {
   order: OrderRecord;
@@ -35,8 +37,9 @@ interface OrderCardProps {
   onDispatch?: (id: string) => void;
   onMarkDelivered?: (orderId: string) => void;
   onConfirmDeliveryOverride?: (orderId: string) => void;
-  onBookRapido?: (orderId: string) => void;
-  onUnbookRapido?: (orderId: string) => void;
+  onBookRapido?: (orderId: string) => Promise<RapidoActionResult>;
+  onUnbookRapido?: (orderId: string) => Promise<RapidoActionResult>;
+  onCancelOrder?: (orderId: string, reason: string) => Promise<OwnerCancelResult>;
   recommendation?: BatchRecommendationResult | null;
   anchorFriendlyId?: string;
   onCombine?: (orderAId: string, orderBId: string) => void;
@@ -46,9 +49,6 @@ interface OrderCardProps {
   dispatchError?: string | null;
   onPrintBill?: (id: string) => void;
   onPrintKot?: (id: string) => void;
-  hasPendingReturn?: boolean;
-  onReturnResolved?: () => void;
-  showReturnOtp?: boolean;
 }
 
 function getHeaderTheme(status: string | null | undefined, riderId: string | null | undefined) {
@@ -61,7 +61,7 @@ function getHeaderTheme(status: string | null | undefined, riderId: string | nul
     };
   }
   const baseLabel = normalized.replace(/_/g, ' ').toUpperCase();
-  if (riderId) {
+  if (riderId && (normalized === 'preparing' || normalized === 'ready')) {
     return {
       bandClass: 'bg-order-band-assigned',
       pillClass: 'bg-order-pill-assigned-bg text-order-pill-assigned-text',
@@ -156,6 +156,7 @@ function OrderCardInner({
   onConfirmDeliveryOverride,
   onBookRapido,
   onUnbookRapido,
+  onCancelOrder,
   recommendation,
   anchorFriendlyId,
   onCombine,
@@ -165,17 +166,40 @@ function OrderCardInner({
   dispatchError,
   onPrintBill,
   onPrintKot,
-  hasPendingReturn,
-  onReturnResolved,
-  showReturnOtp,
 }: OrderCardProps) {
   const [recDismissed, setRecDismissed] = useState(false);
   const [mergeDismissed, setMergeDismissed] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
 
   const isBatchedTrip = !!order.batch_id;
   const isRapidoBooked = !!order.rapido_booked_at;
   const headerTheme = getHeaderTheme(order.order_status, order.rider_id);
   const paymentLabel = getPaymentLabel(order.payment_method, order.payment_status);
+
+  useEffect(() => {
+    if (order.order_status !== 'confirmed') return;
+    setNow(Date.now());
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [order.order_status]);
+
+  const releaseAnchorMs = resolveReleaseAnchorMs({
+    payment_method: order.payment_method,
+    paid_at: order.paid_at,
+    created_at: order.created_at,
+  });
+  const confirmedReleased =
+    releaseAnchorMs !== null &&
+    now - releaseAnchorMs >= CANCEL_FREE_WINDOW_SECONDS * 1000;
+  const statusAllowsCancel =
+    (order.order_status === 'confirmed' && confirmedReleased) ||
+    order.order_status === 'preparing' ||
+    order.order_status === 'ready';
+  const canCancel = !!onCancelOrder && statusAllowsCancel && !order.delivered_at;
 
   const showRecommend =
     order.order_status === 'ready' &&
@@ -198,7 +222,29 @@ function OrderCardInner({
     (order.order_status === 'confirmed' && !!onAccept) ||
     (order.order_status === 'preparing' && !!onFoodReady) ||
     (order.order_status === 'ready' && !!onDispatch) ||
-    order.order_status === 'out_for_delivery';
+    order.order_status === 'out_for_delivery' ||
+    canCancel;
+
+  const submitCancel = async () => {
+    if (!onCancelOrder || cancelling) return;
+    const trimmed = cancelReason.trim();
+    if (trimmed.length < 3) {
+      setCancelError('Give a short reason (at least 3 characters).');
+      return;
+    }
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const res = await onCancelOrder(order.id, trimmed);
+      if (res && !res.success) {
+        setCancelError(res.error || 'Could not cancel this order.');
+      }
+    } catch {
+      setCancelError('Could not cancel this order.');
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   const mapsUrl =
     order.lat != null && order.lng != null
@@ -273,7 +319,7 @@ function OrderCardInner({
       {/* White card body */}
       <div className="p-4 flex flex-col gap-3 flex-1 min-w-0">
         {/* Expandable Customer & Items panel (collapsed by default) */}
-        <details className="group rounded-xl border border-slate-200/80 bg-order-panel-bg text-order-ink">
+        <details className="group rounded-xl border border-slate-200/80 bg-slate-100 text-order-ink">
           <summary className="flex cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-semibold text-order-ink select-none list-none">
             <span className="flex items-center gap-2 min-w-0">
               <User size={15} className="shrink-0 text-order-muted" />
@@ -285,7 +331,10 @@ function OrderCardInner({
             />
           </summary>
 
-          <div className="px-3.5 pb-3 pt-2.5 border-t border-slate-200/70 space-y-2.5 text-xs">
+          <div
+            data-testid="customer-details-panel"
+            className="px-3.5 pb-3 pt-2.5 border-t border-slate-200/70 space-y-2.5 text-xs max-h-48 overflow-y-auto bg-slate-100"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-order-ink">{order.customer_name}</span>
               {order.customer_phone && (
@@ -347,10 +396,15 @@ function OrderCardInner({
                 {order.customer_help_message}
               </div>
             )}
+
+            <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-2 font-semibold text-order-ink">
+              <span>Order total</span>
+              <span className="font-mono tabular-nums">₹{Number(order.total_amount ?? 0)}</span>
+            </div>
           </div>
         </details>
 
-        {/* Rider state strip + earning chip */}
+        {/* Pickup code lives inside the rider strip for preparing/ready */}
         <RiderPanel
           variant="strip"
           orderId={order.id}
@@ -368,60 +422,20 @@ function OrderCardInner({
           </div>
         )}
 
-        {/* Pickup OTP + Rapido row (strictly one code slot per card) */}
+        {/* Single Rapido control region (books/unbooks + opens the Drop Page panel) */}
         <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
-          {!hasPendingReturn &&
-            (order.order_status === 'preparing' || order.order_status === 'ready') && (
-              <PickupCodePanel
-                orderId={order.id}
-                orderStatus={order.order_status ?? undefined}
-              />
-            )}
-
-          <div className="flex flex-wrap items-center gap-2 ml-auto">
-            {!isRapidoBooked &&
-              !order.rider_id &&
-              ['preparing', 'ready'].includes(order.order_status ?? '') &&
-              onBookRapido && (
-                <button
-                  type="button"
-                  disabled={updating}
-                  onClick={() => onBookRapido(order.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-order-rapido-border bg-order-rapido-bg hover:brightness-95 text-order-rapido-text text-xs font-semibold transition-colors disabled:opacity-50"
-                >
-                  <Bike size={13} className="shrink-0" />
-                  Book Rapido
-                </button>
-              )}
-
-            {isRapidoBooked && order.order_status !== 'out_for_delivery' && (
-              <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl border border-order-rapido-border bg-order-rapido-bg">
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-order-rapido-text">
-                  <Bike size={12} className="shrink-0" />
-                  Booked for Rapido
-                </span>
-                {onUnbookRapido && (
-                  <button
-                    type="button"
-                    disabled={updating}
-                    onClick={() => onUnbookRapido(order.id)}
-                    className="text-[11px] font-semibold text-order-rapido-text underline underline-offset-2 disabled:opacity-50"
-                  >
-                    Unbook
-                  </button>
-                )}
-              </div>
-            )}
-
+          <div className="flex flex-wrap items-center gap-2 ml-auto min-w-0">
             <RapidoDispatch
               orderId={order.id}
               friendlyId={order.friendly_id}
               customerName={order.customer_name}
               customerPhone={order.customer_phone}
-              deliveryAddress={order.delivery_address}
-              lat={order.lat ?? null}
-              lng={order.lng ?? null}
-              totalAmount={order.total_amount}
+              orderStatus={order.order_status || 'confirmed'}
+              riderId={order.rider_id}
+              isRapidoBooked={isRapidoBooked}
+              updating={updating}
+              onBookRapido={onBookRapido}
+              onUnbookRapido={onUnbookRapido}
             />
           </div>
         </div>
@@ -509,19 +523,6 @@ function OrderCardInner({
               Dispatch
             </p>
           </div>
-        )}
-
-        {/* Pending Return controls (single code slot: ReturnOtpPanel replaces PickupCodePanel) */}
-        {hasPendingReturn && (
-          <>
-            {showReturnOtp && <ReturnOtpPanel orderId={order.id} />}
-            <ReturnControl
-              orderId={order.id}
-              canForceClose
-              maxPenalty={Number(order.cancellation_refund_amount ?? 0)}
-              onDone={onReturnResolved}
-            />
-          </>
         )}
       </div>
 
@@ -640,6 +641,77 @@ function OrderCardInner({
               </button>
             </>
           )}
+
+          {canCancel && (
+            <button
+              type="button"
+              data-testid="owner-cancel-button"
+              onClick={() => {
+                setCancelOpen((prev) => !prev);
+                setCancelError(null);
+              }}
+              disabled={updating || cancelling}
+              aria-expanded={cancelOpen}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 text-xs font-semibold btn-press disabled:opacity-50"
+            >
+              Cancel
+            </button>
+          )}
+        </div>
+      )}
+
+      {canCancel && cancelOpen && (
+        <div
+          data-testid="owner-cancel-form"
+          className="px-4 pb-4 bg-order-surface border-t border-slate-100 pt-3 space-y-2"
+        >
+          <label
+            htmlFor={`cancel-reason-${order.id}`}
+            className="block text-xs font-semibold text-order-ink"
+          >
+            Reason for cancelling
+          </label>
+          <textarea
+            id={`cancel-reason-${order.id}`}
+            data-testid="owner-cancel-reason"
+            value={cancelReason}
+            onChange={(e) => {
+              setCancelReason(e.target.value);
+              if (cancelError) setCancelError(null);
+            }}
+            placeholder="Why is this order being cancelled? (at least 3 characters)"
+            rows={2}
+            disabled={cancelling}
+            className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs text-order-ink focus:outline-none focus:border-order-cta"
+          />
+          {cancelError && (
+            <p role="alert" data-testid="owner-cancel-error" className="text-xs font-semibold text-red-700">
+              {cancelError}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="owner-cancel-confirm"
+              onClick={() => void submitCancel()}
+              disabled={cancelling || updating}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold btn-press disabled:opacity-50"
+            >
+              {cancelling ? 'Cancelling...' : 'Confirm cancel'}
+            </button>
+            <button
+              type="button"
+              data-testid="owner-cancel-dismiss"
+              onClick={() => {
+                setCancelOpen(false);
+                setCancelError(null);
+              }}
+              disabled={cancelling}
+              className="px-4 py-2.5 rounded-xl border border-slate-200 bg-order-surface text-order-ink text-xs font-semibold hover:bg-order-panel-bg disabled:opacity-50"
+            >
+              Keep order
+            </button>
+          </div>
         </div>
       )}
     </motion.div>

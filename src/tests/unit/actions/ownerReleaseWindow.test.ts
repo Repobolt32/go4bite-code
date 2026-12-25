@@ -53,6 +53,7 @@ const rows: Row[] = [
 function ownerOrdersQuery(result: { data: Row[]; error: null }) {
   const chain = {
     select: vi.fn(() => chain),
+    in: vi.fn(() => chain),
     is: vi.fn(() => chain),
     eq: vi.fn(() => chain),
     order: vi.fn(() => chain),

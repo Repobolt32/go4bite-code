@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Bike, User } from 'lucide-react';
+import PickupCodePanel from './PickupCodePanel';
 
 const RIDER_FETCH_TIMEOUT_MS = 10_000;
 
@@ -16,6 +17,7 @@ interface RiderPanelProps {
 }
 
 export default function RiderPanel({
+  orderId,
   orderStatus,
   riderId: initialRiderId,
   riderPhone: initialRiderPhone,
@@ -91,9 +93,12 @@ export default function RiderPanel({
   }, [initialRiderId, initialRiderPhone, riderId, riderPhone]);
 
   if (variant === 'strip') {
+    const showPickupCode =
+      orderStatus === 'preparing' || orderStatus === 'ready';
+
     if (!riderId) {
       return (
-        <div className="space-y-1.5">
+        <div className="space-y-1.5" data-testid="rider-strip">
           <button
             type="button"
             onClick={() => setExpanded((prev) => !prev)}
@@ -110,6 +115,9 @@ export default function RiderPanel({
               Riders accept broadcast offers in the rider app. Use Manual dispatch or Book Rapido below if needed.
             </div>
           )}
+          {showPickupCode && (
+            <PickupCodePanel orderId={orderId} orderStatus={orderStatus} />
+          )}
         </div>
       );
     }
@@ -117,7 +125,7 @@ export default function RiderPanel({
     const displayName = riderName || 'Rider';
     const displayPhone = riderPhone || 'assigned';
     return (
-      <div className="space-y-1.5">
+      <div className="space-y-1.5" data-testid="rider-strip">
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
@@ -162,6 +170,9 @@ export default function RiderPanel({
               </p>
             )}
           </div>
+        )}
+        {showPickupCode && (
+          <PickupCodePanel orderId={orderId} orderStatus={orderStatus} />
         )}
       </div>
     );

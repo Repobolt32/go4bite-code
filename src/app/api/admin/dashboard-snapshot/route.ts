@@ -13,6 +13,7 @@ export async function GET(req: NextRequest) {
   const includeLostBatchAlerts = searchParams.get('includeAlerts') !== '0';
   const includePendingReturns = searchParams.get('includeReturns') !== '0';
   const includeUsage = searchParams.get('includeUsage') === '1';
+  const includeCancelled = searchParams.get('includeCancelled') !== '0';
 
   return handleAdminRead(
     'GET /api/admin/dashboard-snapshot',
@@ -26,6 +27,7 @@ export async function GET(req: NextRequest) {
         includeLostBatchAlerts,
         includePendingReturns,
         includeUsage,
+        includeCancelled,
       }),
   );
 }

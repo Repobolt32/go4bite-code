@@ -56,7 +56,7 @@
   --color-order-band-unassigned: #D64847;
   --color-order-band-assigned: #338B59;
   --color-order-band-dispatched: #2563EB;
-  --color-order-band-cancelled: #CB6B6C;
+  --color-order-band-cancelled: #8E1F3D;
   --color-order-pill-unassigned-bg: #F8D6D5;
   --color-order-pill-unassigned-text: #8E1316;
   --color-order-pill-assigned-bg: #C7E8D5;
@@ -199,13 +199,14 @@ body {
 
 .glass-card {
   background: var(--color-order-surface, var(--color-surface));
-  border-radius: 1rem;
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow-elev-2);
-  transition: box-shadow 0.2s ease-out;
+  transition: box-shadow 0.2s ease-out, transform 0.2s ease-out;
 }
 
 .glass-card:hover {
   box-shadow: var(--shadow-elev-3);
+  transform: translateY(-2px);
 }
 
 /* Tap feedback for POS action buttons (consumed in Task 3) */

@@ -2,16 +2,13 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { toOrderRecord } from '@/types/orders';
 import { OWNER_ORDER_COLUMNS, type OwnerOrderRow } from '@/lib/ownerOrderColumns';
+import { ACTIVE_ORDER_STATUSES } from '@/lib/ownerOrdersRead';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { filterReleasedForOwner } from '@/lib/cancellation';
 import {
   createEmptyCancelledOrdersPage,
   readCancelledOrders,
 } from '@/lib/cancelledOrdersRead';
-import {
-  createEmptyCompletedOrdersPage,
-  readCompletedOrders,
-} from '@/lib/completedOrdersRead';
 import { requireAdminSession } from '@/lib/adminGuard';
 import { Suspense } from 'react';
 
@@ -22,10 +19,13 @@ export default async function AdminOrdersPage({
 }: {
   searchParams: Promise<{
     q?: string;
+    cancelled_q?: string;
     view?: string;
     order?: string;
     orderId?: string;
     page?: string;
+    start?: string;
+    end?: string;
   }>;
 }) {
   await requireAdminSession();
@@ -34,21 +34,18 @@ export default async function AdminOrdersPage({
   // Sanitize up-front: a query of only delimiters (e.g. "((") falls back to
   // the unfiltered list instead of a match-all ilike.%% clause.
   const cleanQuery = sanitizeOrderSearchQuery(params.q);
+  const cleanCancelledQuery = sanitizeOrderSearchQuery(params.cancelled_q);
 
-  // Same clause the poll applies via getOrdersForOwner(): sanitized so
-  // commas/parens in the input can't corrupt the PostgREST .or() filter.
-  const ordersQuery = cleanQuery
-    ? supabaseAdmin
-        .from('orders')
-        .select(OWNER_ORDER_COLUMNS)
-        .or(buildOrderSearchOrClause(cleanQuery))
-        .order('created_at', { ascending: false })
-        .limit(50)
-    : supabaseAdmin
-        .from('orders')
-        .select(OWNER_ORDER_COLUMNS)
-        .order('created_at', { ascending: false })
-        .limit(50);
+  // Active-only live board: same scope the poll applies via getOrdersForOwner().
+  const activeBaseQuery = supabaseAdmin
+    .from('orders')
+    .select(OWNER_ORDER_COLUMNS)
+    .in('order_status', [...ACTIVE_ORDER_STATUSES])
+    .is('deleted_at', null);
+  const scopedOrdersQuery = cleanQuery
+    ? activeBaseQuery.or(buildOrderSearchOrClause(cleanQuery))
+    : activeBaseQuery;
+  const ordersQuery = scopedOrdersQuery.order('created_at', { ascending: false }).limit(50);
 
   // Spec D1: canonical delivery toggle lives in app_settings.
   const appSettingsQuery = supabaseAdmin
@@ -61,23 +58,17 @@ export default async function AdminOrdersPage({
   // The settings query is already in flight; fall back to null if it rejects
   // so a transient settings failure never blocks the orders list or leaks unhandled.
   const appSettingsPromise = Promise.resolve(appSettingsQuery).catch(() => ({ data: null }));
+  // All Orders is fetched lazily by the client; the Cancelled section search
+  // stays separate from the active ?q= filter.
   const cancelledPromise = readCancelledOrders({
-    query: cleanQuery || undefined,
+    query: cleanCancelledQuery || undefined,
     page: params.page,
     order: params.order,
     orderId: params.orderId,
   }).catch(() => ({ success: false as const, error: 'Could not load cancelled orders' }));
 
-  const isCompletedView = params.view === 'completed';
-  const completedPromise = isCompletedView
-    ? readCompletedOrders({
-        query: cleanQuery || undefined,
-        page: params.page,
-      }).catch(() => ({ success: false as const, error: 'Could not load completed orders' }))
-    : Promise.resolve(null);
-
-  const [{ data: ordersData, error: ordersError }, { data: appSettings }, cancelledRes, completedRes] =
-    await Promise.all([ordersPromise, appSettingsPromise, cancelledPromise, completedPromise]);
+  const [{ data: ordersData, error: ordersError }, { data: appSettings }, cancelledRes] =
+    await Promise.all([ordersPromise, appSettingsPromise, cancelledPromise]);
   if (cleanQuery && ordersError) console.error('Search error:', ordersError);
 
   let initialOrders = (ordersData ?? []) as unknown as OwnerOrderRow[];
@@ -96,12 +87,7 @@ export default async function AdminOrdersPage({
   const onlineStatus = appSettings?.delivery_enabled ?? true;
   const initialCancelledData = cancelledRes.success
     ? cancelledRes.data
-    : createEmptyCancelledOrdersPage(cleanQuery);
-  const initialCompletedData = completedRes
-    ? completedRes.success
-      ? completedRes.data
-      : createEmptyCompletedOrdersPage(cleanQuery)
-    : undefined;
+    : createEmptyCancelledOrdersPage(cleanCancelledQuery);
 
   return (
     <div className="space-y-8">
@@ -111,7 +97,6 @@ export default async function AdminOrdersPage({
           initialOrders={(initialOrders ?? []).map(toOrderRecord)}
           initialOnlineStatus={onlineStatus}
           initialCancelledData={initialCancelledData}
-          initialCompletedData={initialCompletedData}
         />
       </Suspense>
     </div>

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 const weekRangePath = join(process.cwd(), 'src/lib/weekRange.ts');
 const riderPayoutsPath = join(process.cwd(), 'src/components/owner/RiderPayoutsPanel.tsx');
 const trackPagePath = join(process.cwd(), 'src/components/track/RecentOrdersList.tsx');
-const cancelledPath = join(process.cwd(), 'src/components/owner/CancelledOrdersSection.tsx');
+const cancelledPath = join(process.cwd(), 'src/components/owner/CancelledOrderCard.tsx');
 const reportsPath = join(process.cwd(), 'src/components/admin/ReportsClient.tsx');
 const orderCardPath = join(process.cwd(), 'src/components/owner/OrderCard.tsx');
 const customerCachePath = join(process.cwd(), 'src/lib/customerCache.ts');
@@ -42,7 +42,7 @@ describe('BUG-051: SSR hydration mismatch - weekRange + locale dates', () => {
     expect(s).not.toContain('Invalid Date');
   });
 
-  it('CancelledOrdersSection does not use bare toLocaleString without timeZone', () => {
+  it('CancelledOrderCard does not use bare toLocaleString without timeZone', () => {
     const s = read(cancelledPath);
     expect(s).toMatch(/Asia\/Kolkata|formatDateTime|formatDateOnly|formatReportDate/);
   });
@@ -87,7 +87,7 @@ describe('BUG-051: SSR hydration mismatch - weekRange + locale dates', () => {
 });
 
 describe('BUG-061: key={index} on item lists', () => {
-  it('CancelledOrdersSection does not use index as key for items', () => {
+  it('CancelledOrderCard does not use index as key for items', () => {
     const s = read(cancelledPath);
     expect(s).not.toMatch(/key=\{index\}/);
     expect(s).not.toMatch(/key=\{i\}/);

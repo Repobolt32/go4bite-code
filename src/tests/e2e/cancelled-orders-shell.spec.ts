@@ -8,7 +8,7 @@ import { e2eEnv } from './support/env';
 import { expect, newAdminContext, test } from './support/fixtures';
 
 test.describe('Orders page shell, redirect, and out-of-page cancelled deep links', () => {
-  test('/admin/cancelled-orders redirects to /admin/orders?view=cancelled with stacked sections, single Orders nav, and Completed tab slot', async ({
+  test('/admin/cancelled-orders redirects to /admin/orders?view=cancelled with stacked sections, single Orders nav, and All Orders tab slot', async ({
     browser,
   }) => {
     const ownerContext = await newAdminContext(browser);
@@ -38,11 +38,11 @@ test.describe('Orders page shell, redirect, and out-of-page cancelled deep links
         ownerPage.getByRole('heading', { name: /Cancelled \(\d+\)/ }),
       ).toBeVisible();
 
-      // Completed remains the one separate tab/view.
-      await ownerPage.getByRole('tab', { name: 'Completed', exact: true }).click();
-      await expect(ownerPage).toHaveURL(/\/admin\/orders\?view=completed$/);
+      // All Orders remains the one separate lazy tab/view.
+      await ownerPage.getByRole('tab', { name: 'All Orders', exact: true }).click();
+      await expect(ownerPage).toHaveURL(/\/admin\/orders\?view=all$/);
       await expect(
-        ownerPage.getByTestId('completed-orders-section'),
+        ownerPage.getByTestId('all-orders-section'),
       ).toBeVisible();
 
       await ownerPage.getByRole('tab', { name: 'Orders', exact: true }).click();
@@ -151,12 +151,12 @@ test.describe('Orders page shell, redirect, and out-of-page cancelled deep links
       await expect(highlightedCard).toBeVisible();
       await expect(highlightedCard).toHaveAttribute('data-order-id', targetRow.id as string);
       await expect(highlightedCard).toContainText(targetCustomerName);
-      await expect(highlightedCard.locator('details')).toHaveAttribute('open', '');
-
-      // >50 cancelled orders exist, so Load more pagination is available.
       await expect(
-        ownerPage.getByRole('button', { name: 'Load more', exact: true }),
-      ).toBeVisible();
+        highlightedCard.getByRole('button', { name: /Order details/ }),
+      ).toHaveAttribute('aria-expanded', 'true');
+      await expect(
+        highlightedCard.getByRole('button', { name: /Cancel Source & Reason/ }),
+      ).toHaveAttribute('aria-expanded', 'true');
     } finally {
       await ownerContext.close();
       await supabase.from('orders').delete().in('id', seededIds);

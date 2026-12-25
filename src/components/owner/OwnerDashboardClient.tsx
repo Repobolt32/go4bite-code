@@ -5,13 +5,13 @@ import { listsEqualById, keyedMapsEqual } from '@/lib/listEquality';
 import { logger } from '@/lib/logger';
 import { useSearchParams } from 'next/navigation';
 import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, toggleOnlineStatus, combineAndDispatch, combineHeldPair, bookForRapido, unbookRapido } from '@/app/actions/ownerActions';
+import { cancelOrderByOwner } from '@/app/actions/ownerOrderCancelActions';
 import type { BatchRecommendationResult, LostBatchAlert } from '@/app/actions/ownerActions';
 import type { MonthlyUsageData } from '@/lib/monthlyUsage';
 import type { OwnerDashboardSnapshotData } from '@/lib/ownerDashboardRead';
 import { AnimatePresence } from 'framer-motion';
 import type { OrderRecord } from '@/types/orders';
 import { toOrderRecord } from '@/types/orders';
-import { mergeOwnerOrders, resolveOrdersCursor } from '@/lib/ownerOrderColumns';
 import {
   createEmptyCancelledOrdersPage,
   type CancelledOrdersPage,
@@ -19,7 +19,7 @@ import {
 import type { CompletedOrdersPage } from '@/lib/completedOrdersRead';
 import { sanitizeOrderSearchQuery } from '@/lib/orderSearch';
 import { emitDeliveryStatus, subscribeDeliveryStatus } from '@/lib/deliveryStatus';
-import { ChefHat, Truck, Undo2 } from 'lucide-react';
+import { ChefHat, Truck } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { printReceipt, canPrint, PRINT_SKIPPED } from '@/lib/printing/client';
 import OrderCard from './OrderCard';
@@ -31,10 +31,10 @@ import CompletedOrdersTable from './CompletedOrdersTable';
 const ORDERS_POLL_INTERVAL_MS = 15_000;
 const ORDERS_FETCH_TIMEOUT_MS = 10_000;
 const ORDERS_MAX_BACKOFF_MS = 120_000;
+const SEARCH_DEBOUNCE_MS = 300;
 
 interface DashboardSnapshotFetchOptions {
   query?: string;
-  since?: string;
   includeOrders?: boolean;
   includeRecommendations?: boolean;
   includeLostBatchAlerts?: boolean;
@@ -49,7 +49,6 @@ async function fetchAdminDashboardSnapshot(
 ): Promise<OwnerDashboardSnapshotData | null> {
   const params = new URLSearchParams();
   if (options.query) params.set('q', options.query);
-  if (options.since) params.set('since', options.since);
   if (options.includeOrders === false) params.set('includeOrders', '0');
   if (options.includeRecommendations === false) params.set('includeRecommendations', '0');
   if (options.includeLostBatchAlerts === false) params.set('includeAlerts', '0');
@@ -96,12 +95,10 @@ export default function OwnerDashboardClient({
   initialOrders,
   initialOnlineStatus,
   initialCancelledData,
-  initialCompletedData,
 }: {
   initialOrders: OrderRecord[];
   initialOnlineStatus: boolean;
   initialCancelledData?: CancelledOrdersPage;
-  initialCompletedData?: CompletedOrdersPage;
 }) {
   const { push } = useToast();
   const [orders, setOrders] = useState<OrderRecord[]>(initialOrders);
@@ -118,9 +115,6 @@ export default function OwnerDashboardClient({
   // Card-level dispatch failures, rendered inline (no alert()).
   const [dispatchErrors, setDispatchErrors] = useState<Map<string, string>>(new Map());
   const [printReady, setPrintReady] = useState(false);
-  // Order ids awaiting a rider food-return handback — drives the owner's
-  // ReturnControl card. Kept as a Set so OrderCard can look up in O(1).
-  const [pendingReturnIds, setPendingReturnIds] = useState<Set<string>>(new Set());
   const [usage, setUsage] = useState<MonthlyUsageData | null>(null);
   useEffect(() => { setPrintReady(canPrint()); }, []);
 
@@ -141,34 +135,96 @@ export default function OwnerDashboardClient({
   useEffect(() => {
     setActiveView(urlView);
   }, [urlView]);
-  const isCompletedView = activeView === 'completed';
+  const isAllView = activeView === 'all' || activeView === 'completed';
 
+  // Cancelled section (unresolved-by-default read; its search is independent
+  // from the active-board ?q= and from All Orders search).
+  const initialCancelledQuery = sanitizeOrderSearchQuery(initialCancelledData?.query ?? '');
   const [cancelledData, setCancelledData] = useState<CancelledOrdersPage>(
-    () =>
-      initialCancelledData ??
-      createEmptyCancelledOrdersPage(sanitizeOrderSearchQuery(searchQuery)),
+    () => initialCancelledData ?? createEmptyCancelledOrdersPage(''),
   );
+  const [cancelledSearchInput, setCancelledSearchInput] = useState(
+    () => initialCancelledData?.query ?? '',
+  );
+  const [appliedCancelledQuery, setAppliedCancelledQuery] = useState(
+    () => initialCancelledQuery,
+  );
+  const [cancelledFetchTick, setCancelledFetchTick] = useState(0);
+  const cancelledFetchTickRef = useRef(0);
+  useEffect(() => {
+    cancelledFetchTickRef.current = cancelledFetchTick;
+  }, [cancelledFetchTick]);
+  const [cancelledSearching, setCancelledSearching] = useState(false);
   const [loadingMoreCancelled, setLoadingMoreCancelled] = useState(false);
   const [loadMoreCancelledError, setLoadMoreCancelledError] = useState<string | null>(null);
   const cancelledSectionRef = useRef<HTMLDivElement | null>(null);
-  const requestedCancelledKey = `${sanitizeOrderSearchQuery(searchQuery)}|${linkedOrderParam}|${linkedOrderIdParam}`;
-  const appliedCancelledKeyRef = useRef<string>(requestedCancelledKey);
+  const cancelledFetchAbortRef = useRef<AbortController | null>(null);
+  const cancelledLoadMoreAbortRef = useRef<AbortController | null>(null);
+  const appliedCancelledRequestRef = useRef<string>(
+    `${initialCancelledQuery}|${linkedOrderParam}|${linkedOrderIdParam}|0`,
+  );
+  const cancelledActiveRequestRef = useRef<string>(
+    `${initialCancelledQuery}|${linkedOrderParam}|${linkedOrderIdParam}|0`,
+  );
 
   useEffect(() => {
     if (!initialCancelledData) return;
+    cancelledLoadMoreAbortRef.current?.abort();
+    cancelledLoadMoreAbortRef.current = null;
+    setLoadingMoreCancelled(false);
     setCancelledData(initialCancelledData);
     setLoadMoreCancelledError(null);
-    appliedCancelledKeyRef.current = requestedCancelledKey;
-  }, [initialCancelledData, requestedCancelledKey]);
+    const q = sanitizeOrderSearchQuery(initialCancelledData.query ?? '');
+    setCancelledSearchInput(initialCancelledData.query ?? '');
+    setAppliedCancelledQuery(q);
+    const key = `${q}|${linkedOrderParam}|${linkedOrderIdParam}|${cancelledFetchTickRef.current}`;
+    appliedCancelledRequestRef.current = key;
+    cancelledActiveRequestRef.current = key;
+  }, [initialCancelledData, linkedOrderParam, linkedOrderIdParam]);
+
+  const cancelledInputMountedRef = useRef(false);
+  useEffect(() => {
+    if (!cancelledInputMountedRef.current) {
+      cancelledInputMountedRef.current = true;
+      return;
+    }
+    // Any keystroke cancels an in-flight cancelled request immediately.
+    cancelledFetchAbortRef.current?.abort();
+    cancelledLoadMoreAbortRef.current?.abort();
+    cancelledLoadMoreAbortRef.current = null;
+    cancelledActiveRequestRef.current = '';
+    setLoadingMoreCancelled(false);
+    setLoadMoreCancelledError(null);
+    const trimmed = cancelledSearchInput.trim();
+    if (!trimmed) {
+      setAppliedCancelledQuery('');
+      setCancelledFetchTick((n) => n + 1);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setAppliedCancelledQuery(sanitizeOrderSearchQuery(cancelledSearchInput));
+      setCancelledFetchTick((n) => n + 1);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [cancelledSearchInput]);
 
   useEffect(() => {
-    if (requestedCancelledKey === appliedCancelledKeyRef.current) return;
+    const requestId = `${appliedCancelledQuery}|${linkedOrderParam}|${linkedOrderIdParam}|${cancelledFetchTick}`;
+    cancelledActiveRequestRef.current = requestId;
+    if (requestId === appliedCancelledRequestRef.current) return;
+    cancelledLoadMoreAbortRef.current?.abort();
+    cancelledLoadMoreAbortRef.current = null;
+    setLoadingMoreCancelled(false);
+    setLoadMoreCancelledError(null);
     const controller = new AbortController();
+    cancelledFetchAbortRef.current?.abort();
+    cancelledFetchAbortRef.current = controller;
     const params = new URLSearchParams({ view: 'cancelled' });
-    const cleanQ = sanitizeOrderSearchQuery(searchQuery);
-    if (cleanQ) params.set('q', cleanQ);
+    if (appliedCancelledQuery) params.set('cancelled_q', appliedCancelledQuery);
     if (linkedOrderParam) params.set('order', linkedOrderParam);
     if (linkedOrderIdParam) params.set('orderId', linkedOrderIdParam);
+
+    setCancelledSearching(true);
 
     fetch(`/api/admin/orders?${params.toString()}`, {
       cache: 'no-store',
@@ -179,65 +235,100 @@ export default function OwnerDashboardClient({
         return (await res.json()) as { success?: boolean; data?: CancelledOrdersPage };
       })
       .then((body) => {
-        if (controller.signal.aborted || !body?.success || !body.data) return;
-        setCancelledData(body.data);
-        setLoadMoreCancelledError(null);
-        appliedCancelledKeyRef.current = requestedCancelledKey;
+        if (controller.signal.aborted) return;
+        if (body?.success && body.data) {
+          setCancelledData(body.data);
+          setLoadMoreCancelledError(null);
+          appliedCancelledRequestRef.current = requestId;
+        }
+        setCancelledSearching(false);
       })
       .catch(() => {
-        // Abort or transient network error; next navigation/refresh reconciles.
+        if (controller.signal.aborted) return;
+        setCancelledSearching(false);
       });
 
     return () => controller.abort();
-  }, [requestedCancelledKey, searchQuery, linkedOrderParam, linkedOrderIdParam]);
+  }, [appliedCancelledQuery, cancelledFetchTick, linkedOrderParam, linkedOrderIdParam]);
 
   useEffect(() => {
-    if (activeView !== 'cancelled' || cancelledData.highlightedId) return;
+    if (isAllView || activeView !== 'cancelled' || cancelledData.highlightedId) return;
     cancelledSectionRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
-  }, [activeView, cancelledData.highlightedId]);
+  }, [isAllView, activeView, cancelledData.highlightedId]);
 
-  const cleanSearchQuery = sanitizeOrderSearchQuery(searchQuery);
-  const [completedData, setCompletedData] = useState<CompletedOrdersPage | null>(
-    () => initialCompletedData ?? null,
+  // All Orders (lazy: fetched only when the tab is opened/changed, never SSR/polled).
+  const [allData, setAllData] = useState<CompletedOrdersPage | null>(null);
+  const [allSearchInput, setAllSearchInput] = useState(() => searchQuery);
+  const [allAppliedQuery, setAllAppliedQuery] = useState(() =>
+    sanitizeOrderSearchQuery(searchQuery),
   );
-  const completedDataRef = useRef<CompletedOrdersPage | null>(initialCompletedData ?? null);
-  useEffect(() => {
-    completedDataRef.current = completedData;
-  }, [completedData]);
-  const [completedLoading, setCompletedLoading] = useState(false);
-  const [completedError, setCompletedError] = useState<string | null>(null);
-  const [loadingMoreCompleted, setLoadingMoreCompleted] = useState(false);
-  const [loadMoreCompletedError, setLoadMoreCompletedError] = useState<string | null>(null);
-  const [completedReloadTick, setCompletedReloadTick] = useState(0);
-  const appliedCompletedQueryRef = useRef<string | null>(
-    initialCompletedData ? initialCompletedData.query : null,
-  );
+  const [allFetchTick, setAllFetchTick] = useState(0);
+  const [allRange, setAllRange] = useState<{ start: string; end: string } | null>(null);
+  const [allLoading, setAllLoading] = useState(false);
+  const [allError, setAllError] = useState<string | null>(null);
+  const [loadingMoreAll, setLoadingMoreAll] = useState(false);
+  const [loadMoreAllError, setLoadMoreAllError] = useState<string | null>(null);
+  const allFetchAbortRef = useRef<AbortController | null>(null);
+  const allLoadMoreAbortRef = useRef<AbortController | null>(null);
+  const allAppliedKeyRef = useRef<string | null>(null);
+  const allActiveKeyRef = useRef<string | null>(null);
 
+  const allInputMountedRef = useRef(false);
   useEffect(() => {
-    if (!initialCompletedData) return;
-    setCompletedData(initialCompletedData);
-    completedDataRef.current = initialCompletedData;
-    setCompletedLoading(false);
-    setCompletedError(null);
-    setLoadMoreCompletedError(null);
-    appliedCompletedQueryRef.current = initialCompletedData.query;
-  }, [initialCompletedData]);
-
-  useEffect(() => {
-    if (!isCompletedView) return;
-    if (
-      completedDataRef.current !== null &&
-      appliedCompletedQueryRef.current === cleanSearchQuery
-    ) {
+    if (!allInputMountedRef.current) {
+      allInputMountedRef.current = true;
       return;
     }
+    allFetchAbortRef.current?.abort();
+    allLoadMoreAbortRef.current?.abort();
+    allLoadMoreAbortRef.current = null;
+    allActiveKeyRef.current = null;
+    setLoadingMoreAll(false);
+    setLoadMoreAllError(null);
+    const trimmed = allSearchInput.trim();
+    if (!trimmed) {
+      setAllAppliedQuery('');
+      setAllFetchTick((n) => n + 1);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setAllAppliedQuery(sanitizeOrderSearchQuery(allSearchInput));
+      setAllFetchTick((n) => n + 1);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [allSearchInput]);
 
+  useEffect(() => {
+    if (!isAllView) {
+      allLoadMoreAbortRef.current?.abort();
+      allLoadMoreAbortRef.current = null;
+      allActiveKeyRef.current = null;
+      setLoadingMoreAll(false);
+      setLoadMoreAllError(null);
+      return;
+    }
+    const rangeKey = allRange ? `${allRange.start}..${allRange.end}` : '';
+    const requestKey = `${allAppliedQuery}|${rangeKey}|${allFetchTick}`;
+    allActiveKeyRef.current = requestKey;
+    if (allAppliedKeyRef.current === requestKey) return;
+    allLoadMoreAbortRef.current?.abort();
+    allLoadMoreAbortRef.current = null;
+    setLoadingMoreAll(false);
+    setLoadMoreAllError(null);
     const controller = new AbortController();
-    const params = new URLSearchParams({ view: 'completed' });
-    if (cleanSearchQuery) params.set('q', cleanSearchQuery);
+    allFetchAbortRef.current?.abort();
+    allFetchAbortRef.current = controller;
+    const params = new URLSearchParams({ view: 'all' });
+    if (allAppliedQuery) params.set('q', allAppliedQuery);
+    if (allRange) {
+      params.set('start', allRange.start);
+      params.set('end', allRange.end);
+    }
 
-    setCompletedLoading(true);
-    setCompletedError(null);
+    setAllLoading(true);
+    setAllError(null);
+    setLoadMoreAllError(null);
+    setAllData(null);
 
     fetch(`/api/admin/orders?${params.toString()}`, {
       cache: 'no-store',
@@ -250,28 +341,26 @@ export default function OwnerDashboardClient({
       .then((body) => {
         if (controller.signal.aborted) return;
         if (!body?.success || !body.data) {
-          setCompletedError('Failed to load completed orders.');
-          setCompletedLoading(false);
+          setAllError('Failed to load all orders.');
+          setAllLoading(false);
           return;
         }
-        setCompletedData(body.data);
-        completedDataRef.current = body.data;
-        setCompletedError(null);
-        setLoadMoreCompletedError(null);
-        appliedCompletedQueryRef.current = body.data.query;
-        setCompletedLoading(false);
+        setAllData(body.data);
+        setAllError(null);
+        setLoadMoreAllError(null);
+        allAppliedKeyRef.current = requestKey;
+        setAllLoading(false);
       })
       .catch(() => {
         if (controller.signal.aborted) return;
-        setCompletedError('Failed to load completed orders.');
-        setCompletedLoading(false);
+        setAllError('Failed to load all orders.');
+        setAllLoading(false);
       });
 
     return () => controller.abort();
-  }, [isCompletedView, cleanSearchQuery, completedReloadTick]);
+  }, [isAllView, allAppliedQuery, allRange, allFetchTick]);
   const queryRef = useRef(searchQuery);
   const ordersRef = useRef<OrderRecord[]>(initialOrders);
-  const cursorRef = useRef<string | undefined>(resolveOrdersCursor(initialOrders));
   const refreshInFlightRef = useRef(false);
   const refreshAbortRef = useRef<AbortController | null>(null);
   const refreshFailureStreakRef = useRef(0);
@@ -286,16 +375,14 @@ export default function OwnerDashboardClient({
 
   useEffect(() => {
     queryRef.current = searchQuery;
-    cursorRef.current = resolveOrdersCursor(initialOrders);
     refreshAbortRef.current?.abort();
   }, [searchQuery, initialOrders]);
 
   useEffect(() => {
     ordersRef.current = orders;
-    cursorRef.current = resolveOrdersCursor(orders);
   }, [orders]);
 
-  const returnsAbortRef = useRef<AbortController | null>(null);
+  const lastCancelledFingerprintRef = useRef<string | null>(null);
   const usageLoadedRef = useRef(false);
 
   const applyAdvisorySections = useCallback(
@@ -304,7 +391,6 @@ export default function OwnerDashboardClient({
       sections: {
         recommendations?: boolean;
         lostBatchAlerts?: boolean;
-        pendingReturns?: boolean;
         usage?: boolean;
       },
     ) => {
@@ -321,13 +407,6 @@ export default function OwnerDashboardClient({
           return keyedMapsEqual(prev, next) ? prev : next;
         });
       }
-      if (sections.pendingReturns && !failed?.pendingReturnIds && Array.isArray(snapshot.pendingReturnIds)) {
-        setPendingReturnIds((prev) => {
-          const next = new Set(snapshot.pendingReturnIds);
-          if (prev.size === next.size && [...next].every((id) => prev.has(id))) return prev;
-          return next;
-        });
-      }
       if (sections.usage && !failed?.usage) {
         usageLoadedRef.current = true;
         setUsage(snapshot.usage ?? null);
@@ -336,68 +415,41 @@ export default function OwnerDashboardClient({
     [],
   );
 
-  const applyOrdersFromSnapshot = useCallback(
-    (snapshot: OwnerDashboardSnapshotData, options: { since?: string } = {}) => {
-      if (snapshot.failed?.orders || !Array.isArray(snapshot.orders)) return;
-      const freshOrders = snapshot.orders.map(toOrderRecord);
-      let merged: OrderRecord[];
-      if (options.since) {
-        merged = mergeOwnerOrders(ordersRef.current, freshOrders, pendingOrderIdsRef.current);
-      } else if (pendingOrderIdsRef.current.size === 0) {
-        merged = freshOrders;
-      } else {
-        merged = preservePendingOrders(ordersRef.current, freshOrders, pendingOrderIdsRef.current);
-      }
+  const applyOrdersFromSnapshot = useCallback((snapshot: OwnerDashboardSnapshotData) => {
+    if (snapshot.failed?.orders || !Array.isArray(snapshot.orders)) return;
+    const freshOrders = snapshot.orders.map(toOrderRecord);
+    const merged = preservePendingOrders(
+      ordersRef.current,
+      freshOrders,
+      pendingOrderIdsRef.current,
+    );
 
-      ordersRef.current = merged;
-      const mergedCursor = resolveOrdersCursor(merged);
-      if (mergedCursor) cursorRef.current = mergedCursor;
+    ordersRef.current = merged;
 
-      setOrders((prev) => (merged === prev || listsEqualById(prev, merged) ? prev : merged));
+    setOrders((prev) => (merged === prev || listsEqualById(prev, merged) ? prev : merged));
 
-      // A dispatch error is stale once its order leaves ready.
-      setDispatchErrors((prev) => {
-        if (prev.size === 0) return prev;
-        const readyIds = new Set(
-          merged.filter((o) => o.order_status === 'ready').map((o) => o.id),
-        );
-        let changed = false;
-        const next = new Map(prev);
-        for (const id of next.keys()) {
-          if (!readyIds.has(id)) {
-            next.delete(id);
-            changed = true;
-          }
+    // A dispatch error is stale once its order leaves ready.
+    setDispatchErrors((prev) => {
+      if (prev.size === 0) return prev;
+      const readyIds = new Set(
+        merged.filter((o) => o.order_status === 'ready').map((o) => o.id),
+      );
+      let changed = false;
+      const next = new Map(prev);
+      for (const id of next.keys()) {
+        if (!readyIds.has(id)) {
+          next.delete(id);
+          changed = true;
         }
-        return changed ? next : prev;
-      });
-    },
-    [],
-  );
-
-  const handleReturnResolved = useCallback(async () => {
-    returnsAbortRef.current?.abort();
-    const controller = new AbortController();
-    returnsAbortRef.current = controller;
-    try {
-      const snapshot = await fetchAdminDashboardSnapshot({
-        includeOrders: false,
-        includeRecommendations: false,
-        includeLostBatchAlerts: false,
-        includePendingReturns: true,
-        includeUsage: false,
-        controller,
-      });
-      if (!snapshot || unmountedRef.current || controller.signal.aborted) return;
-      applyAdvisorySections(snapshot, { pendingReturns: true });
-    } catch {
-      // Advisory only — next poll tick reconciles pending returns.
-    } finally {
-      if (returnsAbortRef.current === controller) {
-        returnsAbortRef.current = null;
       }
-    }
-  }, [applyAdvisorySections]);
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handleReturnResolved = useCallback(() => {
+    // Handoff / penalty / force-close changed unresolved-cancelled state.
+    setCancelledFetchTick((n) => n + 1);
+  }, [setCancelledFetchTick]);
 
   const refreshDashboardSnapshot = useCallback(
     async (options: { includeOrders?: boolean; includeUsage?: boolean; ignoreBackoff?: boolean } = {}) => {
@@ -411,7 +463,6 @@ export default function OwnerDashboardClient({
       refreshAbortRef.current = controller;
       const startEpoch = mutationEpochRef.current;
       const startQuery = queryRef.current;
-      const since = includeOrders ? cursorRef.current : undefined;
 
       const recordFailure = () => {
         refreshFailureStreakRef.current += 1;
@@ -425,11 +476,10 @@ export default function OwnerDashboardClient({
       try {
         const snapshot = await fetchAdminDashboardSnapshot({
           query: includeOrders ? startQuery || undefined : undefined,
-          since,
           includeOrders,
           includeRecommendations: true,
           includeLostBatchAlerts: true,
-          includePendingReturns: true,
+          includePendingReturns: false,
           includeUsage,
           controller,
         });
@@ -455,14 +505,26 @@ export default function OwnerDashboardClient({
         }
 
         if (includeOrders) {
-          applyOrdersFromSnapshot(snapshot, { since });
+          applyOrdersFromSnapshot(snapshot);
         }
         applyAdvisorySections(snapshot, {
           recommendations: true,
           lostBatchAlerts: true,
-          pendingReturns: true,
           usage: includeUsage,
         });
+
+        // Fingerprint polling: refetch the unresolved-cancelled read only when
+        // the fingerprint changes. The active list above is always authoritative
+        // (no incremental cursor), so delivered/cancelled rows drop out on the
+        // next tick even when the cancelled fingerprint is unchanged.
+        const fingerprint = snapshot.cancelledFingerprint;
+        if (typeof fingerprint === 'string') {
+          const previous = lastCancelledFingerprintRef.current;
+          lastCancelledFingerprintRef.current = fingerprint;
+          if (previous !== null && previous !== fingerprint) {
+            setCancelledFetchTick((n) => n + 1);
+          }
+        }
       } catch (err) {
         if (
           unmountedRef.current ||
@@ -481,7 +543,7 @@ export default function OwnerDashboardClient({
         }
       }
     },
-    [applyAdvisorySections, applyOrdersFromSnapshot],
+    [applyAdvisorySections, applyOrdersFromSnapshot, setCancelledFetchTick],
   );
 
   useEffect(() => {
@@ -504,7 +566,8 @@ export default function OwnerDashboardClient({
       refreshAbortRef.current?.abort();
       refreshAbortRef.current = null;
       refreshInFlightRef.current = false;
-      returnsAbortRef.current?.abort();
+      cancelledFetchAbortRef.current?.abort();
+      allFetchAbortRef.current?.abort();
     };
   }, [refreshDashboardSnapshot]);
 
@@ -513,6 +576,7 @@ export default function OwnerDashboardClient({
   useEffect(() => {
     const onVisible = () => {
       if (document.hidden) return;
+      setCancelledFetchTick((n) => n + 1);
       void refreshDashboardSnapshot({
         includeOrders: true,
         includeUsage: false,
@@ -763,7 +827,7 @@ export default function OwnerDashboardClient({
   }, [push, applyOrdersFromSnapshot, applyAdvisorySections, invalidateInflightOrdersPoll]);
 
   const handleUnbookRapido = useCallback(
-    async (orderId: string) => {
+    async (orderId: string): Promise<{ success: boolean; error?: string }> => {
       pendingOrderIdsRef.current.add(orderId);
       invalidateInflightOrdersPoll();
       setUpdating(orderId);
@@ -778,13 +842,16 @@ export default function OwnerDashboardClient({
         if (!result.success) {
           setOrders((prev) => prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: prevTime } as OrderRecord) : o)));
           push(result.error ? `Failed to unbook Rapido: ${result.error}` : 'Unbook failed', 'error');
+          return { success: false, error: result.error ?? 'Unbook failed' };
         } else {
           push('Rapido booking removed', 'success');
+          return { success: true };
         }
       } catch (err) {
         logger.error('unbookRapido failed', err);
         setOrders((prev) => prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: prevTime } as OrderRecord) : o)));
         push('Failed to unbook Rapido', 'error');
+        return { success: false, error: 'Failed to unbook Rapido' };
       } finally {
         invalidateInflightOrdersPoll();
         pendingOrderIdsRef.current.delete(orderId);
@@ -794,8 +861,7 @@ export default function OwnerDashboardClient({
     [push, invalidateInflightOrdersPoll]
   );
 
-  const handleBookRapido = useCallback(async (orderId: string) => {
-    if (!window.confirm('Book this order for Rapido delivery?')) return;
+  const handleBookRapido = useCallback(async (orderId: string): Promise<{ success: boolean; error?: string }> => {
     pendingOrderIdsRef.current.add(orderId);
     invalidateInflightOrdersPoll();
     setUpdating(orderId);
@@ -809,24 +875,53 @@ export default function OwnerDashboardClient({
         setOrders((prev) =>
           prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: null } as OrderRecord) : o))
         );
-        push('Failed to book Rapido: ' + result.error, 'error');
+        const error = result.error ?? 'Failed to book Rapido';
+        return { success: false, error };
       } else {
         push('Order booked for Rapido', 'success', {
           label: 'Undo',
           onClick: () => { void handleUnbookRapido(orderId); },
         });
+        return { success: true };
       }
     } catch {
       setOrders((prev) =>
         prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: null } as OrderRecord) : o))
       );
-      push('Failed to book Rapido', 'error');
+      return { success: false, error: 'Failed to book Rapido' };
     } finally {
       invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
       setUpdating(null);
     }
   }, [push, handleUnbookRapido, invalidateInflightOrdersPoll]);
+
+  const handleCancelOrder = useCallback(async (orderId: string, reason: string): Promise<{ success: boolean; error?: string }> => {
+    pendingOrderIdsRef.current.add(orderId);
+    invalidateInflightOrdersPoll();
+    setUpdating(orderId);
+    try {
+      const result = await cancelOrderByOwner(orderId, reason);
+      if (!result.success) {
+        return { success: false, error: result.error || 'Failed to cancel order' };
+      }
+      pendingOrderIdsRef.current.delete(orderId);
+      setOrders((prev) => prev.filter((o) => o.id !== orderId));
+      setCancelledFetchTick((n) => n + 1);
+      push(
+        result.warning ? `Order cancelled. ${result.warning}` : 'Order cancelled',
+        result.warning ? 'error' : 'success',
+      );
+      return { success: true };
+    } catch (err) {
+      logger.error('cancelOrderByOwner failed', err);
+      return { success: false, error: 'Failed to cancel order' };
+    } finally {
+      invalidateInflightOrdersPoll();
+      pendingOrderIdsRef.current.delete(orderId);
+      setUpdating(null);
+    }
+  }, [push, invalidateInflightOrdersPoll, setCancelledFetchTick]);
 
   const handleToggleOnline = useCallback(async (newState: boolean) => {
     setToggleLoading(true);
@@ -858,13 +953,13 @@ export default function OwnerDashboardClient({
   }, [push]);
 
   const handleSelectView = useCallback(
-    (nextView: '' | 'completed') => {
+    (nextView: '' | 'all') => {
       const params = new URLSearchParams(
         searchParams?.toString() ??
           (typeof window !== 'undefined' ? window.location.search : ''),
       );
-      if (nextView === 'completed') {
-        params.set('view', 'completed');
+      if (nextView === 'all') {
+        params.set('view', 'all');
       } else {
         params.delete('view');
       }
@@ -874,11 +969,16 @@ export default function OwnerDashboardClient({
       }
       setActiveView(nextView);
     },
-    [searchParams],
+    [searchParams, setActiveView],
   );
 
   const handleLoadMoreCancelled = useCallback(async () => {
     if (loadingMoreCancelled || cancelledData.nextPage === null) return;
+    const requestId = cancelledActiveRequestRef.current;
+    if (!requestId) return;
+    const controller = new AbortController();
+    cancelledLoadMoreAbortRef.current?.abort();
+    cancelledLoadMoreAbortRef.current = controller;
     setLoadingMoreCancelled(true);
     setLoadMoreCancelledError(null);
     try {
@@ -886,10 +986,12 @@ export default function OwnerDashboardClient({
         view: 'cancelled',
         page: String(cancelledData.nextPage),
       });
-      if (cancelledData.query) params.set('q', cancelledData.query);
+      if (cancelledData.query) params.set('cancelled_q', cancelledData.query);
       const res = await fetch(`/api/admin/orders?${params.toString()}`, {
         cache: 'no-store',
+        signal: controller.signal,
       });
+      if (controller.signal.aborted || cancelledActiveRequestRef.current !== requestId) return;
       if (!res.ok) {
         setLoadMoreCancelledError('Failed to load more cancelled orders.');
         return;
@@ -898,6 +1000,7 @@ export default function OwnerDashboardClient({
         success?: boolean;
         data?: CancelledOrdersPage;
       };
+      if (controller.signal.aborted || cancelledActiveRequestRef.current !== requestId) return;
       if (!body?.success || !body.data) {
         setLoadMoreCancelledError('Failed to load more cancelled orders.');
         return;
@@ -915,44 +1018,58 @@ export default function OwnerDashboardClient({
         };
       });
     } catch {
+      if (controller.signal.aborted || cancelledActiveRequestRef.current !== requestId) return;
       setLoadMoreCancelledError('Failed to load more cancelled orders.');
     } finally {
-      setLoadingMoreCancelled(false);
+      if (cancelledLoadMoreAbortRef.current === controller) {
+        cancelledLoadMoreAbortRef.current = null;
+        setLoadingMoreCancelled(false);
+      }
     }
-  }, [loadingMoreCancelled, cancelledData.nextPage, cancelledData.query]);
+  }, [loadingMoreCancelled, cancelledData.nextPage, cancelledData.query, setCancelledData, setLoadingMoreCancelled, setLoadMoreCancelledError]);
 
-  const handleRetryCompleted = useCallback(() => {
-    appliedCompletedQueryRef.current = null;
-    setCompletedReloadTick((n) => n + 1);
+  const handleRetryAll = useCallback(() => {
+    allAppliedKeyRef.current = null;
+    setAllFetchTick((n) => n + 1);
   }, []);
 
-  const handleLoadMoreCompleted = useCallback(async () => {
-    if (loadingMoreCompleted || !completedData || completedData.nextPage === null) return;
-    setLoadingMoreCompleted(true);
-    setLoadMoreCompletedError(null);
+  const handleLoadMoreAll = useCallback(async () => {
+    if (loadingMoreAll || !allData || allData.nextPage === null) return;
+    const requestKey = allActiveKeyRef.current;
+    if (!requestKey) return;
+    const controller = new AbortController();
+    allLoadMoreAbortRef.current?.abort();
+    allLoadMoreAbortRef.current = controller;
+    setLoadingMoreAll(true);
+    setLoadMoreAllError(null);
     try {
       const params = new URLSearchParams({
-        view: 'completed',
-        page: String(completedData.nextPage),
+        view: 'all',
+        page: String(allData.nextPage),
       });
-      if (completedData.query) params.set('q', completedData.query);
+      if (allData.query) params.set('q', allData.query);
+      if (allData.start) params.set('start', allData.start);
+      if (allData.end) params.set('end', allData.end);
       const res = await fetch(`/api/admin/orders?${params.toString()}`, {
         cache: 'no-store',
+        signal: controller.signal,
       });
+      if (controller.signal.aborted || allActiveKeyRef.current !== requestKey) return;
       if (!res.ok) {
-        setLoadMoreCompletedError('Failed to load more completed orders.');
+        setLoadMoreAllError('Failed to load more orders.');
         return;
       }
       const body = (await res.json()) as {
         success?: boolean;
         data?: CompletedOrdersPage;
       };
+      if (controller.signal.aborted || allActiveKeyRef.current !== requestKey) return;
       if (!body?.success || !body.data) {
-        setLoadMoreCompletedError('Failed to load more completed orders.');
+        setLoadMoreAllError('Failed to load more orders.');
         return;
       }
       const incoming = body.data;
-      setCompletedData((prev) => {
+      setAllData((prev) => {
         if (!prev) return incoming;
         const seen = new Set(prev.orders.map((o) => o.id));
         const appended = incoming.orders.filter((o) => !seen.has(o.id));
@@ -964,17 +1081,39 @@ export default function OwnerDashboardClient({
         };
       });
     } catch {
-      setLoadMoreCompletedError('Failed to load more completed orders.');
+      if (controller.signal.aborted || allActiveKeyRef.current !== requestKey) return;
+      setLoadMoreAllError('Failed to load more orders.');
     } finally {
-      setLoadingMoreCompleted(false);
+      if (allLoadMoreAbortRef.current === controller) {
+        allLoadMoreAbortRef.current = null;
+        setLoadingMoreAll(false);
+      }
     }
-  }, [loadingMoreCompleted, completedData]);
+  }, [loadingMoreAll, allData]);
+
+  const handleSelectAllRange = useCallback((range: { start: string; end: string }) => {
+    setAllRange(range);
+  }, []);
+
+  const prevIsAllViewRef = useRef(isAllView);
+  useEffect(() => {
+    if (isAllView && !prevIsAllViewRef.current) {
+      const clean = sanitizeOrderSearchQuery(searchQuery);
+      allAppliedKeyRef.current = null;
+      setAllData(null);
+      if (allSearchInput !== searchQuery || allAppliedQuery !== clean) {
+        setAllSearchInput(searchQuery);
+        setAllAppliedQuery(clean);
+        setAllFetchTick((n) => n + 1);
+      }
+    }
+    prevIsAllViewRef.current = isAllView;
+  }, [isAllView, searchQuery, allSearchInput, allAppliedQuery]);
 
   const confirmedOrders = orders.filter(o => o.order_status === 'confirmed');
   const activeOrders = orders.filter(o => o.order_status === 'preparing' || o.order_status === 'ready');
   const currentOrders = [...confirmedOrders, ...activeOrders];
   const dispatchedOrders = orders.filter(o => o.order_status === 'out_for_delivery');
-  const pendingReturnOrders = orders.filter((o) => pendingReturnIds.has(o.id));
 
   return (
     <div className="space-y-8 pb-32 relative">
@@ -996,15 +1135,15 @@ export default function OwnerDashboardClient({
       {/* Plan usage meter — advisory; renders nothing if usage is unavailable */}
       <PlanUsageBanner usage={usage} snapshotManaged={true} />
 
-      {/* Top view switcher: stacked Orders view vs Completed tab */}
+      {/* Top view switcher: live Orders board vs lazy read-only All Orders log */}
       <div role="tablist" aria-label="Orders views" className="inline-flex items-center gap-1 rounded-full bg-slate-100 p-1">
         <button
           type="button"
           role="tab"
-          aria-selected={!isCompletedView}
+          aria-selected={!isAllView}
           onClick={() => handleSelectView('')}
           className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-all ${
-            !isCompletedView
+            !isAllView
               ? 'bg-[#E61D49] text-white shadow-sm'
               : 'text-slate-600 hover:text-slate-900'
           }`}
@@ -1014,27 +1153,36 @@ export default function OwnerDashboardClient({
         <button
           type="button"
           role="tab"
-          aria-selected={isCompletedView}
-          onClick={() => handleSelectView('completed')}
+          aria-selected={isAllView}
+          onClick={() => handleSelectView('all')}
           className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-all ${
-            isCompletedView
+            isAllView
               ? 'bg-[#E61D49] text-white shadow-sm'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          Completed
+          All Orders
         </button>
       </div>
 
-      {isCompletedView ? (
+      {isAllView ? (
         <CompletedOrdersTable
-          data={completedData}
-          loading={completedLoading}
-          error={completedError}
-          onRetry={handleRetryCompleted}
-          onLoadMore={handleLoadMoreCompleted}
-          loadingMore={loadingMoreCompleted}
-          loadMoreError={loadMoreCompletedError}
+          data={allData}
+          loading={allLoading}
+          error={allError}
+          onRetry={handleRetryAll}
+          onLoadMore={handleLoadMoreAll}
+          loadingMore={loadingMoreAll}
+          loadMoreError={loadMoreAllError}
+          searchValue={allSearchInput}
+          onSearchValueChange={setAllSearchInput}
+          range={
+            allRange ??
+            (allData?.start && allData.end
+              ? { start: allData.start, end: allData.end }
+              : null)
+          }
+          onRangeSelect={handleSelectAllRange}
         />
       ) : (
         <>
@@ -1072,8 +1220,7 @@ export default function OwnerDashboardClient({
                     dispatchError={dispatchErrors.get(order.id) ?? null}
                     onPrintBill={printReady ? handlePrintBill : undefined}
                     onPrintKot={printReady ? handlePrintKot : undefined}
-                    hasPendingReturn={pendingReturnIds.has(order.id)}
-                    onReturnResolved={handleReturnResolved}
+                    onCancelOrder={handleCancelOrder}
                   />
                 ))}
               </AnimatePresence>
@@ -1107,8 +1254,8 @@ export default function OwnerDashboardClient({
                       onUnbookRapido={handleUnbookRapido}
                       dispatchError={dispatchErrors.get(order.id) ?? null}
                       onPrintBill={printReady ? handlePrintBill : undefined}
-                      hasPendingReturn={pendingReturnIds.has(order.id)}
-                      onReturnResolved={handleReturnResolved}
+                      onPrintKot={printReady ? handlePrintKot : undefined}
+                      onCancelOrder={handleCancelOrder}
                     />
                   ))}
                 </AnimatePresence>
@@ -1120,35 +1267,17 @@ export default function OwnerDashboardClient({
             )}
           </section>
 
-          {/* Section 3: Cancelled (Food Returns pending + Cancelled history) */}
+          {/* Section 3: Cancelled / pending-return handoff cards */}
           <div id="cancelled-orders-section" ref={cancelledSectionRef} tabIndex={-1} className="scroll-mt-24 space-y-8">
-            {pendingReturnOrders.length > 0 && (
-              <section>
-                <h3 className="text-sm font-semibold text-red-500 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
-                  <Undo2 size={16} /> Food Returns ({pendingReturnOrders.length})
-                </h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-                  {pendingReturnOrders.map((order) => (
-                    <OrderCard
-                      key={order.id}
-                      order={order}
-                      updating={updating === order.id}
-                      // Cancelled-order Food Returns cards omit lifecycle handlers by design;
-                      // all other callers (Current Orders/Dispatched) must pass onAccept/onFoodReady/onDispatch.
-                      hasPendingReturn={true}
-                      onReturnResolved={handleReturnResolved}
-                      showReturnOtp={true}
-                    />
-                  ))}
-                </div>
-              </section>
-            )}
-
             <CancelledOrdersSection
               data={cancelledData}
+              searchValue={cancelledSearchInput}
+              onSearchValueChange={setCancelledSearchInput}
+              searching={cancelledSearching}
               onLoadMore={handleLoadMoreCancelled}
               loadingMore={loadingMoreCancelled}
               loadMoreError={loadMoreCancelledError}
+              onReturnResolved={handleReturnResolved}
             />
           </div>
         </>

@@ -32,6 +32,7 @@ function spyOrdersChain(rows: Record<string, unknown>[]) {
       calls.selectArg = cols;
       return chain;
     }),
+    in: vi.fn(() => chain),
     is: vi.fn(() => chain),
     eq: vi.fn(() => chain),
     gte: vi.fn((...args: unknown[]) => {

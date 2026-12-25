@@ -15,8 +15,7 @@ describe('BUG-057: Owner dashboard poll must not clobber optimistic updates', ()
     expect(s).toMatch(/useRef<Set<string>>/);
     expect(s).toMatch(/\.add\(orderId\)/);
     expect(s).toMatch(/\.delete\(orderId\)/);
-    expect(s).toMatch(/pendingOrderIdsRef\.current\.size|pendingIdsRef\.current\.size|inFlight.*\.size/);
-    expect(s).toMatch(/if\s*\(.*pendingOrderIdsRef\.current\.size.*\)/);
+    expect(s).toMatch(/preservePendingOrders\(\s*ordersRef\.current,\s*freshOrders,\s*pendingOrderIdsRef\.current/);
   });
 });
 

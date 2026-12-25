@@ -163,7 +163,8 @@ describe('OwnerDashboardClient consolidated snapshot', () => {
     const tickUrl = new URL(snapshotCalls()[1][0] as string, 'http://localhost');
     expect(tickUrl.searchParams.get('includeOrders')).toBeNull();
     expect(tickUrl.searchParams.get('includeUsage')).toBeNull();
-    expect(tickUrl.searchParams.get('since')).toBeTruthy();
+    expect(tickUrl.searchParams.get('includeReturns')).toBe('0');
+    expect(tickUrl.searchParams.get('since')).toBeNull();
 
     // Hidden tab: ticks do not fire.
     Object.defineProperty(document, 'hidden', { value: true, configurable: true });

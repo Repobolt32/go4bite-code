@@ -73,7 +73,7 @@ function makeOrder(overrides: Partial<OrderRow> = {}) {
   } as unknown as OrderRow);
 }
 
-describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
+describe('Ticket 08 — OwnerDashboardClient active snapshot reconcile', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
@@ -93,7 +93,7 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
     vi.useRealTimers();
   });
 
-  it('passes updated_at cursor on polls and merges changed rows by id without dropping or duplicating orders', async () => {
+  it('polls the full active list without a cursor and reconciles changed/new rows by id without dropping or duplicating orders', async () => {
     const order1 = makeOrder({
       id: '00000000-0000-0000-0000-000000000001',
       friendly_id: 'G4B-0001',
@@ -125,19 +125,22 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
       updated_at: '2026-12-07T10:00:10.000Z',
     });
 
-    const orderResponses = [order1Ready, order3New];
+    const orderResponses = [
+      [order1Ready, order2],
+      [order1Ready, order2, order3New],
+    ];
     mocks.fetchMock.mockImplementation((url: string) => {
       const isOrderTick =
         String(url).startsWith('/api/admin/dashboard-snapshot') &&
         !String(url).includes('includeOrders=0');
       if (isOrderTick) {
-        const nextRow = orderResponses.shift();
+        const nextRows = orderResponses.shift();
         return Promise.resolve({
           ok: true,
           json: async () => ({
             success: true,
             data: {
-              orders: nextRow ? [nextRow] : [],
+              orders: nextRows ?? [],
               recommendations: [],
               lostBatchAlerts: [],
               pendingReturnIds: [],
@@ -178,7 +181,7 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
     expect(mocks.getOrdersForOwner).not.toHaveBeenCalled();
     const firstUrl = new URL(orderCalls()[0][0] as string, 'http://localhost');
     expect(firstUrl.pathname).toBe('/api/admin/dashboard-snapshot');
-    expect(firstUrl.searchParams.get('since')).toBeTruthy();
+    expect(firstUrl.searchParams.get('since')).toBeNull();
     expect(orderCalls()[0][1]).toEqual(
       expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
     );
@@ -186,16 +189,14 @@ describe('Ticket 08 — OwnerDashboardClient incremental cursor merge', () => {
     expect(screen.getByText('Bob Steady')).toBeInTheDocument();
     expect(screen.getByText('READY')).toBeInTheDocument();
 
-    // Poll 2: cursor advanced past 10:00:00, adds order3 while keeping order1 & order2
+    // Poll 2: full active list returns order3 while keeping order1 & order2.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
 
     expect(orderCalls()).toHaveLength(2);
     const secondUrl = new URL(orderCalls()[1][0] as string, 'http://localhost');
-    const firstCursor = Date.parse(firstUrl.searchParams.get('since') as string);
-    const secondCursor = Date.parse(secondUrl.searchParams.get('since') as string);
-    expect(secondCursor).toBeGreaterThan(firstCursor);
+    expect(secondUrl.searchParams.get('since')).toBeNull();
 
     expect(screen.getAllByText('Alice Initial')).toHaveLength(1);
     expect(screen.getByText('Bob Steady')).toBeInTheDocument();

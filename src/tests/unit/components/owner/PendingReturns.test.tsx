@@ -1,6 +1,9 @@
 import { render, screen, waitFor, act, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { CancelledOrdersPage } from '@/lib/cancelledOrdersRead';
 import type { OrderRecord } from '@/types/orders';
+import { toOrderRecord } from '@/types/orders';
+import type { OrderRow } from '@/types/orders';
 
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
@@ -18,7 +21,7 @@ vi.mock('framer-motion', () => ({
 }));
 
 vi.mock('@/app/actions/returnOtpActions', () => ({
-  getOrderReturnOtp: vi.fn(() => Promise.resolve({ success: true, data: { otp: null, expiresAt: null, attempts: 0, lockedUntil: null } })),
+  getOrderReturnOtp: vi.fn(),
 }));
 
 vi.mock('@/app/actions/ownerActions', () => ({
@@ -35,16 +38,18 @@ vi.mock('@/app/actions/ownerActions', () => ({
   bookForRapido: vi.fn(),
   unbookRapido: vi.fn(),
   getPendingReturnOrderIds: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  confirmFoodReturn: vi.fn(),
-  forceCloseReturn: vi.fn(),
+  confirmFoodReturn: vi.fn().mockResolvedValue({ success: true }),
+  forceCloseReturn: vi.fn().mockResolvedValue({ success: true }),
 }));
 
-vi.mock('@/components/owner/RiderPanel', () => ({
-  default: () => <div data-testid="rider-panel" />,
+vi.mock('@/app/actions/ownerOrderCancelActions', () => ({
+  cancelOrderByOwner: vi.fn().mockResolvedValue({ success: true }),
 }));
-vi.mock('@/components/owner/RapidoDispatch', () => ({
-  default: () => <div />,
+
+vi.mock('@/app/actions/rapidoDropActions', () => ({
+  createRapidoDropUrl: vi.fn(),
 }));
+
 vi.mock('@/components/owner/RiderPayoutsPanel', () => ({
   default: () => <div data-testid="rider-payouts" />,
 }));
@@ -56,13 +61,13 @@ import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { getPendingReturnOrderIds } from '@/app/actions/ownerActions';
 import { getOrderReturnOtp } from '@/app/actions/returnOtpActions';
 
-function makeOrder(overrides: Partial<OrderRecord> & { id: string }): OrderRecord {
-  return {
+function makeOrder(overrides: Partial<OrderRow> & { id: string }): OrderRecord {
+  return toOrderRecord({
     friendly_id: `GO-${overrides.id.slice(0, 4)}`,
     order_status: 'cancelled',
     total_amount: 250,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
+    created_at: '2026-12-24T09:00:00.000Z',
+    updated_at: '2026-12-24T09:05:00.000Z',
     items: [{ id: 'i1', name: 'Paneer', quantity: 1 }],
     customer_name: 'Test User',
     customer_phone: '9999999999',
@@ -84,20 +89,52 @@ function makeOrder(overrides: Partial<OrderRecord> & { id: string }): OrderRecor
     payment_status: 'paid',
     payment_method: 'online',
     refunded_amount: null,
-    cancellation_refund_amount: null,
-    cancellation_stage: null,
-    cancel_reason: null,
+    cancellation_refund_amount: 250,
+    cancellation_stage: 1,
+    cancel_reason: 'Customer changed mind',
     customer_help_message: null,
-    cancelled_by: null,
+    cancelled_by: 'customer',
     deleted_at: null,
     restaurant_id: null,
     ...overrides,
-  } as unknown as OrderRecord;
+  } as unknown as OrderRow);
+}
+
+function makeCancelledPage(
+  order: OrderRecord,
+  overrides: Partial<CancelledOrdersPage> = {},
+): CancelledOrdersPage {
+  return {
+    orders: [
+      {
+        ...order,
+        riders: order.rider_id ? { name: 'Amit Kumar', phone: '999352681' } : null,
+      },
+    ],
+    linkedOrder: null,
+    highlightedId: null,
+    returns: {
+      [order.id]: {
+        order_id: order.id,
+        status: 'pending',
+        created_at: '2026-12-24T09:10:00.000Z',
+        confirmed_by: null,
+        handed_back_at: null,
+        force_closed_at: null,
+        penalty_amount: null,
+        penalty_reason: null,
+      },
+    },
+    query: '',
+    page: 1,
+    nextPage: null,
+    ...overrides,
+  };
 }
 
 const fetchMock = vi.fn();
 
-function stubPendingReturns(ids: string[]) {
+function stubSnapshot(pendingReturnIds: string[] = []) {
   fetchMock.mockImplementation((url: string) => {
     if (String(url).startsWith('/api/admin/dashboard-snapshot')) {
       return Promise.resolve({
@@ -108,8 +145,9 @@ function stubPendingReturns(ids: string[]) {
             orders: [],
             recommendations: [],
             lostBatchAlerts: [],
-            pendingReturnIds: ids,
+            pendingReturnIds,
             usage: null,
+            cancelledFingerprint: 'fp-1',
           },
         }),
       });
@@ -121,98 +159,126 @@ function stubPendingReturns(ids: string[]) {
   });
 }
 
-describe('PendingReturns — Food Returns section + kitchen wiring', () => {
+describe('PendingReturns — handoff cards live only in Cancelled (#196, #199)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     fetchMock.mockReset();
-    stubPendingReturns([]);
+    stubSnapshot([]);
     vi.stubGlobal('fetch', fetchMock);
-    vi.mocked(getOrderReturnOtp).mockResolvedValue({ success: true, data: { otp: null, expiresAt: null, attempts: 0, lockedUntil: null } });
+    vi.mocked(getOrderReturnOtp).mockResolvedValue({
+      success: true,
+      data: { otp: '4821', expiresAt: new Date(Date.now() + 60_000).toISOString(), attempts: 0, lockedUntil: null },
+    });
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it('given pendingReturnIds contains a cancelled order, Food Returns section renders with ReturnControl', async () => {
-    const orderA = makeOrder({ id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', order_status: 'cancelled' });
-    stubPendingReturns([orderA.id]);
+  it('renders pending-return cancelled orders in the Cancelled section with handoff controls and no separate Food Returns section', async () => {
+    const orderA = makeOrder({
+      id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+      order_status: 'cancelled',
+      rider_id: 'rider-1',
+    });
+    stubSnapshot([orderA.id]);
 
-    render(<OwnerDashboardClient initialOrders={[orderA]} initialOnlineStatus={true} />);
+    render(
+      <OwnerDashboardClient
+        initialOrders={[]}
+        initialOnlineStatus={true}
+        initialCancelledData={makeCancelledPage(orderA)}
+      />,
+    );
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/admin/dashboard-snapshot?includeOrders=0&includeUsage=1',
+        '/api/admin/dashboard-snapshot?includeOrders=0&includeReturns=0&includeUsage=1',
         expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
       ),
     );
     expect(getPendingReturnOrderIds).not.toHaveBeenCalled();
-    await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      await Promise.resolve();
+    });
 
-    expect(await screen.findByText(/Food Returns/i)).toBeInTheDocument();
-    expect(screen.getByText(new RegExp(`Food Returns \\(${1}\\)`))).toBeInTheDocument();
-    expect(screen.getByText('Rider returning order')).toBeInTheDocument();
+    expect(screen.queryByText(/Food Returns/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Cancelled \(1\)/i)).toBeInTheDocument();
+    expect(screen.getAllByTestId('cancelled-order-card')).toHaveLength(1);
     expect(screen.getByText('Confirm food returned')).toBeInTheDocument();
+    expect(screen.getByTestId('cancelled-rider-status')).toHaveTextContent(
+      'Rider: Amit Kumar (999352681) • Returning items',
+    );
   });
 
-  it('Kitchen cards receive hasPendingReturn — exactly 2 ReturnControls (Kitchen + Food Returns)', async () => {
-    const orderB = makeOrder({ id: 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb', order_status: 'preparing' });
-    stubPendingReturns([orderB.id]);
+  it('does not render pending return controls on active cards; an active order appears once in Current Orders', async () => {
+    const orderB = makeOrder({
+      id: 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+      order_status: 'preparing',
+      rapido_booked_at: null,
+    });
+    const cancelled = makeOrder({
+      id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+      order_status: 'cancelled',
+      rider_id: 'rider-1',
+    });
+    stubSnapshot([orderB.id]);
 
-    render(<OwnerDashboardClient initialOrders={[orderB]} initialOnlineStatus={true} />);
+    render(
+      <OwnerDashboardClient
+        initialOrders={[orderB]}
+        initialOnlineStatus={true}
+        initialCancelledData={makeCancelledPage(cancelled)}
+      />,
+    );
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/admin/dashboard-snapshot?includeOrders=0&includeUsage=1',
+        '/api/admin/dashboard-snapshot?includeOrders=0&includeReturns=0&includeUsage=1',
         expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
       ),
     );
-    await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      await Promise.resolve();
+    });
 
-    expect(await screen.findByText(/Food Returns/i)).toBeInTheDocument();
-    expect(screen.getByText(/Current Orders/i)).toBeInTheDocument();
+    expect(screen.getByText(/Current Orders \(1\)/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Food Returns/i)).not.toBeInTheDocument();
 
-    // Exactly 2 ReturnControls: one in Current Orders section, one in Food Returns section.
-    expect(screen.getAllByText('Confirm food returned')).toHaveLength(2);
+    // Only the cancelled card renders a ReturnControl; the active order renders once.
+    expect(screen.getAllByText('Confirm food returned')).toHaveLength(1);
+    expect(screen.getAllByText('Test User')).toHaveLength(2);
+    expect(screen.queryByText(/Dispatcher/i)).not.toBeInTheDocument();
 
-    const currentOrdersSection = screen.getByText(/Current Orders/i).closest('section') as HTMLElement;
-    const foodReturnsSection = screen.getByText(/Food Returns/i).closest('section') as HTMLElement;
-    expect(within(currentOrdersSection).getByText('Confirm food returned')).toBeInTheDocument();
-    expect(within(foodReturnsSection).getByText('Confirm food returned')).toBeInTheDocument();
+    const currentSection = document.getElementById('current-orders-section') as HTMLElement;
+    const cancelledSection = document.getElementById('cancelled-orders-section') as HTMLElement;
+    expect(within(currentSection).getByText(/Pan?eer|Paneer/)).toBeInTheDocument();
+    expect(within(currentSection).queryByText('Confirm food returned')).not.toBeInTheDocument();
+    expect(within(cancelledSection).getByText('Confirm food returned')).toBeInTheDocument();
   });
 
-  it('showReturnOtp: Food Returns card renders Return Code 123456 when getOrderReturnOtp returns it', async () => {
-    const future = new Date(Date.now() + 60_000).toISOString();
+  it('renders the single Return Code from getOrderReturnOtp in the cancelled card without removed attempt text', async () => {
     vi.mocked(getOrderReturnOtp).mockResolvedValue({
       success: true,
-      data: { otp: '123456', expiresAt: future, attempts: 1, lockedUntil: null },
+      data: { otp: '4821', expiresAt: new Date(Date.now() + 60_000).toISOString(), attempts: 1, lockedUntil: null },
     });
-    const orderA = makeOrder({ id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', order_status: 'cancelled' });
-    const orderC = makeOrder({ id: 'cccccccc-cccc-4ccc-cccc-cccccccccccc', order_status: 'preparing' });
-    // Only orderA is a pending return — so only its Food Returns card has showReturnOtp.
-    stubPendingReturns([orderA.id]);
+    const cancelled = makeOrder({
+      id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+      order_status: 'cancelled',
+      rider_id: 'rider-1',
+    });
 
-    render(<OwnerDashboardClient initialOrders={[orderA, orderC]} initialOnlineStatus={true} />);
-
-    await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(
-        '/api/admin/dashboard-snapshot?includeOrders=0&includeUsage=1',
-        expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
-      ),
+    render(
+      <OwnerDashboardClient
+        initialOrders={[]}
+        initialOnlineStatus={true}
+        initialCancelledData={makeCancelledPage(cancelled)}
+      />,
     );
-    // ReturnOtpPanel polls — wait for code to appear
-    expect(await screen.findByText('123456')).toBeInTheDocument();
-    expect(screen.getByText('Return Code')).toBeInTheDocument();
-    // attempts rendered
-    expect(screen.getByText(/Wrong attempts: 1/)).toBeInTheDocument();
 
-    // Current Orders cards without showReturnOtp must not render the code heading — only Food Returns should.
-    // OrderC is in Current Orders without hasPendingReturn, so its card has no Return Code at all.
-    const currentOrdersSection = screen.getByText(/Current Orders/i).closest('section') as HTMLElement;
-    // Current Orders cards (orderC) should not contain 123456 in this DOM snapshot if only pendingReturn card renders it
-    // But Food Returns section also contains 123456 — verify scoped: Food Returns has the code, Current Orders does not.
-    const foodReturnsSection = screen.getByText(/Food Returns/i).closest('section') as HTMLElement;
-    expect(within(foodReturnsSection).getByText('123456')).toBeInTheDocument();
-    expect(within(currentOrdersSection).queryByText('123456')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('return-otp-code')).toHaveTextContent('4821');
+    expect(screen.getByText('Return Code:')).toBeInTheDocument();
+    expect(screen.queryByText(/Wrong attempts/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/RET-/i)).not.toBeInTheDocument();
   });
 });

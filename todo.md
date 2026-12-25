@@ -1,5 +1,7 @@
 # Session handoff — 2026-12-13 (triage + CI pipeline)
 
+> **Latest handoff (2026-12-25, Spec #185 implemented + review fixes verified):** `docs/handoffs/2026-12-25-spec-185-owner-orders-redesign-handoff.md` — state, verification, fixed review findings, and next steps (awaiting user-approved commit/push).
+
 **Updated 2026-12-14 — owner decisions (canonical status in `review-testing.md`):**
 
 | Item | Status |

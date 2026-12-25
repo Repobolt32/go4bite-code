@@ -506,7 +506,8 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     });
 
     expect(callsFor('/api/admin/dashboard-snapshot')).toHaveLength(1);
-    expect(screen.getByText(/Food Returns \(1\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/Food Returns/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Stale Customer')).toBeInTheDocument();
   });
 
   it('discards a stale in-flight orders refresh that resolves after a completed dispatch mutation', async () => {
