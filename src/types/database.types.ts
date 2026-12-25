@@ -2107,6 +2107,8 @@ type DatabaseWithoutInternals = Omit<Database, "__InternalSupabase">
 export interface AppSettingsFeePatch {
   delivery_flat_upto_2_km: number
   delivery_per_km_above_2: number
+  rider_base_flat_upto_2_km: number
+  rider_base_per_km_above_2: number
 }
 
 type DefaultSchema = DatabaseWithoutInternals[Extract<keyof Database, "public">]
