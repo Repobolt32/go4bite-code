@@ -1,4 +1,5 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { CancelledOrdersPage } from '@/lib/cancelledOrdersRead';
 import type { CompletedOrdersPage } from '@/lib/completedOrdersRead';
@@ -536,6 +537,27 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
     fireEvent.click(screen.getByRole('button', { name: /Load more/i }));
 
     await waitFor(() => expect(screen.getByText(/Page Two User/)).toBeInTheDocument());
+  });
+
+  it('does not fetch legacy orders reads on initial mount under StrictMode', async () => {
+    render(
+      <StrictMode>
+        <OwnerDashboardClient
+          initialOrders={[]}
+          initialOnlineStatus={true}
+          initialCancelledData={makeCancelledPage()}
+        />
+      </StrictMode>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      mocks.fetchMock.mock.calls.filter(
+        ([u]) => new URL(String(u), 'http://localhost').pathname === '/api/admin/orders',
+      ),
+    ).toHaveLength(0);
   });
 
   it('uses one responsive 3-column grid for all active statuses and removes the duplicate OnlineToggle', () => {

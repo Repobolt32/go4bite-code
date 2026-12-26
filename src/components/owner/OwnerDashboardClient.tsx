@@ -172,12 +172,10 @@ export default function OwnerDashboardClient({
     cancelledActiveRequestRef.current = key;
   }, [initialCancelledData, linkedOrderParam, linkedOrderIdParam]);
 
-  const cancelledInputMountedRef = useRef(false);
+  const cancelledSearchInputRef = useRef(cancelledSearchInput);
   useEffect(() => {
-    if (!cancelledInputMountedRef.current) {
-      cancelledInputMountedRef.current = true;
-      return;
-    }
+    if (cancelledSearchInputRef.current === cancelledSearchInput) return;
+    cancelledSearchInputRef.current = cancelledSearchInput;
     // Any keystroke cancels an in-flight cancelled request immediately.
     cancelledFetchAbortRef.current?.abort();
     cancelledLoadMoreAbortRef.current?.abort();
@@ -258,12 +256,10 @@ export default function OwnerDashboardClient({
   const allAppliedKeyRef = useRef<string | null>(null);
   const allActiveKeyRef = useRef<string | null>(null);
 
-  const allInputMountedRef = useRef(false);
+  const allSearchInputRef = useRef(allSearchInput);
   useEffect(() => {
-    if (!allInputMountedRef.current) {
-      allInputMountedRef.current = true;
-      return;
-    }
+    if (allSearchInputRef.current === allSearchInput) return;
+    allSearchInputRef.current = allSearchInput;
     allFetchAbortRef.current?.abort();
     allLoadMoreAbortRef.current?.abort();
     allLoadMoreAbortRef.current = null;
