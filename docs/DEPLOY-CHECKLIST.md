@@ -80,7 +80,6 @@ Supabase dashboard (per restaurant project — **you** do this in the UI):
 - Paths with markers: `.env.example` only (placeholder template, 0 live-looking values)
 - `.env` / `onboarding/` / `release/` history: none
 - Live-value grep in the current tree: clean — 0 live-looking values (`service_role`/`rzp_live_`/JWT hits are SQL policies, prefix detection, and fake test fixtures)
-- Local-only Cline checkpoint `refs/cline/checkpoints/1791803536734_w1170/2` (commit `feb1913`, never on a branch/remote): `vercel-prod.env` has empty secret values; its `VERCEL_OIDC_TOKEN` expired 2026-10-11T01:16:54Z
 - Decision: `clean; rotation only` — no history purge. Full log: `docs/plans/2026-10-30-trial-launch-ops-EVIDENCE.md`
 
 
