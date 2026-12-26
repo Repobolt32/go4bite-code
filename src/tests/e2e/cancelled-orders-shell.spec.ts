@@ -8,7 +8,7 @@ import { e2eEnv } from './support/env';
 import { expect, newAdminContext, test } from './support/fixtures';
 
 test.describe('Orders page shell, redirect, and out-of-page cancelled deep links', () => {
-  test('/admin/cancelled-orders redirects to /admin/orders?view=cancelled with stacked sections, single Orders nav, and Completed tab slot', async ({
+  test('/admin/cancelled-orders redirects to /admin/orders?view=cancelled showing the Cancelled tab only', async ({
     browser,
   }) => {
     const ownerContext = await newAdminContext(browser);
@@ -27,35 +27,61 @@ test.describe('Orders page shell, redirect, and out-of-page cancelled deep links
         ownerPage.getByRole('link', { name: 'Cancelled Orders', exact: true }),
       ).toHaveCount(0);
 
-      // Three stacked sections visible with no tabs between them.
+      // Pill tabs: Orders | Cancelled | All Orders, with Cancelled active.
+      const tabs = ownerPage.getByRole('tablist', { name: 'Orders views' }).getByRole('tab');
+      await expect(tabs).toHaveText(['Orders', 'Cancelled', 'All Orders']);
       await expect(
-        ownerPage.getByRole('heading', { name: /Current Orders \(\d+\)/ }),
-      ).toBeVisible();
-      await expect(
-        ownerPage.getByRole('heading', { name: /Dispatched Orders \(\d+\)/ }),
-      ).toBeVisible();
+        ownerPage.getByRole('tab', { name: 'Cancelled', exact: true }),
+      ).toHaveAttribute('aria-selected', 'true');
+
+      // Cancelled view only: no Current Orders or Dispatched Orders stacked above it.
+      await expect(ownerPage.locator('#cancelled-orders-section')).toBeVisible();
       await expect(
         ownerPage.getByRole('heading', { name: /Cancelled \(\d+\)/ }),
       ).toBeVisible();
-
-      // Completed remains the one separate tab/view.
-      await ownerPage.getByRole('tab', { name: 'Completed', exact: true }).click();
-      await expect(ownerPage).toHaveURL(/\/admin\/orders\?view=completed$/);
+      await expect(ownerPage.locator('#current-orders-section')).toHaveCount(0);
       await expect(
-        ownerPage.getByTestId('completed-orders-section'),
+        ownerPage.getByRole('heading', { name: 'Current Orders', exact: true }),
+      ).toHaveCount(0);
+      await expect(
+        ownerPage.getByRole('heading', { name: /Dispatched Orders/ }),
+      ).toHaveCount(0);
+      await expect(ownerPage.locator('#dispatched-orders-section')).toHaveCount(0);
+
+      // Orders tab shows Current Orders only.
+      await ownerPage.getByRole('tab', { name: 'Orders', exact: true }).click();
+      await expect(ownerPage).toHaveURL(/\/admin\/orders$/);
+      await expect(
+        ownerPage.getByRole('heading', { name: 'Current Orders', exact: true }),
       ).toBeVisible();
+      await expect(ownerPage.locator('#cancelled-orders-section')).toHaveCount(0);
+
+      // Cancelled tab remains addressable at ?view=cancelled.
+      await ownerPage.getByRole('tab', { name: 'Cancelled', exact: true }).click();
+      await expect(ownerPage).toHaveURL(/\/admin\/orders\?view=cancelled$/);
+      await expect(ownerPage.locator('#cancelled-orders-section')).toBeVisible();
+      await expect(ownerPage.locator('#current-orders-section')).toHaveCount(0);
+
+      // All Orders remains its own lazy tab/view.
+      await ownerPage.getByRole('tab', { name: 'All Orders', exact: true }).click();
+      await expect(ownerPage).toHaveURL(/\/admin\/orders\?view=all$/);
+      await expect(
+        ownerPage.getByTestId('all-orders-section'),
+      ).toBeVisible();
+      await expect(ownerPage.locator('#current-orders-section')).toHaveCount(0);
+      await expect(ownerPage.locator('#cancelled-orders-section')).toHaveCount(0);
 
       await ownerPage.getByRole('tab', { name: 'Orders', exact: true }).click();
       await expect(ownerPage).toHaveURL(/\/admin\/orders$/);
       await expect(
-        ownerPage.getByRole('heading', { name: /Current Orders \(\d+\)/ }),
+        ownerPage.getByRole('heading', { name: 'Current Orders', exact: true }),
       ).toBeVisible();
     } finally {
       await ownerContext.close();
     }
   });
 
-  test('deep-link ?view=cancelled&order=<friendly_id> resolves, highlights, scrolls to, and opens a cancelled order outside page 1', async ({
+  test('deep-link ?view=cancelled&order=<friendly_id> resolves, highlights, and opens a cancelled order outside page 1', async ({
     browser,
     resources,
   }) => {
@@ -144,6 +170,10 @@ test.describe('Orders page shell, redirect, and out-of-page cancelled deep links
         `/admin/orders?view=cancelled&order=${encodeURIComponent(targetFriendlyId)}`,
       );
       await expect(ownerPage.getByText('Owner Dashboard')).toBeVisible();
+      await expect(
+        ownerPage.getByRole('tab', { name: 'Cancelled', exact: true }),
+      ).toHaveAttribute('aria-selected', 'true');
+      await expect(ownerPage.locator('#current-orders-section')).toHaveCount(0);
 
       const highlightedCard = ownerPage.locator(
         '[data-testid="cancelled-order-card"][data-highlighted="true"]',
@@ -151,12 +181,12 @@ test.describe('Orders page shell, redirect, and out-of-page cancelled deep links
       await expect(highlightedCard).toBeVisible();
       await expect(highlightedCard).toHaveAttribute('data-order-id', targetRow.id as string);
       await expect(highlightedCard).toContainText(targetCustomerName);
-      await expect(highlightedCard.locator('details')).toHaveAttribute('open', '');
-
-      // >50 cancelled orders exist, so Load more pagination is available.
       await expect(
-        ownerPage.getByRole('button', { name: 'Load more', exact: true }),
-      ).toBeVisible();
+        highlightedCard.getByRole('button', { name: /Order details/ }),
+      ).toHaveAttribute('aria-expanded', 'true');
+      await expect(
+        highlightedCard.getByRole('button', { name: /Cancel Source & Reason/ }),
+      ).toHaveAttribute('aria-expanded', 'true');
     } finally {
       await ownerContext.close();
       await supabase.from('orders').delete().in('id', seededIds);

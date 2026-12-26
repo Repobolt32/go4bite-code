@@ -13,6 +13,7 @@ import type { CancelRefundPreview } from '@/lib/cancellation';
 import { resolveReleaseAnchorMs } from '@/lib/releaseWindow';
 import { formatINR } from '@/lib/money';
 import { TRACKER_MUTED_TEXT, TRACKER_MUTED_TEXT_ON_TINT, TRACKER_STEP_STYLES } from '@/lib/trackerTextStyles';
+import RapidoRoadScene from '@/components/RapidoRoadScene';
 
 
 const steps = [
@@ -508,7 +509,7 @@ export default function OrderTracker({
   return (
     <div
       className={`glass-panel rounded-glass flex flex-col relative overflow-hidden ${
-        isPostAssignment ? 'p-4 sm:p-6 gap-4 sm:gap-5' : 'p-6 sm:p-10 gap-8 sm:gap-12'
+        isPostAssignment || isRapidoDelivery ? 'p-4 sm:p-6 gap-4 sm:gap-5' : 'p-6 sm:p-10 gap-8 sm:gap-12'
       }`}
     >
       {/* Background Decorator */}
@@ -676,37 +677,46 @@ export default function OrderTracker({
             </div>
           )}
 
-          {/* Rapido delivery card — no in-app rider; link lives in WhatsApp */}
+          {/* Rapido delivery card — no in-app rider, SMS holds tracking link and OTP */}
           {isRapidoDelivery && (
             <motion.div
-              initial={{ opacity: 0, y: -20 }}
+              initial={{ opacity: 0, y: -12 }}
               animate={{ opacity: 1, y: 0 }}
               data-testid="rapido-delivery-card"
-              className="mb-12 p-6 bg-white rounded-3xl border border-slate-100 shadow-xl shadow-slate-200/50 flex items-center gap-4"
+              className="p-5 bg-white rounded-2xl border border-slate-200 shadow-sm space-y-1.5"
             >
-              <div className="w-14 h-14 bg-orange-100 text-orange-500 rounded-2xl flex items-center justify-center shadow-inner">
-                <Bike size={28} />
-              </div>
-              <div>
-                <h4 className={`text-xs font-black ${TRACKER_MUTED_TEXT} uppercase tracking-widest mb-1`}>Delivery Partner</h4>
-                <p className="text-sm font-black text-slate-800">Arriving via Rapido</p>
-                <p className={`text-xs font-bold ${TRACKER_MUTED_TEXT} mt-1`}>Check WhatsApp for your live tracking link</p>
-              </div>
+              <p className="text-[11px] font-bold uppercase tracking-widest text-slate-500">
+                DELIVERY PARTNER
+              </p>
+              <h4 className="font-heading text-xl font-bold text-slate-900">
+                Arriving via Rapido
+              </h4>
+              <p className="text-sm font-medium text-slate-700 pt-1">
+                Your order is coming by Rapido.
+              </p>
+              <p className="text-xs font-medium text-slate-600 leading-relaxed">
+                Check your SMS from Rapido for the tracking link and delivery OTP. Share the OTP only after you receive the parcel.
+              </p>
             </motion.div>
           )}
 
           {/* Live map — full-screen background layer behind the sheet.
+              For Rapido OFD, render decorative road art instead of any map layer.
               `undefined` portal node = standalone render (unit tests); explicit
               null = page hasn't mounted the bg node yet, skip one frame. */}
           {mapPortalNode === undefined ? (
-            <div className="relative mb-6 h-[300px] w-full overflow-hidden rounded-3xl border border-slate-100 bg-slate-900">
-              {mapLayerContent}
+            <div
+              className={`relative mb-6 h-[300px] w-full overflow-hidden rounded-3xl border border-slate-100 ${
+                isRapidoDelivery ? 'bg-slate-100' : 'bg-slate-900'
+              }`}
+            >
+              {isRapidoDelivery ? <RapidoRoadScene /> : mapLayerContent}
             </div>
           ) : mapPortalNode ? (
-            createPortal(mapLayerContent, mapPortalNode)
+            createPortal(isRapidoDelivery ? <RapidoRoadScene /> : mapLayerContent, mapPortalNode)
           ) : null}
 
-          {isPostAssignment ? (
+          {isRapidoDelivery ? null : isPostAssignment ? (
             <div className="flex flex-col gap-4">
               {/* Rider Identity Header (Ready & Out-for-Delivery) */}
               <div className="flex items-center justify-between gap-4 pb-3 border-b border-slate-100">
@@ -949,7 +959,9 @@ export default function OrderTracker({
                           </p>
                           <p className="text-xs font-medium text-slate-700 mt-1">
                             {status === 'out_for_delivery'
-                              ? 'The rider will return your food.'
+                              ? isRapidoDelivery
+                                ? 'Your order is out for delivery with Rapido. Cancelling may retain the delivery fee and food GST.'
+                                : 'The rider will return your food.'
                               : cancelPreview.keptDeliveryFee > 0 || cancelPreview.cancellationFee > 0
                                 ? cancelPreview.taxEnabled && cancelPreview.foodGst > 0
                                   ? 'Food and GST are refunded; retained fees are itemized below.'
@@ -1084,6 +1096,46 @@ export default function OrderTracker({
                         {isCancelling ? 'Cancelling...' : 'Yes, Cancel Order'}
                       </button>
                     </div>
+                  </div>
+                ) : isRapidoDelivery ? (
+                  <div className="flex flex-col gap-3">
+                    <div className="p-4 rounded-2xl border border-slate-200 bg-white space-y-3">
+                      <div>
+                        <h4 className="text-sm font-bold text-slate-900">
+                          Need to cancel?
+                        </h4>
+                        <p className="text-xs font-medium text-slate-600 mt-1 leading-relaxed">
+                          Your order is out for delivery with Rapido. Cancelling may retain the delivery fee and food GST.
+                        </p>
+                        {cancelPreview && (previewRefundText || previewRetainedText) && (
+                          <p
+                            data-testid="cancel-refund-preview"
+                            className="text-xs font-semibold text-red-600 mt-1"
+                          >
+                            {previewRefundText}
+                            {previewRetainedText ? ` ${previewRetainedText}` : ''}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onRefreshPreview?.();
+                          setShowCancelConfirm(true);
+                        }}
+                        className="w-full py-3 bg-white border border-slate-200 text-slate-900 rounded-xl text-xs font-black uppercase tracking-widest hover:bg-slate-50 transition-colors"
+                      >
+                        Cancel order
+                      </button>
+                    </div>
+                    {restaurant.phone ? (
+                      <a
+                        href={`tel:${restaurant.phone.replace(/\s/g, '')}`}
+                        className="flex items-center justify-center gap-2 w-full py-3.5 bg-[#E23744] text-white rounded-xl text-xs font-black uppercase tracking-widest hover:bg-[#c82d39] transition-colors shadow-sm"
+                      >
+                        <Phone size={14} aria-hidden="true" /> Call Restaurant
+                      </a>
+                    ) : null}
                   </div>
                 ) : isPostAssignment ? (
                   isOutForDelivery ? (
@@ -1220,23 +1272,25 @@ export default function OrderTracker({
 
       {/* Connection Status Footer — BUG-08: shows real connection state */}
       <div className="pt-8 border-t border-slate-100/50 flex flex-col items-center gap-4">
-        <div className={`flex items-center gap-3 px-4 py-2 rounded-full border shadow-sm ${
-          realtimeConnected
-            ? 'bg-emerald-50 border-emerald-100 shadow-emerald-50/50'
-            : 'bg-amber-50 border-amber-100 shadow-amber-50/50'
-        }`}>
-          <div className="relative">
-            <div className={`status-glow -top-1 -left-1 ${
-              realtimeConnected ? 'bg-emerald-500' : 'bg-amber-500'
-            }`} />
-            <Wifi size={14} className={realtimeConnected ? 'text-emerald-500' : 'text-amber-500'} />
-          </div>
-          <span className={`text-[9px] font-black uppercase tracking-widest font-mono ${
-            realtimeConnected ? 'text-emerald-600' : 'text-amber-600'
+        {!isRapidoDelivery && (
+          <div className={`flex items-center gap-3 px-4 py-2 rounded-full border shadow-sm ${
+            realtimeConnected
+              ? 'bg-emerald-50 border-emerald-100 shadow-emerald-50/50'
+              : 'bg-amber-50 border-amber-100 shadow-amber-50/50'
           }`}>
-            {realtimeConnected ? 'Live Sync: Active' : 'Reconnecting...'}
-          </span>
-        </div>
+            <div className="relative">
+              <div className={`status-glow -top-1 -left-1 ${
+                realtimeConnected ? 'bg-emerald-500' : 'bg-amber-500'
+              }`} />
+              <Wifi size={14} className={realtimeConnected ? 'text-emerald-500' : 'text-amber-500'} />
+            </div>
+            <span className={`text-[9px] font-black uppercase tracking-widest font-mono ${
+              realtimeConnected ? 'text-emerald-600' : 'text-amber-600'
+            }`}>
+              {realtimeConnected ? 'Live Sync: Active' : 'Reconnecting...'}
+            </span>
+          </div>
+        )}
         <p className={`text-[8px] font-bold ${TRACKER_MUTED_TEXT} uppercase tracking-[0.2em] text-center`}>
           {`${restaurant.name} Delivery Network`}
         </p>

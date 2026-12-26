@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { SignJWT } from 'jose';
 import { signAdminSession } from '@/lib/auth';
-import { proxy } from '@/proxy';
+import { proxy, config as proxyConfig } from '@/proxy';
 
 function createRequest(pathname: string, cookie?: string) {
   return {
@@ -73,5 +73,42 @@ describe('proxy admin session verification', () => {
 
     expect(nextSpy).toHaveBeenCalled();
     expect(redirectSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('proxy /drop routes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.NODE_ENV = ORIGINAL_NODE_ENV;
+    delete process.env.JWT_ADMIN_SECRET;
+  });
+
+  afterEach(() => {
+    process.env.NODE_ENV = ORIGINAL_NODE_ENV;
+    delete process.env.JWT_ADMIN_SECRET;
+  });
+
+  it('matches /drop routes in the proxy matcher', () => {
+    expect(proxyConfig.matcher).toContain('/drop/:path*');
+    expect(proxyConfig.matcher).toContain('/admin/:path*');
+  });
+
+  it('sets noindex, no-store, and no-referrer headers on /drop responses without requiring a session', async () => {
+    const redirectSpy = vi.spyOn(NextResponse, 'redirect');
+
+    const response = await proxy(createRequest('/drop/some-token'));
+
+    expect(response.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(redirectSpy).not.toHaveBeenCalled();
+  });
+
+  it('leaves unmatched public routes untouched', async () => {
+    const response = await proxy(createRequest('/menu'));
+
+    expect(response.headers.get('X-Robots-Tag')).toBeNull();
+    expect(response.headers.get('Cache-Control')).toBeNull();
+    expect(response.headers.get('Referrer-Policy')).toBeNull();
   });
 });

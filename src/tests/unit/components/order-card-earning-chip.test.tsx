@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('framer-motion', () => ({
@@ -53,8 +53,9 @@ function createMockOrderRow(overrides: Partial<OrderRow> = {}): OrderRow {
   } as unknown as OrderRow;
 }
 
-describe('OrderCard rider earning chip', () => {
+describe('OrderCard rider earning detail', () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
@@ -68,8 +69,10 @@ describe('OrderCard rider earning chip', () => {
     vi.unstubAllGlobals();
   });
 
-  it('shows the rider earning chip when rider_earning is set', () => {
-    const order = toOrderRecord(createMockOrderRow({ rider_earning: 45 }));
+  it('shows the rider earning inside the expanded rider panel, not as an outer chip', () => {
+    const order = toOrderRecord(
+      createMockOrderRow({ order_status: 'ready', rider_id: 'rider-1', rider_earning: 45 }),
+    );
 
     render(
       <OrderCard
@@ -82,11 +85,15 @@ describe('OrderCard rider earning chip', () => {
       />
     );
 
+    expect(screen.queryByText(/Rider earns/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Assigned/i }));
     expect(screen.getByText(/Rider earns ₹45/i)).toBeInTheDocument();
   });
 
-  it('hides the chip when rider_earning is null', () => {
-    const order = toOrderRecord(createMockOrderRow({ rider_earning: null }));
+  it('omits the rider earning row when rider_earning is null', () => {
+    const order = toOrderRecord(
+      createMockOrderRow({ order_status: 'ready', rider_id: 'rider-1', rider_earning: null }),
+    );
 
     render(
       <OrderCard
@@ -99,6 +106,7 @@ describe('OrderCard rider earning chip', () => {
       />
     );
 
+    fireEvent.click(screen.getByRole('button', { name: /Assigned/i }));
     expect(screen.queryByText(/Rider earns/)).not.toBeInTheDocument();
   });
 });

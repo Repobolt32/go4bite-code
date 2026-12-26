@@ -1,4 +1,5 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { CancelledOrdersPage } from '@/lib/cancelledOrdersRead';
 import type { CompletedOrdersPage } from '@/lib/completedOrdersRead';
@@ -49,6 +50,14 @@ vi.mock('@/app/actions/ownerActions', () => ({
 
 vi.mock('@/components/owner/PlanUsageBanner', () => ({
   default: () => null,
+}));
+
+vi.mock('@/app/actions/ownerOrderCancelActions', () => ({
+  cancelOrderByOwner: vi.fn().mockResolvedValue({ success: true }),
+}));
+
+vi.mock('@/app/actions/rapidoDropActions', () => ({
+  createRapidoDropUrl: vi.fn(),
 }));
 
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
@@ -166,7 +175,7 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
     vi.unstubAllGlobals();
   });
 
-  it('renders Current Orders (confirmed + kitchen combined), Dispatched Orders, and Cancelled stacked with no tabs between them', () => {
+  it('renders only Current Orders on the Orders tab, and Cancelled on its own tab, with no Dispatched Orders section', () => {
     const confirmed = makeLiveOrder({
       id: '00000000-0000-4000-8000-000000000011',
       customer_name: 'Pending Pat',
@@ -191,30 +200,44 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
       />,
     );
 
-    const currentHeading = screen.getByRole('heading', { name: /Current Orders \(2\)/i });
-    const dispatchedHeading = screen.getByRole('heading', { name: /Dispatched Orders \(1\)/i });
-    const cancelledHeading = screen.getByRole('heading', { name: /Cancelled \(1\)/i });
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())).toEqual([
+      'Orders',
+      'Cancelled',
+      'All Orders',
+    ]);
+    expect(screen.getByRole('tab', { name: 'Orders' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Cancelled' })).toHaveAttribute('aria-selected', 'false');
 
-    expect(currentHeading).toBeInTheDocument();
-    expect(dispatchedHeading).toBeInTheDocument();
-    expect(cancelledHeading).toBeInTheDocument();
+    const currentSection = document.getElementById('current-orders-section') as HTMLElement;
+    expect(currentSection).toBeInTheDocument();
+    expect(currentSection.contains(screen.getByText('Pending Pat'))).toBe(true);
+    expect(currentSection.contains(screen.getByText('Kitchen Kim'))).toBe(true);
+    expect(currentSection.contains(screen.getByText('Dispatched Dan'))).toBe(true);
+    expect(screen.getByRole('heading', { name: 'Current Orders' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /Cancelled \(/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Cancelled One/)).not.toBeInTheDocument();
+    expect(document.getElementById('cancelled-orders-section')).toBeNull();
+    expect(screen.queryByRole('heading', { name: /Dispatched Orders/i })).not.toBeInTheDocument();
+    expect(document.getElementById('dispatched-orders-section')).toBeNull();
 
-    // Stacked in order: Current Orders -> Dispatched Orders -> Cancelled
+    fireEvent.click(screen.getByRole('tab', { name: 'Cancelled' }));
+
+    expect(window.location.search).toBe('?view=cancelled');
+    expect(screen.getByRole('tab', { name: 'Cancelled' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('heading', { name: 'Current Orders' })).not.toBeInTheDocument();
+    expect(document.getElementById('current-orders-section')).toBeNull();
     expect(
-      currentHeading.compareDocumentPosition(dispatchedHeading) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      dispatchedHeading.compareDocumentPosition(cancelledHeading) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+      document.getElementById('cancelled-orders-section')?.contains(screen.getByText(/Cancelled One/)),
+    ).toBe(true);
+    expect(screen.getByRole('heading', { name: /Cancelled \(1\)/i })).toBeInTheDocument();
 
-    expect(screen.getByText('Pending Pat')).toBeInTheDocument();
-    expect(screen.getByText('Kitchen Kim')).toBeInTheDocument();
-    expect(screen.getByText('Dispatched Dan')).toBeInTheDocument();
-    expect(screen.getByText('Cancelled One')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Orders' }));
 
-    // No extra /api/admin/orders fetch on initial mount (strict budget).
+    expect(window.location.search).toBe('');
+    expect(screen.getByRole('heading', { name: 'Current Orders' })).toBeInTheDocument();
+    expect(screen.queryByText(/Cancelled One/)).not.toBeInTheDocument();
+
+    // No extra /api/admin/orders fetch on initial mount or tab switches with SSR data.
     expect(
       mocks.fetchMock.mock.calls.filter(
         ([u]) => new URL(String(u), 'http://localhost').pathname === '/api/admin/orders',
@@ -222,12 +245,12 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
     ).toHaveLength(0);
   });
 
-  it('switches to Completed tab at ?view=completed preserving ?q=, fetches once without SSR data, and switches back cleanly', async () => {
+  it('switches to All Orders at ?view=all preserving ?q=, fetches once without SSR data, and switches back cleanly', async () => {
     mocks.searchParams = new URLSearchParams('q=Asha');
     window.history.replaceState(null, '', '/admin/orders?q=Asha');
 
     mocks.fetchMock.mockImplementation((url: string) => {
-      if (String(url).startsWith('/api/admin/orders?view=completed')) {
+      if (String(url).startsWith('/api/admin/orders?view=all')) {
         return Promise.resolve({
           ok: true,
           json: async () => ({
@@ -266,16 +289,16 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
       ),
     ).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Completed' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'All Orders' }));
 
-    expect(window.location.search).toBe('?q=Asha&view=completed');
-    expect(screen.getByTestId('completed-orders-section')).toBeInTheDocument();
+    expect(window.location.search).toBe('?q=Asha&view=all');
+    expect(screen.getByTestId('all-orders-section')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: /Current Orders/i })).not.toBeInTheDocument();
 
     await waitFor(() => expect(screen.getByText('Delivered Asha')).toBeInTheDocument());
     expect(
       mocks.fetchMock.mock.calls.filter(([u]) =>
-        String(u).startsWith('/api/admin/orders?view=completed&q=Asha'),
+        String(u).startsWith('/api/admin/orders?view=all&q=Asha'),
       ),
     ).toHaveLength(1);
 
@@ -285,9 +308,9 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
     expect(screen.getByRole('heading', { name: /Current Orders/i })).toBeInTheDocument();
   });
 
-  it('renders SSR initialCompletedData on ?view=completed with Auto-completed badge and 0 extra mount GETs', () => {
-    mocks.searchParams = new URLSearchParams('view=completed');
-    window.history.replaceState(null, '', '/admin/orders?view=completed');
+  it('lazily fetches All Orders on ?view=all (never SSR) and renders Auto-completed badge', async () => {
+    mocks.searchParams = new URLSearchParams('view=all');
+    window.history.replaceState(null, '', '/admin/orders?view=all');
 
     const autoCompletedOrder = {
       ...makeCompletedPage().orders[0],
@@ -297,25 +320,49 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
       auto_completed_at: '2026-12-21T09:10:00.000Z',
     };
 
+    mocks.fetchMock.mockImplementation((url: string) => {
+      if (String(url).startsWith('/api/admin/orders?view=all')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: makeCompletedPage({ orders: [autoCompletedOrder] }),
+          }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            orders: [],
+            recommendations: [],
+            lostBatchAlerts: [],
+            pendingReturnIds: [],
+            usage: null,
+          },
+        }),
+      });
+    });
+
     render(
       <OwnerDashboardClient
         initialOrders={[]}
         initialOnlineStatus={true}
         initialCancelledData={makeCancelledPage()}
-        initialCompletedData={makeCompletedPage({ orders: [autoCompletedOrder] })}
       />,
     );
 
-    expect(screen.getByText('Auto Delivered User')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Auto Delivered User')).toBeInTheDocument());
     expect(screen.getByText('Auto-completed')).toBeInTheDocument();
     expect(
       mocks.fetchMock.mock.calls.filter(
         ([u]) => new URL(String(u), 'http://localhost').pathname === '/api/admin/orders',
       ),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
   });
 
-  it('shows Retry when switching to Completed fails and loads rows on retry + supports Load more', async () => {
+  it('shows Retry when switching to All Orders fails and loads rows on retry + supports Load more', async () => {
     let attempt = 0;
     const page2Order = {
       ...makeCompletedPage().orders[0],
@@ -326,7 +373,7 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
 
     mocks.fetchMock.mockImplementation((url: string) => {
       const urlStr = String(url);
-      if (urlStr.startsWith('/api/admin/orders?view=completed')) {
+      if (urlStr.startsWith('/api/admin/orders?view=all')) {
         attempt += 1;
         if (attempt === 1) {
           return Promise.resolve({ ok: false, status: 500, json: async () => ({ success: false }) });
@@ -371,10 +418,10 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
       />,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Completed' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'All Orders' }));
 
     await waitFor(() =>
-      expect(screen.getByText(/Failed to load completed orders/i)).toBeInTheDocument(),
+      expect(screen.getByText(/Failed to load all orders/i)).toBeInTheDocument(),
     );
 
     fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
@@ -416,16 +463,14 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
     );
     expect(highlighted).toBeDefined();
     expect(highlighted).toHaveAttribute('data-highlighted', 'true');
-    const detailsEl = highlighted!.querySelector('details');
-    expect(detailsEl).toHaveAttribute('open');
+    const detailsButton = highlighted!.querySelector('button[aria-expanded]');
+    expect(detailsButton).toHaveAttribute('aria-expanded', 'true');
     expect(scrollIntoViewMock).toHaveBeenCalled();
   });
 
-  it('scrolls to #cancelled-orders-section when ?view=cancelled has no highlighted order', () => {
-    const scrollIntoViewMock = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoViewMock;
-
+  it('shows only the Cancelled section with the Cancelled tab selected on ?view=cancelled', () => {
     mocks.searchParams = new URLSearchParams('view=cancelled');
+    window.history.replaceState(null, '', '/admin/orders?view=cancelled');
 
     render(
       <OwnerDashboardClient
@@ -436,10 +481,15 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
     );
 
     expect(document.getElementById('cancelled-orders-section')).toBeInTheDocument();
-    expect(scrollIntoViewMock).toHaveBeenCalled();
+    expect(document.getElementById('current-orders-section')).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Cancelled' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('heading', { name: /Cancelled \(1\)/i })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Current Orders' })).not.toBeInTheDocument();
   });
 
   it('loads the next page of cancelled orders when Load more is clicked', async () => {
+    mocks.searchParams = new URLSearchParams('view=cancelled');
+    window.history.replaceState(null, '', '/admin/orders?view=cancelled');
     const page2Order = {
       ...makeCancelledPage().orders[0],
       id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2',
@@ -486,10 +536,31 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
 
     fireEvent.click(screen.getByRole('button', { name: /Load more/i }));
 
-    await waitFor(() => expect(screen.getByText('Page Two User')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Page Two User/)).toBeInTheDocument());
   });
 
-  it('uses responsive 3-column grids without opacity-70 on Dispatched Orders and styles OnlineToggle ON with online-active token', () => {
+  it('does not fetch legacy orders reads on initial mount under StrictMode', async () => {
+    render(
+      <StrictMode>
+        <OwnerDashboardClient
+          initialOrders={[]}
+          initialOnlineStatus={true}
+          initialCancelledData={makeCancelledPage()}
+        />
+      </StrictMode>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      mocks.fetchMock.mock.calls.filter(
+        ([u]) => new URL(String(u), 'http://localhost').pathname === '/api/admin/orders',
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('uses one responsive 3-column grid for all active statuses and removes the duplicate OnlineToggle', () => {
     const current = makeLiveOrder({
       id: '00000000-0000-4000-8000-000000000021',
       customer_name: 'Current Grid',
@@ -515,16 +586,10 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
     expect(currentGrid.className).toContain('grid-cols-1');
     expect(currentGrid.className).toContain('md:grid-cols-2');
     expect(currentGrid.className).toContain('xl:grid-cols-3');
+    expect(currentSection.contains(screen.getByText('Current Grid'))).toBe(true);
+    expect(currentSection.contains(screen.getByText('Dispatched Grid'))).toBe(true);
 
-    const dispatchedSection = document.getElementById('dispatched-orders-section') as HTMLElement;
-    const dispatchedGrid = dispatchedSection.querySelector('.grid') as HTMLElement;
-    expect(dispatchedGrid).toBeInTheDocument();
-    expect(dispatchedGrid.className).toContain('grid-cols-1');
-    expect(dispatchedGrid.className).toContain('md:grid-cols-2');
-    expect(dispatchedGrid.className).toContain('xl:grid-cols-3');
-    expect(dispatchedGrid.className).not.toContain('opacity-70');
-
-    const toggle = screen.getByTestId('online-toggle');
-    expect(toggle.className).toContain('bg-online-active');
+    expect(document.getElementById('dispatched-orders-section')).toBeNull();
+    expect(screen.queryByTestId('online-toggle')).not.toBeInTheDocument();
   });
 });

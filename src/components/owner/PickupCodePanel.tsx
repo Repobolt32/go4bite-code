@@ -10,7 +10,7 @@ interface PickupCodePanelProps {
 }
 
 /**
- * Owner-side visual pickup code display.
+ * Owner-side single-line pickup code display.
  * Loads the stable pickup code via GET on mount/status transitions and
  * recovers on tab visibility changes without polling every 5 seconds.
  * Renders nothing when no code is active.
@@ -80,20 +80,11 @@ export default function PickupCodePanel({ orderId, orderStatus }: PickupCodePane
 
   return (
     <div
-      className="px-3 py-2 bg-order-surface border border-order-outline-border rounded-xl min-w-0"
+      className="flex min-h-[46px] h-full items-center gap-1.5 rounded-lg border border-order-panel-border bg-white px-3 text-xs text-order-detail"
       data-testid="pickup-code-panel"
     >
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-[11px] font-semibold text-order-muted uppercase tracking-wider">
-          Pickup Code
-        </span>
-        <span className="text-sm font-mono font-extrabold tracking-wider text-order-ink tabular-nums">
-          {code}
-        </span>
-      </div>
-      <p className="text-[10px] text-order-muted mt-0.5 leading-snug">
-        Show this code to the rider. The rider enters it in the app to confirm pickup.
-      </p>
+      <span className="font-semibold whitespace-nowrap">Pickup Code:</span>
+      <span className="font-bold tracking-wide tabular-nums">{code}</span>
     </div>
   );
 }

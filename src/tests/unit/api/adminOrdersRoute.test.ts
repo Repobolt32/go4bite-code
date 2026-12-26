@@ -61,10 +61,13 @@ describe('GET /api/admin/orders', () => {
     });
   });
 
-  it('returns 401 JSON without querying orders when admin session is missing or invalid', async () => {
+  it('returns 401 across all views with no-store when admin session is missing or invalid', async () => {
     hoisted.verifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
 
-    const res = await GET(makeRequest());
+    const res = await GET(makeRequest('view=all&q=Asha'));
+
+    expect(res.status).toBe(401);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
 
     expect(res.status).toBe(401);
     await expect(res.json()).resolves.toEqual({ success: false, error: 'Unauthorized' });
@@ -80,6 +83,7 @@ describe('GET /api/admin/orders', () => {
     );
 
     expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
     await expect(res.json()).resolves.toEqual({ success: true, data: sampleRows });
     expect(hoisted.readOwnerOrders).toHaveBeenCalledTimes(1);
     expect(hoisted.readOwnerOrders).toHaveBeenCalledWith({
@@ -110,6 +114,7 @@ describe('GET /api/admin/orders', () => {
     const res = await GET(makeRequest());
 
     expect(res.status).toBe(500);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
     const body = (await res.json()) as { success: boolean; error: string };
     expect(body.success).toBe(false);
     expect(body.error).toBe('Failed to load orders');
@@ -126,7 +131,7 @@ describe('GET /api/admin/orders', () => {
     expect(body).toEqual({ success: false, error: 'Failed to load orders' });
   });
 
-  it('routes ?view=cancelled to readCancelledOrders with q, page, order, orderId, today', async () => {
+  it('routes ?view=cancelled to readCancelledOrders using cancelled_q (not q) plus page, order, orderId, today', async () => {
     const cancelledPayload = {
       orders: [{ id: 'cancel-1', friendly_id: 'G4B-42' }],
       linkedOrder: null,
@@ -139,18 +144,49 @@ describe('GET /api/admin/orders', () => {
     hoisted.readCancelledOrders.mockResolvedValueOnce({ success: true, data: cancelledPayload });
 
     const res = await GET(
-      makeRequest('view=cancelled&q=Asha&page=2&order=G4B-42&orderId=cancel-1&today=1'),
+      makeRequest(
+        'view=cancelled&cancelled_q=Asha&q=Other&page=2&order=G4B-42&orderId=cancel-1&today=1',
+      ),
     );
 
     expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
     await expect(res.json()).resolves.toEqual({ success: true, data: cancelledPayload });
     expect(hoisted.readOwnerOrders).not.toHaveBeenCalled();
+    expect(hoisted.readCompletedOrders).not.toHaveBeenCalled();
     expect(hoisted.readCancelledOrders).toHaveBeenCalledWith({
       query: 'Asha',
       page: '2',
       order: 'G4B-42',
       orderId: 'cancel-1',
       today: true,
+    });
+  });
+
+  it('keeps the cancelled search separate: a bare q never cross-filters the cancelled view', async () => {
+    hoisted.readCancelledOrders.mockResolvedValueOnce({
+      success: true,
+      data: {
+        orders: [],
+        linkedOrder: null,
+        highlightedId: null,
+        returns: {},
+        query: '',
+        page: 1,
+        nextPage: null,
+      },
+    });
+
+    const res = await GET(makeRequest('view=cancelled&q=Asha&page=1'));
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(hoisted.readCancelledOrders).toHaveBeenCalledWith({
+      query: undefined,
+      page: '1',
+      order: undefined,
+      orderId: undefined,
+      today: undefined,
     });
   });
 
@@ -166,24 +202,67 @@ describe('GET /api/admin/orders', () => {
     await expect(res.json()).resolves.toEqual({ success: false, error: 'Failed to load orders' });
   });
 
-  it('routes ?view=completed to readCompletedOrders with q and page', async () => {
+  it('routes ?view=completed to All Orders readCompletedOrders with q, page, start, end', async () => {
     const completedPayload = {
       orders: [{ id: 'delivered-1', friendly_id: 'ORD-42', auto_completed_at: null }],
       query: 'Asha',
       page: 2,
       nextPage: null,
+      start: '2026-12-01',
+      end: '2026-12-07',
     };
     hoisted.readCompletedOrders.mockResolvedValueOnce({ success: true, data: completedPayload });
 
-    const res = await GET(makeRequest('view=completed&q=Asha&page=2'));
+    const res = await GET(
+      makeRequest('view=completed&q=Asha&page=2&start=2026-12-01&end=2026-12-07'),
+    );
 
     expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
     await expect(res.json()).resolves.toEqual({ success: true, data: completedPayload });
     expect(hoisted.readOwnerOrders).not.toHaveBeenCalled();
     expect(hoisted.readCancelledOrders).not.toHaveBeenCalled();
     expect(hoisted.readCompletedOrders).toHaveBeenCalledWith({
       query: 'Asha',
       page: '2',
+      start: '2026-12-01',
+      end: '2026-12-07',
+    });
+  });
+
+  it('routes ?view=all to the same All Orders read with q, page, start, end', async () => {
+    hoisted.readCompletedOrders.mockResolvedValueOnce({
+      success: true,
+      data: { orders: [], query: 'Riya', page: 1, nextPage: null },
+    });
+
+    const res = await GET(makeRequest('view=all&q=Riya&page=1&start=2026-12-02&end=2026-12-08'));
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(hoisted.readCompletedOrders).toHaveBeenCalledWith({
+      query: 'Riya',
+      page: '1',
+      start: '2026-12-02',
+      end: '2026-12-08',
+    });
+    expect(hoisted.readOwnerOrders).not.toHaveBeenCalled();
+    expect(hoisted.readCancelledOrders).not.toHaveBeenCalled();
+  });
+
+  it('omits absent start/end when reading All Orders', async () => {
+    hoisted.readCompletedOrders.mockResolvedValueOnce({
+      success: true,
+      data: { orders: [], query: '', page: 1, nextPage: null },
+    });
+
+    await GET(makeRequest('view=completed'));
+
+    expect(hoisted.readCompletedOrders).toHaveBeenCalledWith({
+      query: undefined,
+      page: undefined,
+      start: undefined,
+      end: undefined,
     });
   });
 

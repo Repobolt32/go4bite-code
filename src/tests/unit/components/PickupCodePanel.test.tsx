@@ -24,7 +24,7 @@ describe('PickupCodePanel', () => {
     vi.useRealTimers();
   });
 
-  it('shows the code and the rider-entry instruction via GET endpoint without Server Action', async () => {
+  it('shows the single-line pickup code via GET endpoint without Server Action', async () => {
     mocks.fetchMock.mockResolvedValueOnce({
       ok: true,
       json: async () => ({ success: true, data: { code: '123456' } }),
@@ -33,7 +33,8 @@ describe('PickupCodePanel', () => {
     render(<PickupCodePanel orderId="order-1" orderStatus="ready" />);
 
     expect(await screen.findByText('123456')).toBeInTheDocument();
-    expect(screen.getByText(/rider enters it in the app/i)).toBeInTheDocument();
+    expect(screen.getByText(/Pickup Code:/)).toBeInTheDocument();
+    expect(screen.queryByText(/rider enters it in the app/i)).not.toBeInTheDocument();
     expect(mocks.fetchMock).toHaveBeenCalledWith(
       '/api/admin/orders/order-1/pickup-code',
       expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),

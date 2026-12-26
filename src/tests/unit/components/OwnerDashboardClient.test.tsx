@@ -31,6 +31,14 @@ vi.mock('framer-motion', () => ({
   AnimatePresence: ({ children }: { children: React.ReactNode }) => children,
 }));
 
+vi.mock('@/app/actions/ownerOrderCancelActions', () => ({
+  cancelOrderByOwner: vi.fn(() => Promise.resolve({ success: true })),
+}));
+
+vi.mock('@/app/actions/rapidoDropActions', () => ({
+  createRapidoDropUrl: vi.fn(),
+}));
+
 vi.mock('@/app/actions/ownerActions', () => ({
   acceptOrder: mocks.acceptOrder,
   markFoodReady: vi.fn().mockResolvedValue({ success: true }),
@@ -138,10 +146,11 @@ describe('OwnerDashboardClient', () => {
     expect(screen.getByText('No active orders in kitchen')).toBeDefined();
   });
 
-  it('should render online toggle', () => {
+  it('does not render a duplicate online toggle', () => {
     render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
 
-    expect(screen.getByText('ONLINE')).toBeDefined();
+    expect(screen.queryByTestId('online-toggle')).not.toBeInTheDocument();
+    expect(screen.queryByText('ONLINE')).not.toBeInTheDocument();
   });
 
   it('does not auto-print KOT after a successful accept (manual print only)', async () => {
@@ -259,8 +268,6 @@ describe('OwnerDashboardClient', () => {
       vi.mocked(window.prompt).mockReturnValueOnce('  rider stuck at door  ');
       renderDashboard(dispatchedOrder(), [overrideOrderId]);
 
-      // After the initial poll the order is also rendered in Food Returns, so
-      // its delivered state stays observable after it leaves the dispatched list.
       fireEvent.click((await screen.findAllByRole('button', { name: /Override/i }))[0]);
 
       await waitFor(() =>
@@ -270,11 +277,12 @@ describe('OwnerDashboardClient', () => {
         )
       );
 
-      const badge = await screen.findByText(/Owner override/i);
-      expect(badge).toHaveAttribute('title', 'rider stuck at door');
-      expect(badge.textContent).toContain('rider stuck at door');
-      expect(screen.queryByText(/Out for Delivery \(\d+\)/)).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /Override/i })).not.toBeInTheDocument();
+      // Delivered orders leave the active-only board.
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: /Override/i })).not.toBeInTheDocument()
+      );
+      expect(screen.queryByText(/Food Returns/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Dispatched Orders \(1\)/i)).not.toBeInTheDocument();
     });
   });
 });

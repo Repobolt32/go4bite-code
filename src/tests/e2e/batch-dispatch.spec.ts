@@ -193,7 +193,7 @@ test.describe('Batch dispatch and dissolution @smoke', () => {
       await expect(combinedCard.getByText(/Stop 2 of 2 — tap Dispatch/)).toBeVisible();
 
       // Manual dispatch on the combined stop moves both stops out together.
-      await combinedCard.getByRole('button', { name: /Manual dispatch/i }).click();
+      await combinedCard.getByRole('button', { name: /^Dispatch$/i }).click();
       await expect
         .poll(
           async () => {
@@ -367,7 +367,7 @@ test.describe('Batch dispatch and dissolution @smoke', () => {
       await openOwnerOrders(ownerPage, pair.customerNameA);
       const cardA = ownerPage.locator('.glass-card', { hasText: pair.customerNameA }).first();
       await expect(cardA).toBeVisible();
-      await cardA.getByRole('button', { name: /Manual dispatch/i }).click();
+      await cardA.getByRole('button', { name: /^Dispatch$/i }).click();
       await expect
         .poll(async () => (await getOrder(pair.orderAId)).order_status, { timeout: 30_000 })
         .toBe('out_for_delivery');

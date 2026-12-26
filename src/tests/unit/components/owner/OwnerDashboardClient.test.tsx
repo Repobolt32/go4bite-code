@@ -7,9 +7,7 @@ import {
   getLostBatchAlerts,
   getOrdersForOwner,
   getPendingReturnOrderIds,
-  toggleOnlineStatus,
 } from '@/app/actions/ownerActions';
-import { subscribeDeliveryStatus } from '@/lib/deliveryStatus';
 import { toOrderRecord } from '@/types/orders';
 import type { OrderRow } from '@/types/orders';
 
@@ -124,13 +122,10 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     expect(screen.queryByText('Rider Payouts (This Week)')).not.toBeInTheDocument();
   });
 
-  it('links the payouts shortcut to the settlements page', () => {
+  it('does not render a View Rider Payouts link on the orders dashboard', () => {
     render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
 
-    expect(screen.getByRole('link', { name: 'View Rider Payouts' })).toHaveAttribute(
-      'href',
-      '/admin/settlements',
-    );
+    expect(screen.queryByRole('link', { name: 'View Rider Payouts' })).not.toBeInTheDocument();
   });
 
   it('does not call billable refreshers on ticks while document.hidden', async () => {
@@ -213,26 +208,10 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     expect(screen.queryByRole('button', { name: /accept/i })).not.toBeInTheDocument();
   });
 
-  it('broadcasts the dashboard online toggle so the layout bell silences immediately', async () => {
-    vi.mocked(toggleOnlineStatus).mockResolvedValue({
-      success: true,
-    } as unknown as Awaited<ReturnType<typeof toggleOnlineStatus>>);
-    const seen: boolean[] = [];
-    const unsubscribe = subscribeDeliveryStatus((enabled) => seen.push(enabled));
+  it('renders no duplicate online toggle in the dashboard page', () => {
+    render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
 
-    try {
-      render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
-
-      await act(async () => {
-        fireEvent.click(screen.getByTestId('online-toggle'));
-        await Promise.resolve();
-      });
-
-      expect(toggleOnlineStatus).toHaveBeenCalledWith(false);
-      expect(seen).toEqual([false]);
-    } finally {
-      unsubscribe();
-    }
+    expect(screen.queryByTestId('online-toggle')).not.toBeInTheDocument();
   });
 
   it('enforces single-flight so overlapping ticks and visibility refreshes do not stack fetch calls', async () => {
@@ -506,7 +485,8 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     });
 
     expect(callsFor('/api/admin/dashboard-snapshot')).toHaveLength(1);
-    expect(screen.getByText(/Food Returns \(1\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/Food Returns/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Stale Customer')).toBeInTheDocument();
   });
 
   it('discards a stale in-flight orders refresh that resolves after a completed dispatch mutation', async () => {
@@ -553,10 +533,10 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
 
     // Complete Manual dispatch before the in-flight GET resolves.
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Manual dispatch/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^Dispatch$/i }));
       await Promise.resolve();
     });
-    expect(screen.getByText('Manual dispatch')).toBeInTheDocument();
+    expect(screen.getByText('Dispatch')).toBeInTheDocument();
 
     // Even if the stale in-flight GET later resolves with the pre-dispatch 'ready' row,
     // it must not revert the card back to 'ready' / show Manual dispatch again.
@@ -565,7 +545,7 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
       await Promise.resolve();
     });
 
-    expect(screen.getByText('Manual dispatch')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Manual dispatch/i })).not.toBeInTheDocument();
+    expect(screen.getByText('Dispatch')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Dispatch$/i })).not.toBeInTheDocument();
   });
 });

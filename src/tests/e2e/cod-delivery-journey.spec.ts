@@ -149,7 +149,7 @@ test.describe('COD delivery journey @smoke', () => {
       await ownerPage.reload();
       const card = ownerPage.locator('.glass-card', { hasText: customerName });
       await expect(card).toBeVisible();
-      await card.getByRole('button', { name: /Food Ready/i }).click();
+      await card.getByRole('button', { name: /Food Is Ready/i }).click();
 
       await expect
         .poll(async () => (await getOrder(orderId)).order_status, { timeout: 20_000 })
@@ -157,7 +157,7 @@ test.describe('COD delivery journey @smoke', () => {
 
       const pickupPanel = card.locator('[data-testid="pickup-code-panel"]');
       await expect(pickupPanel).toBeVisible({ timeout: 15_000 });
-      pickupCode = ((await pickupPanel.locator('.font-mono').textContent()) ?? '').trim();
+      pickupCode = ((await pickupPanel.locator('span.tabular-nums').textContent()) ?? '').trim();
       expect(pickupCode).toMatch(/^\d{4,6}$/);
 
       // ── 4. Rider confirms pickup with the owner's code ───────────────────

@@ -293,7 +293,7 @@ test.describe('Online Razorpay order path @smoke', () => {
       await ownerPage.reload();
       card = ownerPage.locator('.glass-card', { hasText: customerName });
       await expect(card).toBeVisible();
-      await card.getByRole('button', { name: /Food Ready/i }).click();
+      await card.getByRole('button', { name: /Food Is Ready/i }).click();
       await expect
         .poll(async () => (await getOrder(orderId)).order_status, { timeout: 20_000 })
         .toBe('ready');
@@ -301,9 +301,9 @@ test.describe('Online Razorpay order path @smoke', () => {
       await ownerPage.reload();
       card = ownerPage.locator('.glass-card', { hasText: customerName });
       await expect(card).toBeVisible();
-      await card.getByRole('button', { name: /Manual dispatch/i }).click();
+      await card.getByRole('button', { name: /^Dispatch$/i }).click();
       await expect(
-        ownerPage.getByText('Manual dispatch recorded with the assigned rider')
+        ownerPage.getByText('Dispatch recorded with the assigned rider')
       ).toBeVisible();
 
       await expect

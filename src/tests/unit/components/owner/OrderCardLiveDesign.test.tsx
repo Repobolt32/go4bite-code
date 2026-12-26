@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('framer-motion', () => ({
@@ -133,8 +133,15 @@ describe('OrderCard live redesign contract (#164)', () => {
     expect(pill.className).toContain('bg-order-pill-assigned-bg');
     expect(pill.className).toContain('text-order-pill-assigned-text');
 
-    expect(await screen.findByText(/Rider Assigned:\s*Vikram \(9123456789\)/i)).toBeInTheDocument();
-    expect(screen.getByText('Tap to view')).toBeInTheDocument();
+    const assignedBar = screen.getByRole('button', { name: /Assigned/i });
+    expect(assignedBar).toHaveTextContent('View');
+    fireEvent.click(assignedBar);
+    expect(await screen.findByText('Vikram')).toBeInTheDocument();
+    expect(assignedBar).toHaveTextContent('Assigned: Vikram');
+    expect(screen.getByRole('link', { name: '9123456789' })).toHaveAttribute(
+      'href',
+      'tel:9123456789',
+    );
   });
 
   it('uses blue header band and OUT FOR DELIVERY pill for dispatched order', () => {
@@ -158,7 +165,7 @@ describe('OrderCard live redesign contract (#164)', () => {
     expect(details).toBeInTheDocument();
     expect(details.open).toBe(false);
 
-    const summary = screen.getByText('Customer & Items (Click to View)');
+    const summary = screen.getByText('Customer & Items');
     expect(summary).toBeInTheDocument();
 
     fireEvent.click(summary);
@@ -171,53 +178,68 @@ describe('OrderCard live redesign contract (#164)', () => {
     expect(screen.getByText('₹400')).toBeInTheDocument();
     expect(screen.getByText('₹82')).toBeInTheDocument();
     expect(screen.getByText("Don't send cutlery, tissues and straws")).toBeInTheDocument();
+
+    const panel = screen.getByTestId('customer-details-panel');
+    expect(panel.className).toContain('bg-white');
+    expect(panel.className).not.toContain('bg-slate-100');
+    expect(panel.className).toContain('overflow-y-auto');
+    expect(panel.className).toContain('max-h-');
+    expect(within(panel).queryByText('Order total')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Open in Maps/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId('order-card-header')).toHaveTextContent('₹482');
   });
 
   it('shows unassigned rider strip with tap toggle and avoids duplicate offline chips', async () => {
     const order = makeOrder({ order_status: 'preparing', rider_id: null });
     render(<OrderCard order={order} updating={false} {...handlers} />);
 
-    const strip = screen.getByRole('button', { name: /Rider: Not Assigned \(Tap to Assign\)/i });
+    const strip = screen.getByRole('button', { name: /Unassigned/i });
     expect(strip.className).toContain('bg-order-strip-unassigned');
+    expect(strip).toHaveTextContent('View');
 
     fireEvent.click(strip);
     expect(screen.getByText(/rider app/i)).toBeInTheDocument();
   });
 
-  it('shows single code slot: PickupCodePanel on live preparing/ready, ReturnOtpPanel only when showReturnOtp is set (no PickupCodePanel)', async () => {
-    const liveOrder = makeOrder({ order_status: 'preparing' });
-    const { unmount } = render(<OrderCard order={liveOrder} updating={false} {...handlers} />);
+  it('renders the pickup code only inside the rider strip for preparing/ready live cards', async () => {
+    const preparing = makeOrder({ order_status: 'preparing' });
+    const { unmount } = render(<OrderCard order={preparing} updating={false} {...handlers} />);
 
-    expect(await screen.findByTestId('pickup-code-panel')).toBeInTheDocument();
+    const strip = screen.getByTestId('rider-strip');
+    expect(await within(strip).findByTestId('pickup-code-panel')).toBeInTheDocument();
+    expect(screen.getAllByTestId('pickup-code-panel')).toHaveLength(1);
     expect(screen.getByText('2946')).toBeInTheDocument();
     expect(screen.queryByTestId('return-otp-code')).not.toBeInTheDocument();
     unmount();
 
-    const returnOrder = makeOrder({ order_status: 'preparing' });
-    render(
-      <OrderCard
-        order={returnOrder}
-        updating={false}
-        hasPendingReturn={true}
-        showReturnOtp={true}
-      />,
-    );
-
-    expect(await screen.findByTestId('return-otp-code')).toHaveTextContent('654321');
+    const confirmed = makeOrder({ order_status: 'confirmed' });
+    render(<OrderCard order={confirmed} updating={false} {...handlers} />);
     expect(screen.queryByTestId('pickup-code-panel')).not.toBeInTheDocument();
   });
 
-  it('renders no generic Cancel button on live cards across statuses and uses primary orange CTA token', () => {
+  it('uses primary orange CTA token and shows Cancel only on cancellable active cards', () => {
+    const onCancelOrder = vi.fn().mockResolvedValue({ success: true });
     for (const status of ['confirmed', 'preparing', 'ready', 'out_for_delivery'] as const) {
-      const order = makeOrder({ order_status: status, rider_id: status === 'out_for_delivery' ? 'rider-1' : null });
-      const { unmount } = render(<OrderCard order={order} updating={false} {...handlers} />);
+      const order = makeOrder({
+        order_status: status,
+        rider_id: status === 'out_for_delivery' ? 'rider-1' : null,
+        created_at: '2026-12-20T00:00:00.000Z',
+      });
+      const { unmount } = render(
+        <OrderCard order={order} updating={false} {...handlers} onCancelOrder={onCancelOrder} />,
+      );
 
-      expect(screen.queryByRole('button', { name: /^Cancel$/i })).not.toBeInTheDocument();
+      if (status === 'out_for_delivery') {
+        expect(screen.queryByRole('button', { name: /^Unable to fulfil$/i })).not.toBeInTheDocument();
+        expect(screen.queryByTestId('owner-cancel-button')).not.toBeInTheDocument();
+      } else {
+        expect(screen.getByTestId('owner-cancel-button')).toHaveTextContent('Unable to fulfil');
+      }
 
       const primaryLabels: Record<typeof status, RegExp> = {
         confirmed: /^Accept Order$/i,
-        preparing: /^Food Ready$/i,
-        ready: /^Manual dispatch$/i,
+        preparing: /^Food Is Ready$/i,
+        ready: /^Dispatch$/i,
         out_for_delivery: /^Override$/i,
       };
       const cta = screen.getByRole('button', { name: primaryLabels[status] });
@@ -249,11 +271,54 @@ describe('OrderCard live redesign contract (#164)', () => {
     const order = makeOrder({ order_status: 'ready', rider_id: 'rider-1', batch_id: 'batch-1' });
     render(<OrderCard order={order} updating={false} {...handlers} />);
 
-    const strip = await screen.findByRole('button', { name: /Rider Assigned: Vikram/i });
+    const strip = screen.getByRole('button', { name: /Assigned/i });
     expect(strip.className).toContain('bg-order-strip-assigned');
-    await waitFor(() => expect(screen.getAllByText(/offline/i)).toHaveLength(1));
+    expect(screen.queryByText(/offline/i)).not.toBeInTheDocument();
 
     fireEvent.click(strip);
+    await waitFor(() => expect(screen.getAllByText(/offline/i)).toHaveLength(1));
     expect(screen.getByText(/trip won’t dispatch/i)).toBeInTheDocument();
+  });
+
+  it('renders green header with PREPARING · RAPIDO / READY · RAPIDO, Rapido booked strip, hidden footer Dispatch, and blue Rapido OFD card without Override', () => {
+    const preparingBooked = makeOrder({
+      order_status: 'preparing',
+      rider_id: null,
+      rapido_booked_at: '2026-12-25T10:00:00.000Z',
+    });
+    const { rerender } = render(<OrderCard order={preparingBooked} updating={false} {...handlers} />);
+
+    expect(screen.getByTestId('order-card-header').className).toContain('bg-order-band-assigned');
+    expect(screen.getByTestId('order-status-pill')).toHaveTextContent('PREPARING · RAPIDO');
+    const rapidoStrip = screen.getByRole('button', { name: /Rapido booked/i });
+    expect(rapidoStrip.className).toContain('bg-order-strip-assigned');
+    fireEvent.click(rapidoStrip);
+    expect(screen.getByText('No in-app rider — handled via Rapido.')).toBeInTheDocument();
+
+    const readyBooked = makeOrder({
+      order_status: 'ready',
+      rider_id: null,
+      rapido_booked_at: '2026-12-25T10:00:00.000Z',
+    });
+    rerender(<OrderCard order={readyBooked} updating={false} {...handlers} />);
+    expect(screen.getByTestId('order-card-header').className).toContain('bg-order-band-assigned');
+    expect(screen.getByTestId('order-status-pill')).toHaveTextContent('READY · RAPIDO');
+    expect(screen.queryByRole('button', { name: /^Dispatch$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Bill$/i })).toBeInTheDocument();
+
+    const ofdBooked = makeOrder({
+      order_status: 'out_for_delivery',
+      rider_id: null,
+      rapido_booked_at: '2026-12-25T10:00:00.000Z',
+      pickup_otp_verified_at: '2026-12-25T10:05:00.000Z',
+      manual_dispatch: true,
+    });
+    rerender(<OrderCard order={ofdBooked} updating={false} {...handlers} />);
+    expect(screen.getByTestId('order-card-header').className).toContain('bg-order-band-dispatched');
+    expect(screen.getByTestId('order-card-header')).toHaveTextContent('Dispatch');
+    expect(screen.getByTestId('order-card-header')).toHaveTextContent('Rapido');
+    expect(screen.getByTestId('ofd-rider-status')).toHaveTextContent('Rapido • Out for Delivery');
+    expect(screen.getByRole('button', { name: /^Delivered$/i })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /^Override$/i })).not.toBeInTheDocument();
   });
 });

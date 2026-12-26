@@ -86,9 +86,9 @@ test.describe('Owner dispatch queue latency @smoke', () => {
       expect(heldCount).toBe(1);
 
       // With GET /api/admin/dashboard-snapshot held open, Manual dispatch must not queue behind it.
-      await card.getByRole('button', { name: /Manual dispatch/i }).click();
+      await card.getByRole('button', { name: /^Dispatch$/i }).click();
       await expect(
-        ownerPage.getByText('Manual dispatch recorded - no rider assigned')
+        ownerPage.getByText('Dispatch recorded - no rider assigned')
       ).toBeVisible({ timeout: 2_500 });
 
       await expect

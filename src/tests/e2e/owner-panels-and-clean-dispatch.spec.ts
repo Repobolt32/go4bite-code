@@ -87,7 +87,11 @@ test.describe('Owner panels and clean dispatch (#159)', () => {
       const pickupPanel = card.getByTestId('pickup-code-panel');
       await expect(pickupPanel).toBeVisible({ timeout: 20_000 });
       await expect(pickupPanel).toContainText(pickupCode);
-      await expect(card).toContainText(`${rider.name} — ${rider.phone}`);
+      // The assigned rider bar is collapsed by default; expanding shows the
+      // rider's name and phone from the GET lookup.
+      await card.getByRole('button', { name: /Assigned/i }).click();
+      await expect(card.getByText(rider.name, { exact: true })).toBeVisible();
+      await expect(card.getByRole('link', { name: rider.phone })).toBeVisible();
 
       const expectedGetPaths = [
         '/api/admin/dashboard-snapshot',
@@ -120,9 +124,9 @@ test.describe('Owner panels and clean dispatch (#159)', () => {
       expect(nextActionPosts).toHaveLength(0);
 
       // Clean manual dispatch must succeed and show toast within 2.5s.
-      await card.getByRole('button', { name: /Manual dispatch/i }).click();
+      await card.getByRole('button', { name: /^Dispatch$/i }).click();
       await expect(
-        ownerPage.getByText('Manual dispatch recorded with the assigned rider'),
+        ownerPage.getByText('Dispatch recorded with the assigned rider'),
       ).toBeVisible({ timeout: 2_500 });
 
       await expect

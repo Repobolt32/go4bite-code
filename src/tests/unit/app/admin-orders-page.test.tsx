@@ -23,7 +23,6 @@ vi.mock('@/lib/cancelledOrdersRead', async () => {
     readCancelledOrders: mocks.readCancelledOrders,
   };
 });
-
 vi.mock('@/lib/completedOrdersRead', async () => {
   const actual = await vi.importActual<typeof import('@/lib/completedOrdersRead')>(
     '@/lib/completedOrdersRead',
@@ -36,6 +35,7 @@ vi.mock('@/lib/completedOrdersRead', async () => {
 
 import AdminOrdersPage from '@/app/admin/orders/page';
 import { OWNER_ORDER_COLUMNS } from '@/lib/ownerOrderColumns';
+import { ACTIVE_ORDER_STATUSES } from '@/lib/ownerOrdersRead';
 import { CANCEL_FREE_WINDOW_SECONDS } from '@/lib/cancellation';
 
 class RedirectError extends Error {
@@ -66,7 +66,7 @@ function createDeferred<T>() {
 function createQueryRecorder(result: QueryResult | Promise<QueryResult>): QueryRecorder {
   const calls: QueryCall[] = [];
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'or', 'order', 'limit', 'single']) {
+  for (const method of ['select', 'eq', 'in', 'is', 'or', 'order', 'limit', 'single']) {
     builder[method] = (...args: unknown[]) => {
       calls.push([method, ...args]);
       return builder;
@@ -95,25 +95,34 @@ async function flushUntil(predicate: () => boolean, maxTicks = 50) {
   }
 }
 
-function capturedProps() {
-  expect(mocks.ownerClient).toHaveBeenCalled();
-  return mocks.ownerClient.mock.calls[0][0] as {
-    initialOrders: Array<{ id: string; items: unknown }>;
-    initialOnlineStatus: boolean;
-    initialCancelledData?: {
-      orders: Array<{ id: string }>;
-      linkedOrder: { id: string } | null;
-      highlightedId: string | null;
-      query: string;
-    };
-    initialCompletedData?: {
-      orders: Array<{ id: string }>;
-      query: string;
-      page: number;
-      nextPage: number | null;
-    };
+interface CapturedProps {
+  initialOrders: Array<{ id: string; items: unknown }>;
+  initialOnlineStatus: boolean;
+  initialCancelledData?: {
+    orders: Array<{ id: string }>;
+    linkedOrder: { id: string } | null;
+    highlightedId: string | null;
+    query: string;
+    page?: number;
+    nextPage?: number | null;
   };
+  [key: string]: unknown;
 }
+
+function capturedProps(): CapturedProps {
+  expect(mocks.ownerClient).toHaveBeenCalled();
+  return mocks.ownerClient.mock.calls[0][0] as CapturedProps;
+}
+
+const emptyCancelledPage = {
+  orders: [],
+  linkedOrder: null,
+  highlightedId: null,
+  returns: {},
+  query: '',
+  page: 1,
+  nextPage: null,
+};
 
 describe('/admin/orders page data loader', () => {
   beforeEach(() => {
@@ -126,15 +135,7 @@ describe('/admin/orders page data loader', () => {
     mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
     mocks.readCancelledOrders.mockResolvedValue({
       success: true,
-      data: {
-        orders: [],
-        linkedOrder: null,
-        highlightedId: null,
-        returns: {},
-        query: '',
-        page: 1,
-        nextPage: null,
-      },
+      data: emptyCancelledPage,
     });
     mocks.readCompletedOrders.mockResolvedValue({
       success: true,
@@ -161,6 +162,7 @@ describe('/admin/orders page data loader', () => {
 
     expect(mocks.redirect).toHaveBeenCalledWith('/admin/login');
     expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.readCancelledOrders).not.toHaveBeenCalled();
   });
 
   it('redirects a non-admin session to login before any data query', async () => {
@@ -174,7 +176,7 @@ describe('/admin/orders page data loader', () => {
     expect(mocks.from).not.toHaveBeenCalled();
   });
 
-  it('runs auth first and queries orders and the delivery setting concurrently after auth', async () => {
+  it('runs auth first and queries active orders and the delivery setting concurrently after auth', async () => {
     const auth = createDeferred<{ success: boolean; session?: { role: string } }>();
     mocks.verifyAdminSession.mockReturnValue(auth.promise);
 
@@ -229,11 +231,11 @@ describe('/admin/orders page data loader', () => {
     expect(capturedProps().initialOnlineStatus).toBe(false);
   });
 
-  it('returns the same filtered, ordered orders and delivery status, with the same DB payloads', async () => {
+  it('SSR-loads active-only non-deleted orders with the release filter and same DB payloads', async () => {
     const nowMs = Date.now();
     const windowMs = CANCEL_FREE_WINDOW_SECONDS * 1000;
     const createdAscending = {
-      delivered: new Date(nowMs - windowMs - 120_000).toISOString(),
+      preparing: new Date(nowMs - windowMs - 120_000).toISOString(),
       released: new Date(nowMs - windowMs - 60_000).toISOString(),
       held: new Date(nowMs - Math.floor(windowMs / 2)).toISOString(),
     };
@@ -253,10 +255,10 @@ describe('/admin/orders page data loader', () => {
         items: '[]',
       },
       {
-        id: 'ord-delivered',
-        order_status: 'delivered',
+        id: 'ord-preparing',
+        order_status: 'preparing',
         payment_method: 'cod',
-        created_at: createdAscending.delivered,
+        created_at: createdAscending.preparing,
         customer_name: 'Asha',
         items: '[{"name":"Dosa","quantity":2,"price":80}]',
       },
@@ -280,11 +282,11 @@ describe('/admin/orders page data loader', () => {
     expect(props.initialOnlineStatus).toBe(false);
     const expectedIds =
       CANCEL_FREE_WINDOW_SECONDS > 0
-        ? ['ord-confirmed-released', 'ord-delivered']
-        : ['ord-confirmed-held', 'ord-confirmed-released', 'ord-delivered'];
+        ? ['ord-confirmed-released', 'ord-preparing']
+        : ['ord-confirmed-held', 'ord-confirmed-released', 'ord-preparing'];
     expect(props.initialOrders.map((order) => order.id)).toEqual(expectedIds);
-    const deliveredOrder = props.initialOrders.find((order) => order.id === 'ord-delivered');
-    expect(deliveredOrder?.items).toEqual([{ name: 'Dosa', quantity: 2, price: 80 }]);
+    const preparingOrder = props.initialOrders.find((order) => order.id === 'ord-preparing');
+    expect(preparingOrder?.items).toEqual([{ name: 'Dosa', quantity: 2, price: 80 }]);
 
     expect(mocks.from).toHaveBeenCalledTimes(2);
     expect(new Set(mocks.from.mock.calls.map((call) => call[0]))).toEqual(
@@ -294,6 +296,8 @@ describe('/admin/orders page data loader', () => {
     const ordersQuery = queries.get('orders');
     expect(ordersQuery).toBeDefined();
     expect(ordersQuery!.calls).toContainEqual(['select', OWNER_ORDER_COLUMNS]);
+    expect(ordersQuery!.calls).toContainEqual(['in', 'order_status', ACTIVE_ORDER_STATUSES]);
+    expect(ordersQuery!.calls).toContainEqual(['is', 'deleted_at', null]);
     expect(ordersQuery!.calls).toContainEqual(['order', 'created_at', { ascending: false }]);
     expect(ordersQuery!.calls).toContainEqual(['limit', 50]);
     expect(ordersQuery!.calls.some((call) => call[0] === 'or')).toBe(false);
@@ -305,12 +309,12 @@ describe('/admin/orders page data loader', () => {
     expect(settingsQuery!.calls).toContainEqual(['single']);
   });
 
-  it('applies the sanitized search clause and keeps the newest-first 50-row window', async () => {
+  it('applies the sanitized active search clause and keeps the newest-first 50-row active window', async () => {
     const queries = new Map<string, QueryRecorder>();
     mocks.from.mockImplementation((table: string) => {
       const result =
         table === 'orders'
-          ? { data: [{ id: 'ord-search', order_status: 'delivered', items: '[]' }], error: null }
+          ? { data: [{ id: 'ord-search', order_status: 'preparing', items: '[]' }], error: null }
           : { data: { delivery_enabled: true }, error: null };
       const query = createQueryRecorder(result);
       queries.set(table, query);
@@ -331,8 +335,18 @@ describe('/admin/orders page data loader', () => {
       'or',
       'customer_phone.ilike.%999744%,customer_name.ilike.%999744%,friendly_id.ilike.%999744%',
     ]);
+    expect(ordersQuery!.calls).toContainEqual(['in', 'order_status', ACTIVE_ORDER_STATUSES]);
+    expect(ordersQuery!.calls).toContainEqual(['is', 'deleted_at', null]);
     expect(ordersQuery!.calls).toContainEqual(['order', 'created_at', { ascending: false }]);
     expect(ordersQuery!.calls).toContainEqual(['limit', 50]);
+
+    // Active ?q= must not leak into the Cancelled section read.
+    expect(mocks.readCancelledOrders).toHaveBeenCalledWith({
+      query: undefined,
+      page: undefined,
+      order: undefined,
+      orderId: undefined,
+    });
   });
 
   it('logs search errors and falls back to online when delivery_enabled is absent', async () => {
@@ -355,15 +369,15 @@ describe('/admin/orders page data loader', () => {
     expect(capturedProps().initialOnlineStatus).toBe(true);
   });
 
-  it('SSR-loads initial cancelled page and deep-link params concurrently and passes initialCancelledData', async () => {
+  it('SSR-loads the Cancelled section from cancelled_q (separate from active q), page, order, and orderId', async () => {
     const cancelledPayload = {
       orders: [{ id: 'cancel-1' }],
       linkedOrder: { id: 'cancel-old' },
       highlightedId: 'cancel-old',
       returns: {},
-      query: 'Asha',
-      page: 1,
-      nextPage: null,
+      query: '987654',
+      page: 2,
+      nextPage: 3,
     };
     mocks.readCancelledOrders.mockResolvedValueOnce({
       success: true,
@@ -379,25 +393,33 @@ describe('/admin/orders page data loader', () => {
 
     const page = await AdminOrdersPage({
       searchParams: Promise.resolve({
-        q: 'Asha',
+        q: 'active-query',
+        cancelled_q: ' 987,(654 ',
         view: 'cancelled',
         order: 'G4B-005',
         orderId: 'cancel-old',
-        page: '1',
+        page: '2',
       }),
     });
     render(page);
 
     expect(mocks.readCancelledOrders).toHaveBeenCalledWith({
-      query: 'Asha',
-      page: '1',
+      query: '987654',
+      page: '2',
       order: 'G4B-005',
       orderId: 'cancel-old',
     });
-    expect(capturedProps().initialCancelledData).toEqual(cancelledPayload);
+    const props = capturedProps();
+    expect(props.initialCancelledData).toEqual(cancelledPayload);
+    expect(Object.keys(props).sort()).toEqual([
+      'initialCancelledData',
+      'initialOnlineStatus',
+      'initialOrders',
+    ]);
+    expect('initialCompletedData' in props).toBe(false);
   });
 
-  it('falls back to an empty cancelled page when readCancelledOrders fails', async () => {
+  it('defaults the Cancelled read to unresolved (no query) when only active q is set, and falls back to an empty cancelled page on error', async () => {
     mocks.readCancelledOrders.mockResolvedValueOnce({
       success: false,
       error: 'Could not load cancelled orders',
@@ -415,20 +437,24 @@ describe('/admin/orders page data loader', () => {
     });
     render(page);
 
+    expect(mocks.readCancelledOrders).toHaveBeenCalledWith({
+      query: undefined,
+      page: undefined,
+      order: undefined,
+      orderId: undefined,
+    });
     expect(capturedProps().initialCancelledData).toEqual({
       orders: [],
       linkedOrder: null,
       highlightedId: null,
       returns: {},
-      query: 'Asha',
+      query: '',
       page: 1,
       nextPage: null,
     });
-    expect(mocks.readCompletedOrders).not.toHaveBeenCalled();
-    expect(capturedProps().initialCompletedData).toBeUndefined();
   });
 
-  it('does not query completed orders SSR on default load or ?view=cancelled', async () => {
+  it('never SSR-reads All Orders on default, view=cancelled, legacy view=completed, or view=all', async () => {
     mocks.from.mockImplementation((table: string) => {
       const result =
         table === 'orders'
@@ -437,73 +463,24 @@ describe('/admin/orders page data loader', () => {
       return createQueryRecorder(result).builder;
     });
 
-    const page = await AdminOrdersPage({
-      searchParams: Promise.resolve({ view: 'cancelled', q: 'Asha' }),
-    });
-    render(page);
-
-    expect(mocks.readCompletedOrders).not.toHaveBeenCalled();
-    expect(capturedProps().initialCompletedData).toBeUndefined();
-  });
-
-  it('SSR-loads initial completed page concurrently when ?view=completed and passes initialCompletedData', async () => {
-    const completedPayload = {
-      orders: [{ id: 'del-1', friendly_id: 'ORD-009', auto_completed_at: null }],
-      query: 'Asha',
-      page: 2,
-      nextPage: null,
-    };
-    mocks.readCompletedOrders.mockResolvedValueOnce({
-      success: true,
-      data: completedPayload,
-    });
-    mocks.from.mockImplementation((table: string) => {
-      const result =
-        table === 'orders'
-          ? { data: [], error: null }
-          : { data: { delivery_enabled: true }, error: null };
-      return createQueryRecorder(result).builder;
-    });
-
-    const page = await AdminOrdersPage({
-      searchParams: Promise.resolve({
-        view: 'completed',
-        q: 'Asha',
-        page: '2',
-      }),
-    });
-    render(page);
-
-    expect(mocks.readCompletedOrders).toHaveBeenCalledWith({
-      query: 'Asha',
-      page: '2',
-    });
-    expect(capturedProps().initialCompletedData).toEqual(completedPayload);
-  });
-
-  it('falls back to an empty completed page when readCompletedOrders fails on ?view=completed', async () => {
-    mocks.readCompletedOrders.mockResolvedValueOnce({
-      success: false,
-      error: 'Could not load completed orders',
-    });
-    mocks.from.mockImplementation((table: string) => {
-      const result =
-        table === 'orders'
-          ? { data: [], error: null }
-          : { data: { delivery_enabled: true }, error: null };
-      return createQueryRecorder(result).builder;
-    });
-
-    const page = await AdminOrdersPage({
-      searchParams: Promise.resolve({ view: 'completed', q: 'Asha' }),
-    });
-    render(page);
-
-    expect(capturedProps().initialCompletedData).toEqual({
-      orders: [],
-      query: 'Asha',
-      page: 1,
-      nextPage: null,
-    });
+    for (const search of [
+      {},
+      { view: 'cancelled', cancelled_q: 'Asha' },
+      { view: 'completed', q: 'Asha', page: '2' },
+      { view: 'all', q: 'Asha', start: '2026-12-01', end: '2026-12-07', page: '2' },
+    ]) {
+      mocks.ownerClient.mockClear();
+      mocks.readCompletedOrders.mockClear();
+      const page = await AdminOrdersPage({ searchParams: Promise.resolve(search) });
+      render(page);
+      expect(mocks.readCompletedOrders).not.toHaveBeenCalled();
+      const props = capturedProps();
+      expect('initialCompletedData' in props).toBe(false);
+      expect(Object.keys(props).sort()).toEqual([
+        'initialCancelledData',
+        'initialOnlineStatus',
+        'initialOrders',
+      ]);
+    }
   });
 });

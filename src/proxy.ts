@@ -40,6 +40,15 @@ async function isAdminToken(token: string): Promise<boolean> {
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
+  // Rapido Drop Page: token-gated, never indexed, cached, or referrer-leaked.
+  if (pathname === '/drop' || pathname.startsWith('/drop/')) {
+    const response = NextResponse.next();
+    response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    response.headers.set('Cache-Control', 'no-store');
+    response.headers.set('Referrer-Policy', 'no-referrer');
+    return response;
+  }
+
   // 1. Only protect /admin routes
   if (pathname.startsWith('/admin')) {
     // Fast-path for E2E: skip auth entirely to remove flakiness in Playwright
@@ -95,5 +104,6 @@ export const config = {
      * - favicon.ico (favicon file)
      */
     '/admin/:path*',
+    '/drop/:path*',
   ],
 };

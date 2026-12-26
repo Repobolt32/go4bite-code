@@ -198,11 +198,19 @@ test.describe('Rider return handback and weekly settlement @smoke', () => {
     const riderContext = await newRiderContext(browser, rider);
     const riderPage = await riderContext.newPage();
     try {
-      await ownerPage.goto('/admin/orders');
+      await ownerPage.goto(
+        `/admin/orders?view=cancelled&cancelled_q=${encodeURIComponent(customerName)}`
+      );
       await expect(ownerPage.getByText('Owner Dashboard')).toBeVisible();
-      const ownerCard = ownerPage.locator('.glass-card', { hasText: customerName });
+      await expect(
+        ownerPage.getByRole('tab', { name: 'Cancelled', exact: true })
+      ).toHaveAttribute('aria-selected', 'true');
+      const ownerCard = ownerPage.locator(
+        `[data-testid="cancelled-order-card"][data-order-id="${orderId}"]`,
+      );
       await expect(ownerCard).toBeVisible({ timeout: 30_000 });
-      await expect(ownerCard.getByText('Return Code', { exact: true })).toBeVisible();
+      await expect(ownerCard).toHaveAttribute('data-case', '1');
+      await expect(ownerCard.getByText('Return Code:', { exact: true })).toBeVisible();
       const otpEl = ownerCard.locator('[data-testid="return-otp-code"]');
       await expect(otpEl).toHaveText(/^\d{4,10}$/, { timeout: 30_000 });
       const otp = ((await otpEl.textContent()) ?? '').trim();
@@ -243,13 +251,30 @@ test.describe('Rider return handback and weekly settlement @smoke', () => {
       expect(returned.confirmed_at).toBeTruthy();
       expect(returned.handed_back_at).toBeTruthy();
 
-      // Search scopes the list to this order so other live pending returns
-      // cannot affect the assertion: the resolved return is no longer offered.
+      // After the rider returns the food, the unresolved refund keeps the order
+      // in the Cancelled tab as a read-only Case 2 card (no handoff controls).
       await ownerPage.goto(`/admin/orders?q=${encodeURIComponent(customerName)}`);
       await expect(ownerPage.getByText('Owner Dashboard')).toBeVisible();
       await expect(ownerPage.locator('.glass-card', { hasText: customerName })).toHaveCount(0);
+      await expect(ownerPage.locator('#cancelled-orders-section')).toHaveCount(0);
       await expect(ownerPage.getByText(/Food Returns/)).toHaveCount(0);
-      await expect(ownerPage.locator('[data-testid="return-otp-code"]')).toHaveCount(0);
+      await ownerPage.goto(
+        `/admin/orders?view=cancelled&cancelled_q=${encodeURIComponent(customerName)}`
+      );
+      await expect(ownerPage.getByText('Owner Dashboard')).toBeVisible();
+      await expect(
+        ownerPage.getByRole('tab', { name: 'Cancelled', exact: true })
+      ).toHaveAttribute('aria-selected', 'true');
+      await expect(ownerPage.locator('#current-orders-section')).toHaveCount(0);
+      await expect(ownerPage.getByText(/Food Returns/)).toHaveCount(0);
+      const settledCard = ownerPage.locator(
+        `[data-testid="cancelled-order-card"][data-order-id="${orderId}"]`,
+      );
+      await expect(settledCard).toBeVisible({ timeout: 20_000 });
+      await expect(settledCard).toHaveAttribute('data-case', '2');
+      await expect(settledCard.getByTestId('cancelled-status-pill')).toHaveText('CANCELLED');
+      await expect(settledCard.getByTestId('cancelled-handoff-controls')).toHaveCount(0);
+      await expect(settledCard.locator('[data-testid="return-otp-code"]')).toHaveCount(0);
     } finally {
       await ownerContext.close();
       await riderContext.close();

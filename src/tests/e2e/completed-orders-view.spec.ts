@@ -7,7 +7,7 @@ import {
 import { e2eEnv } from './support/env';
 import { expect, newAdminContext, test } from './support/fixtures';
 
-test.describe('Completed orders view: status-scoped read, Auto-completed label, and ?q= search', () => {
+test.describe('All Orders view: status-scoped read, Auto-completed label, and ?q= search', () => {
   test('shows delivered orders outside the 50-newest live window with Auto-completed badge and server-side ?q= search', async ({
     browser,
     resources,
@@ -17,10 +17,11 @@ test.describe('Completed orders view: status-scoped read, Auto-completed label, 
     resources.customerPhones.push(sharedPhone);
 
     const restaurantId = await resolveRestaurantId();
+    const prefix = `E2E-COMP-${suffix}`;
     const targetAutoFriendlyId = `E2E-COMP-AUTO-${suffix}`;
-    const targetAutoCustomer = `E2E Completed Auto ${suffix}`;
+    const targetAutoCustomer = `${prefix} Auto`;
     const targetManualFriendlyId = `E2E-COMP-MAN-${suffix}`;
-    const targetManualCustomer = `E2E Completed Manual ${suffix}`;
+    const targetManualCustomer = `${prefix} Manual`;
     const nowMs = Date.now();
     const autoDeliveredAt = new Date(nowMs - 48 * 60 * 60 * 1000).toISOString();
     const manualDeliveredAt = new Date(nowMs - 47 * 60 * 60 * 1000).toISOString();
@@ -113,18 +114,18 @@ test.describe('Completed orders view: status-scoped read, Auto-completed label, 
     const ownerPage = await ownerContext.newPage();
 
     try {
-      // 1. Switch from default Orders view -> Completed tab (client fetch path).
-      await ownerPage.goto('/admin/orders');
+      // 1. Switch from default scoped Orders view -> All Orders tab (client fetch path).
+      await ownerPage.goto(`/admin/orders?q=${encodeURIComponent(prefix)}`);
       await expect(ownerPage.getByText('Owner Dashboard')).toBeVisible();
-      await ownerPage.getByRole('tab', { name: 'Completed', exact: true }).click();
-      await expect(ownerPage).toHaveURL(/\/admin\/orders\?view=completed$/);
-      await expect(ownerPage.getByTestId('completed-orders-section')).toBeVisible();
+      await ownerPage.getByRole('tab', { name: 'All Orders', exact: true }).click();
+      await expect(ownerPage).toHaveURL(/[?&]view=all/);
+      await expect(ownerPage.getByTestId('all-orders-section')).toBeVisible();
 
       const autoRow = ownerPage.locator(
-        `[data-testid="completed-order-row"][data-friendly-id="${targetAutoFriendlyId}"]`,
+        `[data-testid="all-orders-row"][data-friendly-id="${targetAutoFriendlyId}"]`,
       );
       const manualRow = ownerPage.locator(
-        `[data-testid="completed-order-row"][data-friendly-id="${targetManualFriendlyId}"]`,
+        `[data-testid="all-orders-row"][data-friendly-id="${targetManualFriendlyId}"]`,
       );
 
       await expect(autoRow).toBeVisible();
@@ -135,11 +136,11 @@ test.describe('Completed orders view: status-scoped read, Auto-completed label, 
       await expect(manualRow).toContainText(targetManualCustomer);
       await expect(manualRow.getByTestId('auto-completed-badge')).toHaveCount(0);
 
-      // 2. Direct SSR load with ?view=completed&q=... server-side search.
+      // 2. Direct load with ?view=all&q=... server-side search.
       await ownerPage.goto(
-        `/admin/orders?view=completed&q=${encodeURIComponent(targetAutoFriendlyId)}`,
+        `/admin/orders?view=all&q=${encodeURIComponent(targetAutoFriendlyId)}`,
       );
-      await expect(ownerPage.getByTestId('completed-orders-section')).toBeVisible();
+      await expect(ownerPage.getByTestId('all-orders-section')).toBeVisible();
       await expect(autoRow).toBeVisible();
       await expect(manualRow).toHaveCount(0);
     } finally {

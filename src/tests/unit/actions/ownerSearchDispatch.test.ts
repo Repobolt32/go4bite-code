@@ -87,7 +87,7 @@ describe('getOrdersForOwner query filter', () => {
   it('should apply the sanitized .or() clause when a query is given', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
     mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
+      select: () => ({ in: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }) }),
     });
 
     const result = await getOrdersForOwner(undefined, '999 ,(744');
@@ -101,7 +101,7 @@ describe('getOrdersForOwner query filter', () => {
   it('should not add any .or() clause without a query', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
     mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
+      select: () => ({ in: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }) }),
     });
 
     await getOrdersForOwner();
@@ -111,7 +111,7 @@ describe('getOrdersForOwner query filter', () => {
   it('should keep the status filter working alongside the query', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
     mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
+      select: () => ({ in: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }) }),
     });
 
     await getOrdersForOwner('ready', '999');

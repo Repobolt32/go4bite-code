@@ -21,6 +21,11 @@ function makeCompletedOrder(overrides: Partial<CompletedOrder> = {}): CompletedO
     total_amount: 200,
     payment_method: 'online',
     payment_status: 'paid',
+    refund_status: null,
+    refunded_amount: null,
+    cancelled_by: null,
+    cancellation_refund_amount: null,
+    cancellation_stage: null,
     rider_id: '22222222-2222-4222-8222-222222222222',
     rider_phone: '9111111111',
     manual_dispatch: false,
@@ -36,15 +41,17 @@ function makePage(overrides: Partial<CompletedOrdersPage> = {}): CompletedOrders
     query: '',
     page: 1,
     nextPage: null,
+    start: '2026-12-18',
+    end: '2026-12-24',
     ...overrides,
   };
 }
 
-describe('CompletedOrdersTable', () => {
-  it('renders loading state when loading initial completed orders', () => {
+describe('CompletedOrdersTable — All Orders read-only log (#201)', () => {
+  it('renders loading state while fetching All Orders', () => {
     render(<CompletedOrdersTable data={null} loading={true} />);
 
-    expect(screen.getByRole('status')).toHaveTextContent(/Loading completed orders/i);
+    expect(screen.getByRole('status')).toHaveTextContent(/Loading all orders/i);
   });
 
   it('renders error state with Retry button and invokes onRetry when clicked', () => {
@@ -53,30 +60,28 @@ describe('CompletedOrdersTable', () => {
       <CompletedOrdersTable
         data={null}
         loading={false}
-        error="Failed to load completed orders."
+        error="Failed to load all orders."
         onRetry={onRetry}
       />,
     );
 
-    expect(screen.getByText('Failed to load completed orders.')).toBeInTheDocument();
+    expect(screen.getByText('Failed to load all orders.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it('renders empty state when there are no completed orders', () => {
+  it('renders empty state when there are no orders in range', () => {
     render(<CompletedOrdersTable data={makePage({ orders: [] })} />);
 
-    expect(screen.getByText(/No completed orders/i)).toBeInTheDocument();
+    expect(screen.getByText(/No orders in this range/i)).toBeInTheDocument();
   });
 
-  it('renders delivered order columns, payment badges, tel: link, rider/dispatch info, and explicit Auto-completed badge only when auto_completed_at is non-null', () => {
+  it('renders delivered and settled cancelled rows read-only with honest payment/refund labels and Auto-completed signal', () => {
     const manualOrder = makeCompletedOrder({
       id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
       friendly_id: 'ORD-101',
       customer_name: 'Asha',
       customer_phone: '9876543210',
-      payment_method: 'online',
-      payment_status: 'paid',
       auto_completed_at: null,
       riders: { name: 'Ravi', phone: '9111111111' },
     });
@@ -97,60 +102,113 @@ describe('CompletedOrdersTable', () => {
       manual_dispatch: true,
       delivery_override_at: '2026-12-21T10:14:00.000Z',
     });
-    const unpaidOrder = makeCompletedOrder({
+    const cancelledRefunded = makeCompletedOrder({
       id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd3',
       friendly_id: 'ORD-103',
+      order_status: 'cancelled',
+      delivered_at: null,
       customer_name: 'Chitra',
       customer_phone: '9777766666',
+      total_amount: 310,
       payment_method: 'online',
+      payment_status: 'refunded',
+      refund_status: 'refunded',
+      refunded_amount: 310,
+      cancellation_refund_amount: 310,
+      cancelled_by: 'owner',
+      rider_id: null,
+      rider_phone: null,
+      riders: null,
+    });
+    const cancelledCod = makeCompletedOrder({
+      id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd4',
+      friendly_id: 'ORD-104',
+      order_status: 'cancelled',
+      delivered_at: null,
+      customer_name: 'Dev',
+      customer_phone: '9666655555',
+      total_amount: 150,
+      payment_method: 'cod',
       payment_status: 'pending',
-      auto_completed_at: null,
+      cancellation_refund_amount: 0,
+      cancelled_by: 'owner',
+      rider_id: null,
+      rider_phone: null,
+      riders: null,
     });
 
     render(
       <CompletedOrdersTable
-        data={makePage({ orders: [manualOrder, autoOrder, unpaidOrder] })}
+        data={makePage({ orders: [manualOrder, autoOrder, cancelledRefunded, cancelledCod] })}
       />,
     );
 
-    expect(
-      screen.getByRole('heading', { name: /Completed Orders \(3\)/i }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /All Orders \(4\)/i })).toBeInTheDocument();
+    expect(screen.getByTestId('all-orders-section')).toBeInTheDocument();
 
-    const rows = screen.getAllByTestId('completed-order-row');
-    expect(rows).toHaveLength(3);
+    const rows = screen.getAllByTestId('all-orders-row');
+    expect(rows).toHaveLength(4);
 
     const row1 = within(rows[0]);
     expect(row1.getByText('#ORD-101')).toBeInTheDocument();
     expect(row1.getByText('Asha')).toBeInTheDocument();
-    const phoneLink = row1.getByRole('link', { name: '9876543210' });
-    expect(phoneLink).toHaveAttribute('href', 'tel:9876543210');
+    expect(row1.getByText('9876543210')).toBeInTheDocument();
+    expect(row1.queryByRole('link', { name: '9876543210' })).not.toBeInTheDocument();
     expect(row1.getByText('2x Dosa, 1x Chai')).toBeInTheDocument();
     expect(row1.getByText('₹200')).toBeInTheDocument();
-    expect(row1.getByText('PAID')).toBeInTheDocument();
+    expect(row1.getByText('Paid online')).toBeInTheDocument();
     expect(row1.getByText(/Ravi/)).toBeInTheDocument();
     expect(row1.queryByText('Auto-completed')).not.toBeInTheDocument();
 
     const row2 = within(rows[1]);
-    expect(row2.getByText('#ORD-102')).toBeInTheDocument();
     expect(row2.getByText('Auto-completed')).toBeInTheDocument();
     expect(row2.getByText('COD')).toBeInTheDocument();
-    expect(row2.getByText(/Manual dispatch/i)).toBeInTheDocument();
+    expect(row2.getByText(/Dispatch/i)).toBeInTheDocument();
     expect(row2.getByText(/Owner override/i)).toBeInTheDocument();
 
     const row3 = within(rows[2]);
-    expect(row3.getByText('UNPAID')).toBeInTheDocument();
-    expect(row3.queryByText('Auto-completed')).not.toBeInTheDocument();
+    expect(row3.getByText('Cancelled')).toBeInTheDocument();
+    expect(row3.getByTestId('all-orders-refund-line')).toHaveTextContent(
+      'REFUNDED (₹310) • Paid online',
+    );
+
+    const row4 = within(rows[3]);
+    expect(row4.getByText('Cancelled')).toBeInTheDocument();
+    expect(row4.getByTestId('all-orders-refund-line')).toHaveTextContent(
+      'NO REFUND DUE (COD)',
+    );
+
+    // Read-only: no action buttons anywhere in the log.
+    expect(within(screen.getByTestId('all-orders-section')).queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('exposes search and date range controls and reflects empty search results', () => {
+    const onSearchValueChange = vi.fn();
+    const onRangeSelect = vi.fn();
+    render(
+      <CompletedOrdersTable
+        data={makePage({ orders: [], query: 'zzz' })}
+        searchValue="zzz"
+        onSearchValueChange={onSearchValueChange}
+        range={{ start: '2026-12-18', end: '2026-12-24' }}
+        onRangeSelect={onRangeSelect}
+      />,
+    );
+
+    const input = screen.getByTestId('all-orders-search-input');
+    expect(input).toHaveValue('zzz');
+    fireEvent.click(screen.getByTestId('all-orders-search-clear'));
+    expect(onSearchValueChange).toHaveBeenCalledWith('');
+
+    expect(screen.getByTestId('report-range-trigger')).toBeInTheDocument();
+    expect(screen.getByText('No orders in this range')).toBeInTheDocument();
+    expect(screen.getByText(/No orders match/i)).toBeInTheDocument();
   });
 
   it('renders Load more when nextPage is present and handles loading/error states', () => {
     const onLoadMore = vi.fn();
     const { rerender } = render(
-      <CompletedOrdersTable
-        data={makePage({ nextPage: 2 })}
-        onLoadMore={onLoadMore}
-      />,
+      <CompletedOrdersTable data={makePage({ nextPage: 2 })} onLoadMore={onLoadMore} />,
     );
 
     const loadMoreBtn = screen.getByRole('button', { name: /Load more/i });
@@ -162,11 +220,11 @@ describe('CompletedOrdersTable', () => {
         data={makePage({ nextPage: 2 })}
         onLoadMore={onLoadMore}
         loadingMore={true}
-        loadMoreError="Failed to load more completed orders."
+        loadMoreError="Failed to load more orders."
       />,
     );
 
     expect(screen.getByRole('button', { name: /Loading/i })).toBeDisabled();
-    expect(screen.getByText('Failed to load more completed orders.')).toBeInTheDocument();
+    expect(screen.getByText('Failed to load more orders.')).toBeInTheDocument();
   });
 });

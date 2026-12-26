@@ -168,7 +168,7 @@ describe('OwnerDashboardClient lost-batch alerts', () => {
 
     expect(await screen.findByText(/Solo ₹34\+₹39 → Trip ₹65/)).toBeDefined();
     expect(mocks.fetchMock).toHaveBeenCalledWith(
-      '/api/admin/dashboard-snapshot?includeOrders=0&includeUsage=1',
+      '/api/admin/dashboard-snapshot?includeOrders=0&includeReturns=0&includeUsage=1',
       expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
     );
     expect(mocks.mockGetLostBatchAlerts).not.toHaveBeenCalled();
