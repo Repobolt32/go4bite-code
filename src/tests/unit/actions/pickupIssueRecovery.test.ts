@@ -56,7 +56,7 @@ function makeChain(result: unknown) {
   return chain;
 }
 
-function installDb(order: unknown, members: unknown[] = []) {
+function installDb(order: unknown, members: unknown[] = [], codes: unknown[] = []) {
   mocks.from.mockImplementation((table: string) => {
     if (table === 'orders') {
       return {
@@ -70,7 +70,15 @@ function installDb(order: unknown, members: unknown[] = []) {
     }
     if (table === 'order_pickup_codes') {
       return {
-        select: () => makeChain({ data: [], error: null }),
+        select: () => ({
+          in: (_column: string, values: string[]) =>
+            Promise.resolve({
+              data: codes.filter((row) =>
+                values.includes((row as { order_id: string }).order_id),
+              ),
+              error: null,
+            }),
+        }),
       };
     }
     throw new Error(`unexpected table: ${table}`);
@@ -190,6 +198,210 @@ describe('reportPickupIssue', () => {
     });
     expect(res.data).toMatchObject({ survivorOrderId: SURVIVOR, batchDeleted: true });
     expect(mocks.revalidatePath).toHaveBeenCalledWith(`/track/order/${SURVIVOR}`);
+  });
+
+  it('computes solo survival metrics from the collected sibling during post-pickup separation and ignores its closed pickup code', async () => {
+    installDb(
+      { ...heldReadyOrder, batch_id: BATCH },
+      [
+        {
+          id: SURVIVOR,
+          order_status: 'out_for_delivery',
+          distance_km: 5,
+          lat: 24.8,
+          lng: 85.02,
+          rider_peak_pay: 15,
+          pickup_otp_verified_at: '2026-12-28T10:05:00.000Z',
+          rider_started_at: '2026-12-28T10:05:00.000Z',
+        },
+        {
+          id: ORDER,
+          order_status: 'ready',
+          distance_km: 1.5,
+          lat: 24.79,
+          lng: 85.01,
+          rider_peak_pay: 10,
+          pickup_otp_verified_at: null,
+          rider_started_at: null,
+        },
+      ],
+      [{ order_id: SURVIVOR, closed_at: '2026-12-28T10:05:00.000Z' }],
+    );
+    mocks.rpc.mockResolvedValueOnce({
+      data: [{
+        ok: true,
+        reason: 'separated',
+        released_order_id: ORDER,
+        survivor_order_id: SURVIVOR,
+        batch_deleted: true,
+      }],
+      error: null,
+    });
+
+    const res = await reportPickupIssue('rider-tok', ORDER, RIDER);
+
+    expect(res.success).toBe(true);
+    expect(mocks.soloMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: SURVIVOR,
+        order_status: 'out_for_delivery',
+        rider_peak_pay: 15,
+      }),
+    );
+    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue', {
+      p_order_id: ORDER,
+      p_rider_id: RIDER,
+      p_survivor_earning: 45,
+      p_survivor_base_pay: 20,
+      p_survivor_return_pay: 5,
+      p_survivor_duration_seconds: 480,
+      p_survivor_eta_minutes: 8,
+    });
+    expect(res.data).toMatchObject({
+      releasedOrderId: ORDER,
+      survivorOrderId: SURVIVOR,
+      batchDeleted: true,
+      reason: 'separated',
+    });
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(`/track/order/${SURVIVOR}`);
+  });
+
+  it('does not compute survivor metrics when a non-collected sibling has uncertain pickup progress', async () => {
+    installDb(
+      { ...heldReadyOrder, batch_id: BATCH },
+      [
+        {
+          id: SURVIVOR,
+          order_status: 'ready',
+          distance_km: 5,
+          lat: 24.8,
+          lng: 85.02,
+          rider_peak_pay: 15,
+          pickup_otp_verified_at: '2026-12-28T10:05:00.000Z',
+          rider_started_at: null,
+        },
+        {
+          id: ORDER,
+          order_status: 'ready',
+          distance_km: 1.5,
+          lat: 24.79,
+          lng: 85.01,
+          rider_peak_pay: 10,
+          pickup_otp_verified_at: null,
+          rider_started_at: null,
+        },
+      ],
+    );
+    mocks.rpc.mockResolvedValueOnce({
+      data: [{ ok: false, reason: 'pickup_started', released_order_id: null, survivor_order_id: null, batch_deleted: false }],
+      error: null,
+    });
+
+    const res = await reportPickupIssue('rider-tok', ORDER, RIDER);
+
+    expect(res.success).toBe(false);
+    expect(res.refresh).toBe(true);
+    expect(mocks.soloMetrics).not.toHaveBeenCalled();
+    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue', {
+      p_order_id: ORDER,
+      p_rider_id: RIDER,
+      p_survivor_earning: null,
+      p_survivor_base_pay: null,
+      p_survivor_return_pay: null,
+      p_survivor_duration_seconds: null,
+      p_survivor_eta_minutes: null,
+    });
+  });
+
+  it('does not compute survivor metrics when the reported parcel has a closed pickup code', async () => {
+    installDb(
+      { ...heldReadyOrder, batch_id: BATCH },
+      [
+        {
+          id: SURVIVOR,
+          order_status: 'out_for_delivery',
+          distance_km: 5,
+          lat: 24.8,
+          lng: 85.02,
+          rider_peak_pay: 15,
+          pickup_otp_verified_at: '2026-12-28T10:05:00.000Z',
+          rider_started_at: '2026-12-28T10:05:00.000Z',
+        },
+        {
+          id: ORDER,
+          order_status: 'ready',
+          distance_km: 1.5,
+          lat: 24.79,
+          lng: 85.01,
+          rider_peak_pay: 10,
+          pickup_otp_verified_at: null,
+          rider_started_at: null,
+        },
+      ],
+      [{ order_id: ORDER, closed_at: '2026-12-28T10:05:00.000Z' }],
+    );
+    mocks.rpc.mockResolvedValueOnce({
+      data: [{ ok: false, reason: 'pickup_started', released_order_id: null, survivor_order_id: null, batch_deleted: false }],
+      error: null,
+    });
+
+    const res = await reportPickupIssue('rider-tok', ORDER, RIDER);
+
+    expect(res.success).toBe(false);
+    expect(res.refresh).toBe(true);
+    expect(mocks.soloMetrics).not.toHaveBeenCalled();
+  });
+
+  it('does not compute survivor metrics when more than one sibling is already collected', async () => {
+    installDb(
+      { ...heldReadyOrder, batch_id: BATCH },
+      [
+        {
+          id: SURVIVOR,
+          order_status: 'out_for_delivery',
+          distance_km: 5,
+          lat: 24.8,
+          lng: 85.02,
+          rider_peak_pay: 15,
+          pickup_otp_verified_at: '2026-12-28T10:05:00.000Z',
+          rider_started_at: '2026-12-28T10:05:00.000Z',
+        },
+        {
+          id: OTHER_RIDER,
+          order_status: 'out_for_delivery',
+          distance_km: 4,
+          lat: 24.81,
+          lng: 85.03,
+          rider_peak_pay: 5,
+          pickup_otp_verified_at: '2026-12-28T10:06:00.000Z',
+          rider_started_at: '2026-12-28T10:06:00.000Z',
+        },
+        {
+          id: ORDER,
+          order_status: 'ready',
+          distance_km: 1.5,
+          lat: 24.79,
+          lng: 85.01,
+          rider_peak_pay: 10,
+          pickup_otp_verified_at: null,
+          rider_started_at: null,
+        },
+      ],
+    );
+    mocks.rpc.mockResolvedValueOnce({
+      data: [{ ok: false, reason: 'conflict', released_order_id: null, survivor_order_id: null, batch_deleted: false }],
+      error: null,
+    });
+
+    const res = await reportPickupIssue('rider-tok', ORDER, RIDER);
+
+    expect(res.success).toBe(false);
+    expect(res.refresh).toBe(true);
+    expect(mocks.soloMetrics).not.toHaveBeenCalled();
+    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue', expect.objectContaining({
+      p_survivor_earning: null,
+      p_survivor_return_pay: null,
+    }));
   });
 
   it.each([

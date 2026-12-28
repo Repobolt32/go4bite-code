@@ -49,11 +49,11 @@ function makeOrder(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function renderTerminal(
+function makeTerminal(
   activeOrders: ReturnType<typeof makeOrder>[],
   props: Partial<React.ComponentProps<typeof TerminalView>> = {},
 ) {
-  return render(
+  return (
     <TerminalView
       riderId="rider-1"
       sessionToken="rider-tok"
@@ -67,8 +67,15 @@ function renderTerminal(
       onDelivered={vi.fn().mockResolvedValue({ success: true })}
       onAcceptBroadcast={vi.fn()}
       {...props}
-    />,
+    />
   );
+}
+
+function renderTerminal(
+  activeOrders: ReturnType<typeof makeOrder>[],
+  props: Partial<React.ComponentProps<typeof TerminalView>> = {},
+) {
+  return render(makeTerminal(activeOrders, props));
 }
 
 beforeEach(() => {
@@ -126,5 +133,110 @@ describe('TerminalView cannot-collect pickup issue action', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/already collected or out for delivery/i);
     expect(routerMocks.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers cannot-collect only on the uncollected ready stop after partial pickup, then renders the survivor solo after refresh', async () => {
+    const onPickupIssueReported = vi.fn();
+    const { rerender } = renderTerminal(
+      [
+        makeOrder({
+          id: 'stop-1',
+          batch_id: 'batch-1',
+          batch_index: 1,
+          order_status: 'out_for_delivery',
+          pickup_otp_verified_at: '2026-12-28T10:05:00.000Z',
+          rider_started_at: '2026-12-28T10:05:00.000Z',
+        }),
+        makeOrder({
+          id: 'stop-2',
+          batch_id: 'batch-1',
+          batch_index: 2,
+          order_status: 'ready',
+        }),
+      ],
+      { onPickupIssueReported },
+    );
+
+    expect(screen.getByText('Batch Trip · 2 stops')).toBeInTheDocument();
+    expect(screen.queryByTestId('report-pickup-issue-stop-1')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('report-pickup-issue-stop-2'));
+    await waitFor(() => {
+      expect(actionMocks.reportPickupIssue).toHaveBeenCalledWith(
+        'rider-tok',
+        'stop-2',
+        'rider-1',
+      );
+    });
+    await waitFor(() => {
+      expect(onPickupIssueReported).toHaveBeenCalledTimes(1);
+      expect(routerMocks.refresh).toHaveBeenCalledTimes(1);
+    });
+
+    // Refresh/disconnect after separation: the server returns only the collected
+    // survivor, unbatched and out for delivery.
+    rerender(
+      makeTerminal(
+        [
+          makeOrder({
+            id: 'stop-1',
+            friendly_id: 'FR-101',
+            order_status: 'out_for_delivery',
+            pickup_otp_verified_at: '2026-12-28T10:05:00.000Z',
+            rider_started_at: '2026-12-28T10:05:00.000Z',
+            batch_id: null,
+            batch_index: null,
+            lat: 19.2,
+            lng: 72.9,
+            rider_earning: 90,
+          }),
+        ],
+        { onPickupIssueReported },
+      ),
+    );
+    expect(screen.queryByText(/Batch Trip/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Stop \d of \d/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Active Delivery')).toBeInTheDocument();
+    expect(screen.queryByTestId('report-pickup-issue-stop-1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('report-pickup-issue-stop-2')).not.toBeInTheDocument();
+  });
+
+  it('renders a separated collected survivor as a normal solo trip with navigation and delivery controls', async () => {
+    const onDelivered = vi.fn().mockResolvedValue({ success: true });
+    renderTerminal(
+      [
+        makeOrder({
+          id: 'stop-2',
+          friendly_id: 'FR-102',
+          order_status: 'out_for_delivery',
+          pickup_otp_verified_at: '2026-12-28T10:05:00.000Z',
+          rider_started_at: '2026-12-28T10:05:00.000Z',
+          batch_id: null,
+          batch_index: null,
+          lat: 19.2,
+          lng: 72.9,
+          rider_earning: 90,
+        }),
+      ],
+      { onDelivered },
+    );
+
+    expect(screen.getByText('Active Delivery')).toBeInTheDocument();
+    expect(screen.queryByText(/Batch Trip/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Stop \d of \d/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('unbatched-pair-card')).not.toBeInTheDocument();
+
+    expect(screen.getByRole('link', { name: /Navigate/i })).toHaveAttribute(
+      'href',
+      'https://www.google.com/maps/dir/?api=1&destination=19.2,72.9&travelmode=driving',
+    );
+
+    const delivered = screen.getByRole('button', { name: /Delivered/i });
+    expect(delivered).toBeEnabled();
+    fireEvent.click(delivered);
+    expect(await screen.findByText(/Confirm Delivery/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Yes, Delivered/i }));
+    await waitFor(() => {
+      expect(onDelivered).toHaveBeenCalledWith('stop-2', undefined);
+    });
   });
 });
