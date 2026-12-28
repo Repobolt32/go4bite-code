@@ -19,10 +19,4 @@ describe('no per-pair Google loops (BUG-061)', () => {
   it('rider advisory sweep contains no pairwise Google call (expected fail until B5)', () => {
     expect(riderOffersBody).not.toMatch(/getGoogleMapsRouteData\s*\(/);
   });
-
-  it('rider automatic second-order offer path resolves routes through the cached/estimated leg resolver', () => {
-    expect(riderOffersBody).not.toMatch(/getGoogleMapsRouteMatrixData\s*\(/);
-    expect(riderOffersBody).not.toMatch(/getGoogleMapsTripRouteData\s*\(/);
-    expect(riderOffersBody).toMatch(/resolveCachedOrEstimatedLeg/);
-  });
 });

@@ -141,6 +141,7 @@ import {
   getRiderPendingReturns,
   getUnassignedOrders,
   getOffersForRider,
+  acceptSecondOrderOffer,
   rejectOffer,
   OFFER_REJECT_COOLDOWN_SECONDS,
   getRider24HHistory,
@@ -651,6 +652,42 @@ describe('riderActions', () => {
       expect((result as unknown as AcceptOrderSuccess).distanceKm).toBe(5.2);
       // unified payout for 5.2 km: Math.round(12 × 5.2) = 62
       expect((result as unknown as AcceptOrderSuccess).earning).toBe(62);
+    });
+
+    it('stamps rider_accepted_at from the DB clock for consistent trip-start suppression', async () => {
+      mocks.mockRpc.mockImplementation(async (fn: string) => {
+        if (fn === 'db_now') return { data: '2030-01-02T03:04:05.000Z', error: null };
+        return { error: null };
+      });
+      const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01 };
+      const mockRider = { phone: '8888888888' };
+      const updateMock = vi.fn(() => ({
+        eq: () => ({
+          is: () => ({
+            is: () => ({
+              is: () => ({
+                in: () => ({
+                  select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+                }),
+              }),
+            }),
+          }),
+        }),
+      }));
+
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: null, error: null }) }) }) }) })
+        .mockReturnValueOnce({ update: updateMock });
+
+      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
+
+      expect(result.success).toBe(true);
+      expect(updateMock).toHaveBeenCalledWith(
+        expect.objectContaining({ rider_accepted_at: '2030-01-02T03:04:05.000Z' }),
+      );
     });
 
     it('uses the non-default rider payout config when computing accept earning, never the customer delivery fee', async () => {
@@ -3074,8 +3111,166 @@ describe('riderActions', () => {
     });
   });
 
+  // ─── acceptSecondOrderOffer ────────────────────────────────────
+  describe('acceptSecondOrderOffer', () => {
+    const ACTIVE_ID = 'aaaaaaaa-0000-0000-0000-000000000001';
+    const CANDIDATE_ID = 'cccccccc-0000-0000-0000-000000000002';
+    const FULL_PAYOUT_CONFIG = {
+      flatUpTo2Km: 20,
+      perKmAbove2: 12,
+      returnPayEnabled: false,
+      returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    };
+    const LOCATION_UPDATED_AT = new Date(Date.now() - 5000).toISOString();
+    const riderRow = () => ({
+      phone: '9999999999',
+      is_online: true,
+      is_active: true,
+      outstanding_penalty_debt: 0,
+      order_returns: [],
+      current_location: { lat: 24.79, lng: 85.01 },
+      location_updated_at: LOCATION_UPDATED_AT,
+    });
+    const activeRows = () => [{
+      id: ACTIVE_ID, order_status: 'ready', rider_id: VALID_RIDER_ID,
+      restaurant_id: 'rest-1', batch_id: null, lat: 24.793, lng: 85.02,
+      distance_km: 1.0, duration_seconds: 180,
+      prep_deadline: '2099-01-01T00:00:00.000Z',
+      accepted_at: '2026-01-01T00:00:00.000Z',
+      rider_accepted_at: '2026-01-01T00:01:00.000Z',
+      created_at: '2026-01-01T00:00:00.000Z', eta_minutes: 30,
+      rider_earning: 30, rider_peak_pay: 0, rapido_booked_at: null,
+      pickup_otp_verified_at: null, rider_started_at: null, food_ready_at: null,
+    }];
+    const candidateRow = () => ({
+      id: CANDIDATE_ID, order_status: 'ready', rider_id: null,
+      restaurant_id: 'rest-1', batch_id: null, lat: 24.795, lng: 85.02,
+      distance_km: 1.5, duration_seconds: 240,
+      prep_deadline: '2099-01-01T00:00:00.000Z',
+      accepted_at: null,
+      created_at: '2026-01-01T00:00:00.000Z', eta_minutes: 30,
+      rider_earning: null, rider_peak_pay: 0, rapido_booked_at: null,
+      pickup_otp_verified_at: null, rider_started_at: null, food_ready_at: null,
+    });
+
+    const programGetOffers = () => {
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: riderRow(), error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: activeRows(), error: null }) }) }) }) })
+        .mockReturnValueOnce(mockCandidateQuery([candidateRow()]))
+        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) })
+        .mockReturnValueOnce({ select: () => ({ in: () => Promise.resolve({ data: [], error: null }) }) });
+    };
+
+    const programAccept = () => {
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: riderRow(), error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: activeRows(), error: null }) }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: candidateRow(), error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) })
+        .mockReturnValueOnce({ select: () => ({ in: () => Promise.resolve({ data: [], error: null }) }) });
+    };
+
+    it('recomputes and sends the full quote snapshot to accept_second_order_batch_v2 without Google route calls', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce(FULL_PAYOUT_CONFIG);
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce(FULL_PAYOUT_CONFIG);
+      const dbNowIso = new Date().toISOString();
+      mocks.mockRpc.mockImplementation(async (fn: string) => {
+        if (fn === 'db_now') return { data: dbNowIso, error: null };
+        if (fn === 'accept_second_order_batch_v2') {
+          return {
+            data: [{
+              accepted: true,
+              batch_id: 'batch-1',
+              order_ids: [ACTIVE_ID, CANDIDATE_ID],
+              stop_order: [ACTIVE_ID, CANDIDATE_ID],
+              reason: 'accepted',
+            }],
+            error: null,
+          };
+        }
+        return { error: null };
+      });
+
+      programGetOffers();
+      const offerRes = await getOffersForRider('valid_token');
+      expect(offerRes.secondOrderOffer).not.toBeNull();
+      const offer = offerRes.secondOrderOffer!;
+
+      programAccept();
+      const accepted = await acceptSecondOrderOffer('valid_token', VALID_RIDER_ID, offer);
+      expect(accepted.success, accepted.success ? '' : accepted.error).toBe(true);
+
+      expect(mocks.mockRpc).toHaveBeenCalledWith(
+        'accept_second_order_batch_v2',
+        expect.objectContaining({
+          p_rider_id: VALID_RIDER_ID,
+          p_active_order_id: ACTIVE_ID,
+          p_candidate_order_id: CANDIDATE_ID,
+          p_first_order_id: offer.firstOrderId,
+          p_second_order_id: offer.secondOrderId,
+          p_first_base_pay: offer.firstStopPayout.basePay,
+          p_second_base_pay: offer.secondStopPayout.basePay,
+          p_expected_restaurant_id: 'rest-1',
+          p_expected_active_status: 'ready',
+          p_expected_active_distance_km: 1.0,
+          p_expected_active_duration_seconds: 180,
+          p_expected_active_rider_peak_pay: 0,
+          p_expected_candidate_status: 'ready',
+          p_expected_candidate_distance_km: 1.5,
+          p_expected_candidate_duration_seconds: 240,
+          p_expected_candidate_rider_peak_pay: 0,
+          p_expected_base_flat_up_to_2_km: 20,
+          p_expected_base_per_km_above_2: 12,
+          p_expected_return_pay_enabled: false,
+          p_expected_return_pay_per_km: 3,
+          p_expected_peak_pay_enabled: false,
+          p_expected_peak_pay_amount: 0,
+        }),
+      );
+      expect(distanceMocks.getGoogleMapsRouteData).not.toHaveBeenCalled();
+      expect(distanceMocks.getGoogleMapsTripRouteData).not.toHaveBeenCalled();
+      expect(distanceMocks.getGoogleMapsRouteMatrixData).not.toHaveBeenCalled();
+    });
+
+    it('rejects an invalid payload before touching the database', async () => {
+      const result = await acceptSecondOrderOffer(
+        'valid_token',
+        VALID_RIDER_ID,
+        { activeOrderId: 'not-a-uuid' } as unknown as never,
+      );
+      expect(result.success).toBe(false);
+      expect(result.code).toBe('INVALID_REQUEST');
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+  });
+
   // ─── rejectOffer ───────────────────────────────────────────────
   describe('rejectOffer', () => {
+    it('stamps rejected_at from the DB clock so trip suppression stays consistent', async () => {
+      const dbNowIso = '2030-01-01T00:00:00.000Z';
+      mocks.mockRpc.mockResolvedValueOnce({ data: dbNowIso, error: null });
+      let upsertPayload: Record<string, unknown> | null = null;
+      mocks.mockFrom
+        .mockReturnValueOnce({
+          upsert: (payload: Record<string, unknown>) => {
+            upsertPayload = payload;
+            return Promise.resolve({ error: null });
+          },
+        })
+        .mockReturnValueOnce({ delete: () => ({ lt: () => Promise.resolve({ error: null }) }) });
+
+      const result = await rejectOffer('valid_token', VALID_ORDER_ID);
+
+      expect(result.success).toBe(true);
+      expect(upsertPayload).toMatchObject({ rejected_at: dbNowIso });
+    });
+
     it('should upsert rejection and delete old rows on valid input', async () => {
       mocks.mockFrom
         .mockReturnValueOnce({ upsert: () => Promise.resolve({ error: null }) })
