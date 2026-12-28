@@ -1994,6 +1994,22 @@ export type Database = {
           reason: string
         }[]
       }
+      cancel_order_batch_cleanup: {
+        Args: {
+          p_order_id: string
+          p_survivor_base_pay?: number | null
+          p_survivor_duration_seconds?: number | null
+          p_survivor_earning?: number | null
+          p_survivor_eta_minutes?: number | null
+          p_survivor_return_pay?: number | null
+        }
+        Returns: {
+          batch_deleted: boolean
+          ok: boolean
+          reason: string
+          survivor_order_id: string | null
+        }[]
+      }
       report_pickup_issue: {
         Args: {
           p_order_id: string

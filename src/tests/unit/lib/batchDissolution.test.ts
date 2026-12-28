@@ -68,7 +68,17 @@ describe('dissolveBatchForOrder', () => {
       returnPayEnabled: false,
       returnPayPerKm: 3,
     });
-    mocks.mockRpc.mockResolvedValue({ error: null });
+    mocks.mockRpc.mockResolvedValue({
+      data: [
+        {
+          ok: true,
+          reason: 'separated',
+          survivor_order_id: SURVIVOR_ID,
+          batch_deleted: true,
+        },
+      ],
+      error: null,
+    });
   });
 
   it('restores solo pay, duration and ETA on the surviving stop', async () => {
@@ -80,11 +90,11 @@ describe('dissolveBatchForOrder', () => {
     const result = await dissolveBatchForOrder(ORDER_ID, BATCH_ID);
 
     expect(result).toEqual({ success: true });
-    expect(mocks.mockRpc).toHaveBeenCalledWith('dissolve_batch', {
+    expect(mocks.mockRpc).toHaveBeenCalledWith('cancel_order_batch_cleanup', {
       p_order_id: ORDER_ID,
       p_survivor_earning: 60,
-      p_solo_duration_seconds: 600,
-      p_solo_eta_minutes: 10,
+      p_survivor_duration_seconds: 600,
+      p_survivor_eta_minutes: 10,
       p_survivor_base_pay: 60,
       p_survivor_return_pay: 0,
     });
@@ -110,11 +120,11 @@ describe('dissolveBatchForOrder', () => {
 
     expect(result).toEqual({ success: true });
     // base 20 + return 5 + frozen peak 15 = 40 (even when current peak pay config is off)
-    expect(mocks.mockRpc).toHaveBeenCalledWith('dissolve_batch', {
+    expect(mocks.mockRpc).toHaveBeenCalledWith('cancel_order_batch_cleanup', {
       p_order_id: ORDER_ID,
       p_survivor_earning: 40,
-      p_solo_duration_seconds: 600,
-      p_solo_eta_minutes: 10,
+      p_survivor_duration_seconds: 600,
+      p_survivor_eta_minutes: 10,
       p_survivor_base_pay: 20,
       p_survivor_return_pay: 5,
     });
@@ -141,11 +151,11 @@ describe('dissolveBatchForOrder', () => {
     expect(result).toEqual({ success: true });
     // Rider config 30/20 + return 4/km + frozen peak 15:
     // base 5 * 20 = 100, return round(5 * 4) = 20, peak 15 => 135.
-    expect(mocks.mockRpc).toHaveBeenCalledWith('dissolve_batch', {
+    expect(mocks.mockRpc).toHaveBeenCalledWith('cancel_order_batch_cleanup', {
       p_order_id: ORDER_ID,
       p_survivor_earning: 135,
-      p_solo_duration_seconds: 600,
-      p_solo_eta_minutes: 10,
+      p_survivor_duration_seconds: 600,
+      p_survivor_eta_minutes: 10,
       p_survivor_base_pay: 100,
       p_survivor_return_pay: 20,
     });
@@ -162,11 +172,11 @@ describe('dissolveBatchForOrder', () => {
     const result = await dissolveBatchForOrder(ORDER_ID, BATCH_ID);
 
     expect(result).toEqual({ success: true });
-    expect(mocks.mockRpc).toHaveBeenCalledWith('dissolve_batch', {
+    expect(mocks.mockRpc).toHaveBeenCalledWith('cancel_order_batch_cleanup', {
       p_order_id: ORDER_ID,
       p_survivor_earning: 20,
-      p_solo_duration_seconds: Math.round(estimate.durationSeconds),
-      p_solo_eta_minutes: Math.ceil(Math.round(estimate.durationSeconds) / 60),
+      p_survivor_duration_seconds: Math.round(estimate.durationSeconds),
+      p_survivor_eta_minutes: Math.ceil(Math.round(estimate.durationSeconds) / 60),
       p_survivor_base_pay: 20,
       p_survivor_return_pay: 0,
     });
@@ -203,7 +213,7 @@ describe('dissolveBatchForOrder', () => {
     });
   });
 
-  it('is a no-op when the batch is already dispatched', async () => {
+  it('restores the solo payout of a collected out-for-delivery survivor after a post-pickup cancellation', async () => {
     arrangeMembers([
       member({ id: ORDER_ID, order_status: 'cancelled' }),
       member({ order_status: 'out_for_delivery', distance_km: 2 }),
@@ -212,7 +222,34 @@ describe('dissolveBatchForOrder', () => {
     const result = await dissolveBatchForOrder(ORDER_ID, BATCH_ID);
 
     expect(result).toEqual({ success: true });
-    expect(mocks.mockRpc).not.toHaveBeenCalled();
+    expect(mocks.mockRpc).toHaveBeenCalledWith('cancel_order_batch_cleanup', {
+      p_order_id: ORDER_ID,
+      p_survivor_earning: 20,
+      p_survivor_duration_seconds: 600,
+      p_survivor_eta_minutes: 10,
+      p_survivor_base_pay: 20,
+      p_survivor_return_pay: 0,
+    });
+  });
+
+  it('does not reprice a delivered sibling when the other member is cancelled', async () => {
+    arrangeMembers([
+      member({ id: ORDER_ID, order_status: 'cancelled' }),
+      member({ order_status: 'delivered', distance_km: 2 }),
+    ]);
+
+    const result = await dissolveBatchForOrder(ORDER_ID, BATCH_ID);
+
+    expect(result).toEqual({ success: true });
+    expect(mocks.mockRpc).toHaveBeenCalledWith('cancel_order_batch_cleanup', {
+      p_order_id: ORDER_ID,
+      p_survivor_earning: null,
+      p_survivor_duration_seconds: null,
+      p_survivor_eta_minutes: null,
+      p_survivor_base_pay: null,
+      p_survivor_return_pay: null,
+    });
+    expect(mocks.mockRoute).not.toHaveBeenCalled();
   });
 
   it('is a no-op when the batch has no members (already dissolved)', async () => {
@@ -233,14 +270,60 @@ describe('dissolveBatchForOrder', () => {
     const result = await dissolveBatchForOrder(ORDER_ID, BATCH_ID);
 
     expect(result).toEqual({ success: true });
-    expect(mocks.mockRpc).toHaveBeenCalledWith('dissolve_batch', {
+    expect(mocks.mockRpc).toHaveBeenCalledWith('cancel_order_batch_cleanup', {
       p_order_id: ORDER_ID,
       p_survivor_earning: null,
-      p_solo_duration_seconds: null,
-      p_solo_eta_minutes: null,
+      p_survivor_duration_seconds: null,
+      p_survivor_eta_minutes: null,
       p_survivor_base_pay: null,
       p_survivor_return_pay: null,
     });
+  });
+
+  it('treats an already-separated outcome as an idempotent success', async () => {
+    arrangeMembers([
+      member({ id: ORDER_ID, order_status: 'cancelled' }),
+      member({ order_status: 'ready', distance_km: 2 }),
+    ]);
+    mocks.mockRpc.mockResolvedValue({
+      data: [
+        {
+          ok: true,
+          reason: 'already_separated',
+          survivor_order_id: null,
+          batch_deleted: false,
+        },
+      ],
+      error: null,
+    });
+
+    const result = await dissolveBatchForOrder(ORDER_ID, BATCH_ID);
+
+    expect(result).toEqual({ success: true });
+  });
+
+  it('maps an RPC refusal to a human error and keeps the raw reason out of it', async () => {
+    arrangeMembers([
+      member({ id: ORDER_ID, order_status: 'cancelled' }),
+      member({ order_status: 'ready', distance_km: 2 }),
+    ]);
+    mocks.mockRpc.mockResolvedValue({
+      data: [
+        {
+          ok: false,
+          reason: 'invalid_state',
+          survivor_order_id: null,
+          batch_deleted: false,
+        },
+      ],
+      error: null,
+    });
+
+    const result = await dissolveBatchForOrder(ORDER_ID, BATCH_ID);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBeTruthy();
+    expect(result.error).not.toMatch(/invalid_state/);
   });
 
   it('maps an RPC failure to a human error and keeps the raw text out of it', async () => {
@@ -249,14 +332,14 @@ describe('dissolveBatchForOrder', () => {
       member({ order_status: 'ready', distance_km: 2 }),
     ]);
     mocks.mockRpc.mockResolvedValue({
-      error: { message: 'dissolve_batch: batch already dispatched' },
+      error: { message: 'cancel_order_batch_cleanup: connection reset' },
     });
 
     const result = await dissolveBatchForOrder(ORDER_ID, BATCH_ID);
 
     expect(result.success).toBe(false);
     expect(result.error).toBeTruthy();
-    expect(result.error).not.toMatch(/dissolve_batch/);
+    expect(result.error).not.toMatch(/cancel_order_batch_cleanup|connection reset/);
   });
 
   it('maps a member-lookup failure to a human error', async () => {

@@ -1332,12 +1332,17 @@ export async function cancelOrder(orderId: string, reason?: string) {
     }
 
     // BF-01: cancelling one stop must never strand the survivor on a batch
-    // that can no longer be dispatched. Races and post-dispatch trips are
-    // no-ops inside the helper; a real cleanup failure only warns — the
-    // cancel itself is already committed.
+    // that can no longer be dispatched. Use the guarded update's returned
+    // batch_id so an automatic acceptance that raced this cancel is still
+    // separated; the helper is idempotent pre- and post-pickup. A real
+    // cleanup failure only warns — the cancel itself is already committed.
     let batchCleanupWarning: string | undefined;
-    if (order.batch_id) {
-      const dissolve = await dissolveBatchForOrder(orderId, order.batch_id);
+    const batchIdAfterCancel =
+      'batch_id' in updatedOrder
+        ? (updatedOrder as { batch_id?: string | null }).batch_id
+        : order.batch_id;
+    if (batchIdAfterCancel) {
+      const dissolve = await dissolveBatchForOrder(orderId, batchIdAfterCancel);
       if (!dissolve.success) {
         batchCleanupWarning =
           'Order cancelled, but the other stop in its batch could not be released — contact support if it stays stuck.';

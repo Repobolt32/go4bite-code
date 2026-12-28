@@ -80,14 +80,23 @@ export async function soloMetrics(member: BatchMember): Promise<SoloMetrics> {
   };
 }
 
+interface CancelCleanupRpcRow {
+  ok?: boolean;
+  reason?: string;
+}
+
 /**
- * BF-01: release the surviving stop (and the cancelled one) from a batch and
- * delete the batch row through the atomic `dissolve_batch` RPC.
+ * Release a cancelled (or soft-deleted) stop and its surviving sibling from a
+ * batch through the atomic `cancel_order_batch_cleanup` RPC.
  *
- * Idempotent by design: a missing/already-cleared membership or a dispatched
- * trip is a success no-op — the caller's cancel must never fail because the
- * cleanup raced or is out of scope. Raw DB errors stay in server logs; callers
- * get a human message.
+ * Works pre-pickup and post-partial-pickup: a collected out_for_delivery
+ * survivor keeps its status/pickup proof and gets solo payout/duration/ETA
+ * restored, clearing the sequential stop guard. Cancelled and delivered rows
+ * never have earnings rewritten.
+ *
+ * Idempotent by design: a missing/already-cleared membership is a success
+ * no-op — the caller's cancel must never fail because cleanup raced. Raw DB
+ * errors stay in server logs; callers get a human message.
  */
 export async function dissolveBatchForOrder(
   orderId: string,
@@ -108,28 +117,41 @@ export async function dissolveBatchForOrder(
     const members = (data ?? []) as BatchMember[];
     if (members.length === 0) return { success: true };
 
-    // Post-dispatch batches are out of scope: the trip is live and the RPC
-    // refuses. Treat it as a no-op instead of surfacing a warning.
-    if (members.some((m) => m.order_status === 'out_for_delivery' || m.order_status === 'delivered')) {
-      return { success: true };
+    const survivor = members.find(
+      (m) => m.id !== orderId && m.order_status !== 'cancelled' && m.order_status !== 'delivered',
+    );
+    let solo: Awaited<ReturnType<typeof soloMetrics>> | null = null;
+    if (survivor) {
+      try {
+        solo = await soloMetrics(survivor);
+      } catch (err) {
+        logger.error(`[dissolveBatchForOrder] solo metrics failed for order ${survivor.id}:`, err);
+      }
     }
 
-    const survivor = members.find((m) => m.id !== orderId && m.order_status !== 'cancelled');
-    const solo = survivor ? await soloMetrics(survivor) : null;
-
-    const { error: rpcError } = await supabaseAdmin.rpc('dissolve_batch', {
+    const { data: rpcData, error: rpcError } = await supabaseAdmin.rpc('cancel_order_batch_cleanup', {
       p_order_id: orderId,
       p_survivor_earning: solo?.earning ?? null,
-      p_solo_duration_seconds: solo?.durationSeconds ?? null,
-      p_solo_eta_minutes: solo?.etaMinutes ?? null,
       p_survivor_base_pay: solo?.basePay ?? null,
       p_survivor_return_pay: solo?.returnPay ?? null,
+      p_survivor_duration_seconds: solo?.durationSeconds ?? null,
+      p_survivor_eta_minutes: solo?.etaMinutes ?? null,
     });
 
     if (rpcError) {
-      logger.error(`[dissolveBatchForOrder] dissolve_batch failed for order ${orderId}:`, rpcError);
+      logger.error(`[dissolveBatchForOrder] cancel_order_batch_cleanup failed for order ${orderId}:`, rpcError);
       return { success: false, error: failure };
     }
+
+    const rows = (Array.isArray(rpcData) ? rpcData : rpcData ? [rpcData] : []) as CancelCleanupRpcRow[];
+    const outcome = rows[0];
+    if (outcome && outcome.ok === false) {
+      logger.error(
+        `[dissolveBatchForOrder] cancel_order_batch_cleanup refused for order ${orderId}: ${outcome.reason ?? 'unknown'}`,
+      );
+      return { success: false, error: failure };
+    }
+
     return { success: true };
   } catch (err) {
     logger.error(`[dissolveBatchForOrder] unexpected failure for order ${orderId}:`, err);

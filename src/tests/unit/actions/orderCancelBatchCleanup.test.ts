@@ -103,13 +103,14 @@ function orderSnapshot(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function updatedRow() {
+function updatedRow(overrides: Record<string, unknown> = {}) {
   return {
     id: ORDER_ID,
     order_status: 'cancelled',
     cancelled_by: 'customer',
     payment_status: 'pending',
     razorpay_payment_id: null,
+    ...overrides,
   };
 }
 
@@ -141,6 +142,29 @@ describe('cancelOrder batch dissolution contract (BF-01)', () => {
     mocks.mockSingle
       .mockResolvedValueOnce({ data: orderSnapshot({ batch_id: null }), error: null })
       .mockResolvedValueOnce({ data: updatedRow(), error: null });
+
+    const result = await cancelOrder(ORDER_ID, 'Changed my mind');
+
+    expect(result.success).toBe(true);
+    expect(mocks.mockDissolve).not.toHaveBeenCalled();
+  });
+
+  it('releases the batch attached by the guarded update when acceptance raced the cancel', async () => {
+    mocks.mockSingle
+      .mockResolvedValueOnce({ data: orderSnapshot({ batch_id: null }), error: null })
+      .mockResolvedValueOnce({ data: updatedRow({ batch_id: BATCH_ID }), error: null });
+
+    const result = await cancelOrder(ORDER_ID, 'Changed my mind');
+
+    expect(result.success).toBe(true);
+    expect(mocks.mockDissolve).toHaveBeenCalledTimes(1);
+    expect(mocks.mockDissolve).toHaveBeenCalledWith(ORDER_ID, BATCH_ID);
+  });
+
+  it('skips cleanup when the authoritative updated row already has no batch', async () => {
+    mocks.mockSingle
+      .mockResolvedValueOnce({ data: orderSnapshot(), error: null })
+      .mockResolvedValueOnce({ data: updatedRow({ batch_id: null }), error: null });
 
     const result = await cancelOrder(ORDER_ID, 'Changed my mind');
 

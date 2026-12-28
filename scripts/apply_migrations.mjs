@@ -143,6 +143,7 @@ async function main() {
   'supabase/migrations/20261228000001_automatic_batch_acceptance.sql',
   'supabase/migrations/20261228000002_pickup_issue_recovery.sql',
   'supabase/migrations/20261228000003_post_pickup_separation.sql',
+  'supabase/migrations/20261228000004_batch_safe_cancellation.sql',
   'supabase/migrations/20261228120000_automatic_batch_acceptance_hardening.sql',
 ];
 
