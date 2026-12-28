@@ -62,6 +62,9 @@ interface ActiveOrder {
   batch_index: number | null;
   rider_accepted_at?: string | null;
   delivery_code_required?: boolean | null;
+  pickup_otp_verified_at?: string | null;
+  rider_started_at?: string | null;
+  pickup_issue_at?: string | null;
 }
 
 // BUG-011 (c): the rider session JWT lives ONLY in an httpOnly cookie (set by
@@ -845,6 +848,7 @@ export default function RiderDashboardPage() {
           restoLng={restoCoords.lng}
           onReturnVerified={handleReturnVerified}
           onPickupVerified={handlePickupVerified}
+          onPickupIssueReported={handlePickupVerified}
           payoutConfig={payoutConfig}
         />
       ) : activeTab === 'earnings' ? (

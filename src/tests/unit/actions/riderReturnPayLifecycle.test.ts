@@ -339,8 +339,10 @@ describe('Ticket #178 delivery credit and legacy fallback', () => {
         eq: () => ({
           is: () => ({
             is: () => ({
-              in: () => ({
-                select: () => Promise.resolve({ data: [{ id: ORDER_ID }], error: null }),
+              is: () => ({
+                in: () => ({
+                  select: () => Promise.resolve({ data: [{ id: ORDER_ID }], error: null }),
+                }),
               }),
             }),
           }),

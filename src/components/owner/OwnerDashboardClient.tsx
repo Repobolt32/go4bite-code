@@ -568,6 +568,7 @@ export default function OwnerDashboardClient({
                   order_status: updatedRow?.order_status ?? 'ready',
                   food_ready_at:
                     updatedRow?.food_ready_at ?? o.food_ready_at ?? new Date().toISOString(),
+                  pickup_issue_at: null,
                 } as OrderRecord)
               : o,
           ),

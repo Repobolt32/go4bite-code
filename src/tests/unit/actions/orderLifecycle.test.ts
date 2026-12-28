@@ -859,6 +859,65 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(result.success).toBe(false);
       expect(result.error).toBe('Unauthorized');
     });
+
+    it('reconfirms readiness: clears pickup_issue_at and preserves an existing food_ready_at', async () => {
+      const originalReadyAt = '2026-12-20T10:00:00.000Z';
+      mocks.mockSingle
+        .mockResolvedValueOnce({
+          data: { id: VALID_ORDER_ID, order_status: 'preparing', food_ready_at: originalReadyAt },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: VALID_ORDER_ID,
+            order_status: 'ready',
+            food_ready_at: originalReadyAt,
+            pickup_issue_at: null,
+          },
+          error: null,
+        });
+
+      const result = await markFoodReady(VALID_ORDER_ID);
+      expect(result.success).toBe(true);
+      expect(mocks.mockUpdate).toHaveBeenCalledWith({
+        order_status: 'ready',
+        pickup_issue_at: null,
+        food_ready_at: originalReadyAt,
+      });
+      expect(mocks.mockEq).toHaveBeenCalledWith('order_status', 'preparing');
+    });
+
+    it('sets food_ready_at when absent and clears pickup_issue_at', async () => {
+      mocks.mockSingle
+        .mockResolvedValueOnce({
+          data: { id: VALID_ORDER_ID, order_status: 'preparing', food_ready_at: null },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: { id: VALID_ORDER_ID, order_status: 'ready', food_ready_at: '2026-12-28T12:00:00.000Z', pickup_issue_at: null },
+          error: null,
+        });
+
+      const result = await markFoodReady(VALID_ORDER_ID);
+      expect(result.success).toBe(true);
+      const updatePayload = mocks.mockUpdate.mock.calls[0][0] as Record<string, unknown>;
+      expect(updatePayload.order_status).toBe('ready');
+      expect(updatePayload.pickup_issue_at).toBeNull();
+      expect(typeof updatePayload.food_ready_at).toBe('string');
+      expect(updatePayload.food_ready_at).toBeTruthy();
+    });
+
+    it('rejects a repeated reconfirmation once ready without changing timestamps', async () => {
+      const originalReadyAt = '2026-12-20T10:00:00.000Z';
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: { id: VALID_ORDER_ID, order_status: 'ready', food_ready_at: originalReadyAt, pickup_issue_at: null },
+        error: null,
+      });
+
+      const result = await markFoodReady(VALID_ORDER_ID);
+      expect(result.success).toBe(false);
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
   });
 
   // ─── 4. dispatchOrder transitions ──────────────────────────────────
@@ -1145,8 +1204,10 @@ describe('Order Lifecycle State Machine Tests', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
-                    select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
+                  is: () => ({
+                    in: () => ({
+                      select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
+                    }),
                   }),
                 }),
               }),
