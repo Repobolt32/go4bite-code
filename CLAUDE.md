@@ -41,6 +41,7 @@ Restaurant ordering template (clone-per-restaurant): customer menu/checkout, adm
 - Read file first; follow its patterns.
 - Don't ask what an obvious fix answers. Ask only when wrong guess = real waste.
 - Reproduce or test before claiming a bug; never report one from source reading alone.
+- After grilling, before editing code for any multi-file/schema/UI/feature task, propose `/to-spec` then `/to-tickets`. Do not jump from a design discussion or "proceed" into implementation until the user explicitly approves the ticket breakdown or explicitly waives tickets.
 - External writes — creating/commenting on/closing GitHub issues, opening PRs, pushing — only when the user explicitly asks. Research findings stay in `docs/research/`; never file them as issues on your own.
 
 ## Manual / device testing protocol
