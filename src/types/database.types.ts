@@ -1901,6 +1901,29 @@ export type Database = {
           order_id: string
         }[]
       }
+      accept_second_order_batch: {
+        Args: {
+          p_active_accepted_at: string | null
+          p_active_order_id: string
+          p_expected_rider_location_updated_at: string | null
+          p_candidate_order_id: string
+          p_first_base_pay: number
+          p_first_order_id: string
+          p_first_return_pay: number
+          p_rider_id: string
+          p_second_base_pay: number
+          p_second_order_id: string
+          p_second_return_pay: number
+          p_trip_distance_km?: number | null
+        }
+        Returns: {
+          accepted: boolean
+          batch_id: string | null
+          order_ids: string[] | null
+          stop_order: Json
+          reason: string
+        }[]
+      }
       dispatch_order_pickup: {
         Args: {
           p_dispatched_by?: string

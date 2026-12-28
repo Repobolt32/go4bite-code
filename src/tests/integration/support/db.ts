@@ -160,6 +160,12 @@ export interface SeedOrderInput {
   riderPeakPay?: number | null;
   createdAt?: string;
   updatedAt?: string;
+  acceptedAt?: string | null;
+  riderAcceptedAt?: string | null;
+  prepDeadline?: string | null;
+  etaMinutes?: number | null;
+  etaLastUpdated?: string | null;
+  foodReadyAt?: string | null;
   paidAt?: string | null;
   deliveredAt?: string | null;
   pickupOtpVerifiedAt?: string | null;
@@ -208,6 +214,12 @@ export async function seedOrder(input: SeedOrderInput): Promise<string> {
   };
   if (input.paidAt !== undefined) payload.paid_at = input.paidAt;
   if (input.deliveredAt !== undefined) payload.delivered_at = input.deliveredAt;
+  if (input.acceptedAt !== undefined) payload.accepted_at = input.acceptedAt;
+  if (input.riderAcceptedAt !== undefined) payload.rider_accepted_at = input.riderAcceptedAt;
+  if (input.prepDeadline !== undefined) payload.prep_deadline = input.prepDeadline;
+  if (input.etaMinutes !== undefined) payload.eta_minutes = input.etaMinutes;
+  if (input.etaLastUpdated !== undefined) payload.eta_last_updated = input.etaLastUpdated;
+  if (input.foodReadyAt !== undefined) payload.food_ready_at = input.foodReadyAt;
   if (input.pickupOtpVerifiedAt !== undefined) {
     payload.pickup_otp_verified_at = input.pickupOtpVerifiedAt;
   }
@@ -265,6 +277,7 @@ export interface IntegrationOrderRow {
   rider_earning: number | null;
   rider_base_pay: number | null;
   rider_return_pay: number | null;
+  rider_peak_pay: number | null;
   total_amount: number;
   delivery_fee: number | null;
   discount_amount: number | null;
@@ -274,8 +287,16 @@ export interface IntegrationOrderRow {
   cancelled_by: string | null;
   cancel_reason: string | null;
   accepted_at: string | null;
+  rider_accepted_at: string | null;
   prep_deadline: string | null;
   food_ready_at: string | null;
+  eta_minutes: number | null;
+  eta_last_updated: string | null;
+  duration_seconds: number | null;
+  distance_km: number | null;
+  batch_id: string | null;
+  batch_index: number | null;
+  restaurant_id: string | null;
   delivered_at: string | null;
   pickup_otp_verified_at: string | null;
   rider_started_at: string | null;

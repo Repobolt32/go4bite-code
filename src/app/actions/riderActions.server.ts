@@ -4,7 +4,6 @@ import bcrypt from 'bcryptjs';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { rateLimit } from '@/lib/rateLimit';
 import { revalidatePath } from 'next/cache';
-import { resolveBatchGate, estimateOnlyMatrixFetch, type GatePair } from '@/lib/batchMatrix';
 import { cookies } from 'next/headers';
 import { verifyRiderToken, signRiderSession, refreshRiderToken as _refreshRiderToken } from '@/lib/auth';
 
@@ -12,7 +11,30 @@ import { calculateTripPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { getRestoCoordinates, isValidUUID, isValidLatLng } from '@/lib/validation';
 import { logger } from '@/lib/logger';
-import { estimateRoadRoute, estimateTripRoute, isDelayBatchable, prepRemainingMinutes, PROMISE_BUFFER_MIN, suggestStops, haversineKm } from '@/lib/batch';
+import { estimateRoadRoute, haversineKm } from '@/lib/batch';
+import {
+  evaluateAutomaticBatch,
+  isRiderLocationFresh,
+  resolveCachedOrEstimatedLeg,
+  selectBestSecondOrderOffer,
+  type SecondOrderOffer,
+} from '@/lib/automaticBatch';
+import {
+  activeTripStartIso,
+  closedPickupCodeIds,
+  isActiveOrderEligibleForSecondOrder,
+  isCandidateOrderEligibleForSecondOrder,
+  isCandidateRejectedForCurrentTrip,
+  isValidSecondOrderOfferPayload,
+  secondOrderOfferDeadlinesEqual,
+  secondOrderOfferQuoteMatches,
+  secondOrderOfferRouteEqual,
+  toOrderSnapshot,
+  toRiderLocationSnapshot,
+  type ClosedPickupCodeRow,
+  type RiderOfferRejectionRow,
+  type SecondOrderOrderRow,
+} from '@/lib/secondOrderOffer';
 import { isOrderStale } from '@/lib/orderStaleness';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
 import { pickupOtpMatches } from '@/lib/pickupOtp';
@@ -381,104 +403,13 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   }
 
   if (activeCount === 1) {
-    const existingActive = activeOrders![0] as {
-      id: string;
-      lat: number | null;
-      lng: number | null;
-      distance_km: number | null;
-      duration_seconds: number | null;
-      prep_deadline: string | null;
-      order_status: string | null;
+    // Ready-only automatic batching accepts the second order only through the
+    // explicit second-order offer contract; solo accept never batches or
+    // silently accepts a second active order.
+    return {
+      success: false,
+      error: 'You already have an active order. Accept a second-order offer or complete it first.',
     };
-
-    if (existingActive.order_status === 'out_for_delivery') {
-      return { success: false, error: 'Finish your current delivery first — new orders unlock right after' };
-    }
-
-    const { lat: restoLat, lng: restoLng } = getRestoCoordinates();
-    const resto = { lat: restoLat, lng: restoLng };
-
-    let distA: number | null = existingActive.distance_km;
-    let soloSecA: number | null = existingActive.duration_seconds;
-    if ((distA == null || soloSecA == null) && existingActive.lat != null && existingActive.lng != null) {
-      const estA = estimateRoadRoute(resto, { lat: existingActive.lat, lng: existingActive.lng });
-      if (distA == null) distA = estA.distanceKm;
-      if (soloSecA == null) soloSecA = estA.durationSeconds;
-    }
-
-    let distB: number | null = (order?.distance_km as number | null) ?? distanceKm;
-    if (distB == null && order?.lat != null && order?.lng != null) {
-      const estB = estimateRoadRoute(resto, { lat: order.lat, lng: order.lng });
-      distB = estB.distanceKm;
-      distanceKm = estB.distanceKm;
-      durationSeconds = estB.durationSeconds;
-    }
-
-    if (distA == null || distB == null || !Number.isFinite(distA) || !Number.isFinite(distB)) {
-      return { success: false, error: 'Order too far to batch with your current order' };
-    }
-
-    if (existingActive.lat == null || existingActive.lng == null || order?.lat == null || order?.lng == null) {
-      return { success: false, error: 'Order too far to batch with your current order' };
-    }
-
-    const stubA = {
-      id: existingActive.id,
-      order_status: existingActive.order_status,
-      rider_id: riderId,
-      batch_id: null as string | null,
-      lat: existingActive.lat,
-      lng: existingActive.lng,
-      distance_km: distA,
-    };
-    const stubB = {
-      id: orderId,
-      order_status: ((order as unknown as { order_status?: string | null })?.order_status as string | null) ?? 'preparing',
-      rider_id: null as string | null,
-      batch_id: null as string | null,
-      lat: (order as unknown as { lat: number | null }).lat as number | null,
-      lng: (order as unknown as { lng: number | null }).lng as number | null,
-      distance_km: distB,
-    };
-
-    const [firstId] = suggestStops(stubA, stubB, resto);
-    const firstIsA = firstId === stubA.id;
-    const stopLat = firstIsA ? existingActive.lat : order.lat;
-    const stopLng = firstIsA ? existingActive.lng : order.lng;
-    const destLat = firstIsA ? order.lat : existingActive.lat;
-    const destLng = firstIsA ? order.lng : existingActive.lng;
-
-    const est = estimateTripRoute(
-      resto,
-      { lat: stopLat as number, lng: stopLng as number },
-      { lat: destLat as number, lng: destLng as number }
-    );
-    const trip = {
-      distanceKm: est.distanceKm,
-      durationSeconds: est.durationSeconds,
-    };
-
-    const soloSecSecond = firstIsA
-      ? ((order?.duration_seconds as number | null) ?? durationSeconds)
-      : soloSecA;
-    let resolvedSoloSecSecond: number | null = soloSecSecond;
-    if (resolvedSoloSecSecond == null || !Number.isFinite(resolvedSoloSecSecond)) {
-      resolvedSoloSecSecond = estimateRoadRoute(
-        resto,
-        { lat: destLat as number, lng: destLng as number }
-      ).durationSeconds;
-    }
-    const secondRowForPrep = firstIsA
-      ? { prep_deadline: (order?.prep_deadline as string | null) ?? null, order_status: ((order as unknown as { order_status?: string | null })?.order_status as string | null) ?? 'preparing' }
-      : { prep_deadline: existingActive.prep_deadline, order_status: existingActive.order_status };
-    const prepRemMin = prepRemainingMinutes(secondRowForPrep.prep_deadline, secondRowForPrep.order_status);
-    if (!isDelayBatchable(
-      trip.durationSeconds / 60,
-      resolvedSoloSecSecond / 60,
-      prepRemMin + resolvedSoloSecSecond / 60 + PROMISE_BUFFER_MIN,
-    )) {
-      return { success: false, error: 'Order too far to batch with your current order' };
-    }
   }
 
   const updateData: {
@@ -1043,9 +974,16 @@ export async function getRiderActiveOrder(riderId: string, sessionToken?: string
     : null;
 }
 
+export interface RiderOffersResult {
+  success: boolean;
+  data?: OrderRecord[];
+  secondOrderOffer?: SecondOrderOffer | null;
+  error?: string;
+}
+
 export async function getOffersForRider(
   sessionToken: string
-): Promise<{ success: boolean; data?: OrderRecord[]; error?: string }> {
+): Promise<RiderOffersResult> {
   try {
     const session = await verifyRiderToken(sessionToken);
     if (!session.success || !session.session?.id) {
@@ -1062,6 +1000,8 @@ export async function getOffersForRider(
                 is_online?: boolean | null;
                 outstanding_penalty_debt?: number | null;
                 order_returns?: { status?: string | null; created_at?: string | null }[] | null;
+                current_location?: unknown;
+                location_updated_at?: string | null;
               } | null;
               error: unknown;
             }>;
@@ -1070,7 +1010,7 @@ export async function getOffersForRider(
       };
     })
       .from('riders')
-      .select('is_online, outstanding_penalty_debt, order_returns(id, status, created_at)')
+      .select('is_online, outstanding_penalty_debt, order_returns(id, status, created_at), current_location, location_updated_at')
       .eq('id', riderId)
       .single();
 
@@ -1080,17 +1020,17 @@ export async function getOffersForRider(
     }
 
     if (riderRow && (riderRow as { is_online?: boolean | null }).is_online === false) {
-      return { success: true, data: [] };
+      return { success: true, data: [], secondOrderOffer: null };
     }
 
     // Ticket 11: no new offers while rider profile is locked (debt > 0 or overdue pending return).
     if (isRiderLockedForOffers(riderRow)) {
-      return { success: true, data: [] };
+      return { success: true, data: [], secondOrderOffer: null };
     }
 
     const { data: activeOrders, error: activeErr } = await supabaseAdmin
       .from('orders')
-      .select('id, lat, lng, distance_km, duration_seconds, order_status, prep_deadline, created_at')
+      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, food_ready_at')
       .eq('rider_id', riderId)
       .not('order_status', 'in', '("delivered","cancelled")')
       .limit(2);
@@ -1100,19 +1040,32 @@ export async function getOffersForRider(
       return { success: false, error: activeErr.message };
     }
 
-    const active = (activeOrders as unknown as { id: string; lat: number | null; lng: number | null; distance_km: number | null; duration_seconds: number | null; prep_deadline: string | null; order_status: string | null }[] | null) || [];
+    const active = ((activeOrders as unknown as SecondOrderOrderRow[] | null) || []);
 
     if (active.length >= 2) {
-      return { success: true, data: [] };
+      return { success: true, data: [], secondOrderOffer: null };
     }
 
-    if (active.length === 1 && active[0].order_status === 'out_for_delivery') {
-      return { success: true, data: [] };
+    if (active.length === 1) {
+      const activeRow = active[0];
+      // Ready-only automatic batching: only a single ready, uncollected,
+      // unbatched, not-pickup-started active order can receive a second-order
+      // offer. Preparing/OFD/batched/pickup-started first orders get none.
+      if (!isActiveOrderEligibleForSecondOrder(activeRow, new Set())) {
+        return { success: true, data: [], secondOrderOffer: null };
+      }
+      const riderLocation = toRiderLocationSnapshot(
+        riderRow?.current_location,
+        riderRow?.location_updated_at,
+      );
+      if (!isRiderLocationFresh(riderLocation, Date.now())) {
+        return { success: true, data: [], secondOrderOffer: null };
+      }
     }
 
     const { data: candidatesRaw, error: candErr } = await supabaseAdmin
       .from('orders')
-      .select('id, lat, lng, distance_km, duration_seconds, prep_deadline, order_status, created_at, rapido_booked_at, rider_earning')
+      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, food_ready_at')
       .is('rider_id', null)
       .is('rapido_booked_at', null)
       .in('order_status', ['preparing', 'ready'])
@@ -1144,85 +1097,84 @@ export async function getOffersForRider(
     candidates = candidates.filter(o => (o as unknown as { lat: number | null; lng: number | null }).lat != null && (o as unknown as { lat: number | null; lng: number | null }).lng != null);
     candidates = candidates.filter(o => (o as unknown as { rapido_booked_at?: string | null }).rapido_booked_at == null);
 
-    const { data: rejections } = await (supabaseAdmin as unknown as {
+    const { data: rejectionsData } = await (supabaseAdmin as unknown as {
       from: (t: string) => {
-        select: (cols: string) => { eq: (c: string, v: string) => Promise<{ data: { order_id: string; rejected_at: string }[] | null; error: unknown }> };
+        select: (cols: string) => { eq: (c: string, v: string) => Promise<{ data: RiderOfferRejectionRow[] | null; error: unknown }> };
       };
     })
       .from('rider_offer_rejections')
       .select('order_id, rejected_at')
       .eq('rider_id', riderId);
-
-    if (rejections && Array.isArray(rejections) && rejections.length > 0) {
-      const nowMs = Date.now();
-      const cooldownMs = OFFER_REJECT_COOLDOWN_SECONDS * 1000;
-      const rejectedSet = new Set<string>();
-      for (const r of rejections as unknown as { order_id: string; rejected_at: string }[]) {
-        const ts = new Date(r.rejected_at).getTime();
-        if (!Number.isNaN(ts) && nowMs - ts < cooldownMs) {
-          rejectedSet.add(r.order_id);
-        }
-      }
-      if (rejectedSet.size > 0) {
-        candidates = candidates.filter(c => !rejectedSet.has(c.id));
-      }
-    }
+    const rejections = Array.isArray(rejectionsData) ? rejectionsData : [];
 
     if (active.length === 0) {
-      return { success: true, data: candidates.map(c => projectOfferForRider(c as unknown as Record<string, unknown>)) as unknown as OrderRecord[] };
-    }
-
-    const orderA = active[0];
-    const { lat: restoLat, lng: restoLng } = getRestoCoordinates();
-    const resto = { lat: restoLat, lng: restoLng };
-
-    if (orderA.lat == null || orderA.lng == null) {
-      return { success: true, data: [] };
-    }
-
-    const pairs: GatePair[] = [];
-    for (const b of candidates) {
-      const row = b as {
-        id: string; lat: number | null; lng: number | null;
-        distance_km: number | null; duration_seconds: number | null;
-        prep_deadline: string | null; order_status: string;
+      if (rejections.length > 0) {
+        const nowMs = Date.now();
+        const cooldownMs = OFFER_REJECT_COOLDOWN_SECONDS * 1000;
+        const rejectedSet = new Set<string>();
+        for (const r of rejections) {
+          const ts = new Date(r.rejected_at).getTime();
+          if (!Number.isNaN(ts) && nowMs - ts < cooldownMs) {
+            rejectedSet.add(r.order_id);
+          }
+        }
+        if (rejectedSet.size > 0) {
+          candidates = candidates.filter(c => !rejectedSet.has(c.id));
+        }
+      }
+      return {
+        success: true,
+        data: candidates.map(c => projectOfferForRider(c as unknown as Record<string, unknown>)) as unknown as OrderRecord[],
+        secondOrderOffer: null,
       };
-      if (row.lat == null || row.lng == null) continue;
-      pairs.push({
-        key: `${orderA.id}:${row.id}`,
-        orderA: {
-          id: orderA.id,
-          lat: orderA.lat,
-          lng: orderA.lng,
-          distance_km: orderA.distance_km,
-          duration_seconds: orderA.duration_seconds,
-          prep_deadline: orderA.prep_deadline,
-          order_status: orderA.order_status,
-        },
-        orderB: {
-          id: row.id,
-          lat: row.lat,
-          lng: row.lng,
-          distance_km: row.distance_km,
-          duration_seconds: row.duration_seconds,
-          prep_deadline: row.prep_deadline,
-          order_status: row.order_status,
-        },
-      });
     }
 
-    const verdicts = await resolveBatchGate(
-      `rider:${riderId}`,
-      resto,
-      pairs,
-      estimateOnlyMatrixFetch,
-      { includeFirstPrep: false }
-    );
+    const activeRow = active[0];
+    const tripStartIso = activeTripStartIso(activeRow);
+    const candidateRows = candidates
+      .map(c => c as unknown as SecondOrderOrderRow)
+      .filter(c => isCandidateOrderEligibleForSecondOrder(c, activeRow.restaurant_id, new Set()))
+      .filter(c => !isCandidateRejectedForCurrentTrip(rejections, c.id, tripStartIso));
+    if (candidateRows.length === 0) {
+      return { success: true, data: [], secondOrderOffer: null };
+    }
 
-    const batchable = candidates.filter(
-      (c) => verdicts.get(`${orderA.id}:${c.id}`)?.feasible === true
+    const pickupOrderIds = [activeRow.id, ...candidateRows.map(c => c.id)];
+    const { data: pickupRows, error: pickupErr } = await supabaseAdmin
+      .from('order_pickup_codes')
+      .select('order_id, closed_at')
+      .in('order_id', pickupOrderIds);
+    if (pickupErr) {
+      logger.error('getOffersForRider pickup-code fetch failed:', pickupErr);
+      return { success: true, data: [], secondOrderOffer: null };
+    }
+    const closedCodes = closedPickupCodeIds(pickupRows as unknown as ClosedPickupCodeRow[] | null);
+    if (!isActiveOrderEligibleForSecondOrder(activeRow, closedCodes)) {
+      return { success: true, data: [], secondOrderOffer: null };
+    }
+    const eligibleCandidates = candidateRows.filter((c) =>
+      isCandidateOrderEligibleForSecondOrder(c, activeRow.restaurant_id, closedCodes),
     );
-    return { success: true, data: batchable.map(c => projectOfferForRider(c as unknown as Record<string, unknown>)) as unknown as OrderRecord[] };
+    if (eligibleCandidates.length === 0) {
+      return { success: true, data: [], secondOrderOffer: null };
+    }
+
+    const payoutConfig = await getRiderPayoutConfig();
+    const riderLocation = toRiderLocationSnapshot(
+      riderRow?.current_location,
+      riderRow?.location_updated_at,
+    );
+    const offer = selectBestSecondOrderOffer({
+      activeOrder: toOrderSnapshot(activeRow),
+      candidateOrders: eligibleCandidates.map(toOrderSnapshot),
+      riderLocation,
+      restaurant: getRestoCoordinates(),
+      nowMs: Date.now(),
+      payoutConfig,
+      resolveLeg: resolveCachedOrEstimatedLeg,
+    });
+
+    return { success: true, data: [], secondOrderOffer: offer };
   } catch (err) {
     logger.error('getOffersForRider unexpected error:', err);
     return { success: false, error: err instanceof Error ? err.message : 'Failed to fetch offers' };
@@ -1274,6 +1226,360 @@ export async function rejectOffer(sessionToken: string, orderId: string): Promis
   } catch (err) {
     logger.error('rejectOffer unexpected error:', err);
     return { success: false, error: err instanceof Error ? err.message : 'Failed to reject offer' };
+  }
+}
+
+export type SecondOrderOfferFailureCode =
+  | 'INVALID_REQUEST'
+  | 'STALE_OFFER'
+  | 'CHANGED_PAYOUT'
+  | 'REFUSED'
+  | 'CONFLICT';
+
+export interface AcceptSecondOrderOfferResult {
+  success: boolean;
+  code?: SecondOrderOfferFailureCode;
+  reason?: string;
+  refresh?: boolean;
+  error?: string;
+  data?: {
+    batchId: string;
+    orderIds: string[];
+    stopOrder: [string, string];
+    combinedPayout: number;
+    currentEarning: number;
+    additionalEarning: number;
+    firstStopPayout: SecondOrderOffer['firstStopPayout'];
+    secondStopPayout: SecondOrderOffer['secondStopPayout'];
+  };
+}
+
+function staleOfferResult(error = 'This offer is no longer available. Refreshing the latest offer.'): AcceptSecondOrderOfferResult {
+  return { success: false, code: 'STALE_OFFER', refresh: true, error };
+}
+
+function mapRpcRefusal(reason: string | null | undefined): AcceptSecondOrderOfferResult {
+  switch (reason) {
+    case 'stale_active':
+    case 'stale_location':
+    case 'active_not_found':
+    case 'candidate_not_found':
+    case 'candidate_unavailable':
+      return staleOfferResult('This offer changed. Refreshing the latest offer.');
+    case 'suppressed':
+      return {
+        success: false,
+        code: 'REFUSED',
+        reason: 'suppressed',
+        refresh: true,
+        error: 'This offer was declined for your current trip.',
+      };
+    case 'rider_not_found':
+    case 'rider_ineligible':
+      return {
+        success: false,
+        code: 'REFUSED',
+        reason: reason ?? 'rider_ineligible',
+        refresh: true,
+        error: 'You are not eligible for this offer right now.',
+      };
+    case 'pickup_started':
+      return {
+        success: false,
+        code: 'REFUSED',
+        reason: 'pickup_started',
+        refresh: true,
+        error: 'Pickup has already started for one of these orders.',
+      };
+    case 'invalid_state':
+    case 'already_batched':
+    case 'capacity':
+    case 'restaurant_mismatch':
+      return {
+        success: false,
+        code: 'REFUSED',
+        reason: reason ?? 'invalid_state',
+        refresh: true,
+        error: 'The order state changed. Refreshing the latest offer.',
+      };
+    case 'invalid_stop_order':
+      return staleOfferResult('The offer sequence changed. Refreshing the latest offer.');
+    default:
+      return {
+        success: false,
+        code: 'CONFLICT',
+        reason: reason ?? 'conflict',
+        refresh: true,
+        error: 'Could not accept this offer. Please try again.',
+      };
+  }
+}
+
+interface AcceptSecondOrderRpcRow {
+  accepted?: boolean | null;
+  batch_id?: string | null;
+  order_ids?: string[] | null;
+  stop_order?: unknown;
+  reason?: string | null;
+}
+
+/**
+ * Explicit second-order acceptance contract. Recomputes compatibility and
+ * quote against current DB state, compares them with the displayed offer, and
+ * calls the atomic DB RPC. Never silently accepts the candidate as a solo
+ * order on rejection/staleness.
+ */
+export async function acceptSecondOrderOffer(
+  sessionToken: string,
+  riderId: string,
+  offeredOffer: SecondOrderOffer,
+): Promise<AcceptSecondOrderOfferResult> {
+  if (!isValidUUID(riderId) || !isValidSecondOrderOfferPayload(offeredOffer, isValidUUID)) {
+    return { success: false, code: 'INVALID_REQUEST', refresh: false, error: 'Invalid second-order offer request' };
+  }
+
+  const session = await verifyRiderToken(sessionToken);
+  if (!session.success) {
+    return { success: false, code: 'INVALID_REQUEST', refresh: false, error: session.error || 'Invalid session' };
+  }
+  if (!session.session || session.session.id !== riderId) {
+    return { success: false, code: 'INVALID_REQUEST', refresh: false, error: 'Unauthorized: rider session does not match' };
+  }
+
+  try {
+    const { data: riderRow, error: riderErr } = await supabaseAdmin
+      .from('riders')
+      .select('phone, is_online, is_active, outstanding_penalty_debt, order_returns(id, status, created_at), current_location, location_updated_at')
+      .eq('id', riderId)
+      .single();
+    if (riderErr || !riderRow) {
+      logger.error('[acceptSecondOrderOffer] rider fetch failed:', riderErr);
+      return staleOfferResult();
+    }
+    if (riderRow.is_online === false) {
+      return {
+        success: false,
+        code: 'REFUSED',
+        reason: 'rider_offline',
+        refresh: false,
+        error: 'Rider is offline',
+      };
+    }
+    if (isRiderLockedForOffers(riderRow)) {
+      return {
+        success: false,
+        code: 'REFUSED',
+        reason: 'rider_locked',
+        refresh: false,
+        error: RIDER_PROFILE_LOCK_ERROR,
+      };
+    }
+
+    const { data: activeRows, error: activeErr } = await supabaseAdmin
+      .from('orders')
+      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, food_ready_at')
+      .eq('rider_id', riderId)
+      .not('order_status', 'in', '("delivered","cancelled")')
+      .limit(2);
+    if (activeErr) {
+      logger.error('[acceptSecondOrderOffer] active order fetch failed:', activeErr);
+      return {
+        success: false,
+        code: 'CONFLICT',
+        refresh: true,
+        error: 'Could not verify your current trip. Please try again.',
+      };
+    }
+    const activeList = (activeRows as unknown as SecondOrderOrderRow[] | null) || [];
+    if (activeList.length !== 1 || activeList[0].id !== offeredOffer.activeOrderId) {
+      return staleOfferResult();
+    }
+    const activeRow = activeList[0];
+    if (!isActiveOrderEligibleForSecondOrder(activeRow, new Set())) {
+      return staleOfferResult();
+    }
+    const { data: candidateData, error: candidateErr } = await supabaseAdmin
+      .from('orders')
+      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, food_ready_at')
+      .eq('id', offeredOffer.candidateOrderId)
+      .single();
+    if (candidateErr || !candidateData) {
+      return staleOfferResult();
+    }
+    const candidateRow = candidateData as unknown as SecondOrderOrderRow;
+    if (
+      isOrderStale(candidateRow as unknown as { prep_deadline?: string | null; created_at?: string | null }) ||
+      !isCandidateOrderEligibleForSecondOrder(candidateRow, activeRow.restaurant_id, new Set())
+    ) {
+      return staleOfferResult();
+    }
+
+    const { data: rejectionsData, error: rejectionsErr } = await (supabaseAdmin as unknown as {
+      from: (t: string) => {
+        select: (cols: string) => { eq: (c: string, v: string) => Promise<{ data: RiderOfferRejectionRow[] | null; error: unknown }> };
+      };
+    })
+      .from('rider_offer_rejections')
+      .select('order_id, rejected_at')
+      .eq('rider_id', riderId);
+    if (rejectionsErr) {
+      logger.error('[acceptSecondOrderOffer] rejection fetch failed:', rejectionsErr);
+      return {
+        success: false,
+        code: 'CONFLICT',
+        refresh: true,
+        error: 'Could not verify offer state. Please try again.',
+      };
+    }
+    const rejections = (rejectionsData as unknown as RiderOfferRejectionRow[] | null) || [];
+    if (isCandidateRejectedForCurrentTrip(rejections, candidateRow.id, activeTripStartIso(activeRow))) {
+      return mapRpcRefusal('suppressed');
+    }
+
+    const { data: pickupRows, error: pickupErr } = await supabaseAdmin
+      .from('order_pickup_codes')
+      .select('order_id, closed_at')
+      .in('order_id', [activeRow.id, candidateRow.id]);
+    if (pickupErr) {
+      logger.error('[acceptSecondOrderOffer] pickup-code fetch failed:', pickupErr);
+      return {
+        success: false,
+        code: 'CONFLICT',
+        refresh: true,
+        error: 'Could not verify pickup state. Please try again.',
+      };
+    }
+    const closedCodes = closedPickupCodeIds(pickupRows as unknown as ClosedPickupCodeRow[] | null);
+    if (
+      !isActiveOrderEligibleForSecondOrder(activeRow, closedCodes) ||
+      !isCandidateOrderEligibleForSecondOrder(candidateRow, activeRow.restaurant_id, closedCodes)
+    ) {
+      return staleOfferResult();
+    }
+
+    const payoutConfig = await getRiderPayoutConfig();
+    const riderLocation = toRiderLocationSnapshot(
+      riderRow.current_location,
+      riderRow.location_updated_at,
+    );
+    const evaluation = evaluateAutomaticBatch({
+      activeOrder: toOrderSnapshot(activeRow),
+      candidateOrder: toOrderSnapshot(candidateRow),
+      riderLocation,
+      restaurant: getRestoCoordinates(),
+      nowMs: Date.now(),
+      payoutConfig,
+      resolveLeg: resolveCachedOrEstimatedLeg,
+    });
+    if (!evaluation.compatible) {
+      return staleOfferResult('This offer is no longer compatible. Refreshing the latest offer.');
+    }
+    const recomputed = evaluation.offer;
+
+    if (
+      offeredOffer.stopOrder[0] !== recomputed.stopOrder[0] ||
+      offeredOffer.stopOrder[1] !== recomputed.stopOrder[1] ||
+      offeredOffer.firstOrderId !== recomputed.firstOrderId ||
+      offeredOffer.secondOrderId !== recomputed.secondOrderId ||
+      offeredOffer.version !== recomputed.version ||
+      !secondOrderOfferRouteEqual(offeredOffer.route, recomputed.route) ||
+      !secondOrderOfferDeadlinesEqual(offeredOffer, recomputed)
+    ) {
+      return staleOfferResult();
+    }
+    if (!secondOrderOfferQuoteMatches(offeredOffer, recomputed)) {
+      return {
+        success: false,
+        code: 'CHANGED_PAYOUT',
+        reason: 'payout_changed',
+        refresh: true,
+        error: 'The payout changed. Refreshing the latest offer.',
+      };
+    }
+
+    const tripDistanceKm =
+      recomputed.route.legs.riderToRestaurant.distanceKm +
+      recomputed.route.legs.restaurantToFirstStop.distanceKm +
+      recomputed.route.legs.firstStopToSecondStop.distanceKm;
+
+    const { data: rpcData, error: rpcError } = await supabaseAdmin.rpc('accept_second_order_batch', {
+      p_rider_id: riderId,
+      p_active_order_id: activeRow.id,
+      p_candidate_order_id: candidateRow.id,
+      p_first_order_id: recomputed.firstOrderId,
+      p_second_order_id: recomputed.secondOrderId,
+      p_active_accepted_at: activeRow.rider_accepted_at ?? null,
+      p_expected_rider_location_updated_at:
+        typeof riderRow.location_updated_at === 'string' ? riderRow.location_updated_at : null,
+      p_first_base_pay: recomputed.firstStopPayout.basePay,
+      p_first_return_pay: recomputed.firstStopPayout.returnPay,
+      p_second_base_pay: recomputed.secondStopPayout.basePay,
+      p_second_return_pay: recomputed.secondStopPayout.returnPay,
+      p_trip_distance_km: Math.round(tripDistanceKm * 100) / 100,
+    });
+
+    if (rpcError) {
+      logger.error('[acceptSecondOrderOffer] RPC failed:', rpcError);
+      return {
+        success: false,
+        code: 'CONFLICT',
+        reason: 'rpc_error',
+        refresh: true,
+        error: 'Could not accept this offer — the order state changed. Refreshing the latest offer.',
+      };
+    }
+
+    const rpcRows = (Array.isArray(rpcData) ? rpcData : rpcData ? [rpcData] : []) as unknown as AcceptSecondOrderRpcRow[];
+    const row = rpcRows[0];
+    if (!row) {
+      return {
+        success: false,
+        code: 'CONFLICT',
+        reason: 'empty_rpc_response',
+        refresh: true,
+        error: 'Could not accept this offer. Please try again.',
+      };
+    }
+    if (!row.accepted) {
+      return mapRpcRefusal(row.reason);
+    }
+    if (!row.batch_id) {
+      return {
+        success: false,
+        code: 'CONFLICT',
+        reason: 'missing_batch_id',
+        refresh: true,
+        error: 'Could not accept this offer. Please try again.',
+      };
+    }
+
+    revalidatePath('/admin/orders');
+    revalidatePath('/admin/reports');
+    revalidatePath(`/track/order/${activeRow.id}`);
+    revalidatePath(`/track/order/${candidateRow.id}`);
+
+    return {
+      success: true,
+      data: {
+        batchId: row.batch_id,
+        orderIds: Array.isArray(row.order_ids) ? row.order_ids : [...recomputed.stopOrder],
+        stopOrder: recomputed.stopOrder,
+        combinedPayout: recomputed.combinedPayout,
+        currentEarning: recomputed.currentEarning,
+        additionalEarning: recomputed.additionalEarning,
+        firstStopPayout: recomputed.firstStopPayout,
+        secondStopPayout: recomputed.secondStopPayout,
+      },
+    };
+  } catch (err) {
+    logger.error('[acceptSecondOrderOffer] unexpected error:', err);
+    return {
+      success: false,
+      code: 'CONFLICT',
+      reason: 'unexpected_error',
+      refresh: true,
+      error: 'Could not accept this offer. Please try again.',
+    };
   }
 }
 

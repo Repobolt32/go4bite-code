@@ -149,7 +149,7 @@ import {
 
 import { calculateRiderPayout, computeSettlementBreakdown } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
-import { clearTripRouteCaches, matrixLegKey } from '@/lib/tripRouteCache';
+import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
 import { estimateRoadRoute } from '@/lib/batch';
 
@@ -1002,163 +1002,26 @@ describe('riderActions', () => {
       expect(capturedUpdate as Record<string, unknown>).not.toHaveProperty('batch_id');
     });
 
-    it('should keep full solo earning on 2nd accept with 1 active order (no batch discount)', async () => {
+    it('rejects a second active accept when rider already has 1 ready active order without updating', async () => {
       const mockOrder = { distance_km: 2.5, duration_seconds: 600, lat: 24.795, lng: 85.015 };
       const mockRider = { phone: '8888888888', is_online: true };
-      const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
-      let capturedUpdate: Record<string, unknown> | null = null;
-
-      distanceMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce({ distanceKm: 4.0, durationSeconds: 600, legs: [] });
-
-      mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) }) // early rider_id check
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) }) // order details
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) }) // rider phone
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => Promise.resolve({ data: [{ id: 'other-order-id', lat: 24.793, lng: 85.013, distance_km: 2.0, order_status: 'preparing' }], error: null }) }) }) }) // active orders: 1 batchable
-        .mockReturnValueOnce({ // FCFS update — capture payload
-          update: (payload: Record<string, unknown>) => {
-            capturedUpdate = payload;
-            return {
-              eq: () => ({
-                is: () => ({
-                  is: () => ({
-                    in: () => ({
-                      select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
-                    }),
-                  }),
-                }),
-              }),
-            };
-          },
-        });
-
-      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
-
-      expect(result.success).toBe(true);
-      expect((result as unknown as AcceptOrderSuccess).earning).toBe(30); // full solo payout of the 2.5 km order, no batch discount
-      expect(capturedUpdate as Record<string, unknown>).not.toHaveProperty('batch_id');
-      expect((capturedUpdate as unknown as { rider_earning: number }).rider_earning).toBe(30);
-    });
-
-    it('should reject 3rd accept when rider already has 2 active orders', async () => {
-      const mockOrder = { distance_km: 2.5, duration_seconds: 600, lat: null, lng: null };
-      const mockRider = { phone: '8888888888' };
-
-      mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) }) // early rider_id check
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) }) // order details
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) }) // rider phone
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => Promise.resolve({ data: [{ id: 'order-a' }, { id: 'order-b' }], error: null }) }) }) }); // active orders: 2 → cap
-
-      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
-
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('Rider already has 2 active orders. Complete one first.');
-    });
-
-    it('Gap3: 0 active orders → accepts any valid unassigned order (no distance gate)', async () => {
-      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.79, lng: 85.06 };
-      const mockRider = { phone: '8888888888', is_online: true };
-      const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
 
       mocks.mockFrom
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => Promise.resolve({ data: [], error: null }) }) }) })
-        .mockReturnValueOnce({
-          update: () => ({
-            eq: () => ({
-              is: () => ({
-                is: () => ({
-                  in: () => ({
-                    select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
-                  }),
-                }),
-              }),
-            }),
-          }),
-        });
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => Promise.resolve({ data: [{ id: 'other-order-id', lat: 24.793, lng: 85.013, distance_km: 2.0, order_status: 'ready' }], error: null }) }) }) });
 
       const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
-      expect(result.success).toBe(true);
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('You already have an active order. Accept a second-order offer or complete it first.');
+      expect(mocks.mockFrom).toHaveBeenCalledTimes(4);
       expect(distanceMocks.getGoogleMapsTripRouteData).not.toHaveBeenCalled();
+      expect(distanceMocks.getGoogleMapsRouteData).not.toHaveBeenCalled();
     });
 
-    it('Gap3: batchable pair accepts (delay within promise)', async () => {
-      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.795, lng: 85.06, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(), rider_earning: null };
-      const mockRider = { phone: '8888888888', is_online: true };
-      const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
-
-      // 7km at 22km/h => 1145s (19min) but still within promise 15? Actually need feasible: use small trip 3km 491s (8min) < promise 15
-      distanceMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce({ distanceKm: 3.0, durationSeconds: Math.round(3.0 / 22 * 3600), legs: [] });
-
-      mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => Promise.resolve({ data: [{ id: 'active-1', lat: 24.793, lng: 85.02, distance_km: 3.0, order_status: 'preparing' }], error: null }) }) }) })
-        .mockReturnValueOnce({
-          update: () => ({
-            eq: () => ({
-              is: () => ({
-                is: () => ({
-                  in: () => ({
-                    select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
-                  }),
-                }),
-              }),
-            }),
-          }),
-        });
-
-      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
-
-      expect(result.success).toBe(true);
-      expect(distanceMocks.getGoogleMapsTripRouteData).not.toHaveBeenCalled();
-    });
-
-    it('Gap3: non-batchable pair rejects (batched ETA exceeds promise)', async () => {
-      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.79, lng: 85.06, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(), rider_earning: null };
-      const mockRider = { phone: '8888888888', is_online: true };
-
-      // 25km at 22km/h => 4090s (68min) >> promise 15min => non-batchable
-      distanceMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce({ distanceKm: 25.0, durationSeconds: Math.round(25.0 / 22 * 3600), legs: [] });
-
-      mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => Promise.resolve({ data: [{ id: 'active-1', lat: 24.75, lng: 84.97, distance_km: 3.0, order_status: 'preparing' }], error: null }) }) }) });
-
-      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
-
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('Order too far to batch with your current order');
-      expect(mocks.mockUpdate).not.toHaveBeenCalled();
-    });
-
-    it('Gap3: route null falls back to estimate and still rejects when estimate exceeds promise', async () => {
-      // far candidate makes estimate trip huge (~30km => 4909s >> promise)
-      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.95, lng: 85.15, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(), rider_earning: null };
-      const mockRider = { phone: '8888888888', is_online: true };
-
-      distanceMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce(null);
-
-      mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => Promise.resolve({ data: [{ id: 'active-1', lat: 24.793, lng: 85.02, distance_km: 3.0, order_status: 'ready' }], error: null }) }) }) });
-
-      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
-
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('Order too far to batch with your current order');
-    });
-
-    it('Gap3: out_for_delivery active order always rejects second accept', async () => {
+    it('rejects a second active accept when the first order is out_for_delivery — solo fallback never batches', async () => {
       const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.79, lng: 85.06 };
       const mockRider = { phone: '8888888888', is_online: true };
 
@@ -1171,39 +1034,8 @@ describe('riderActions', () => {
       const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe('Finish your current delivery first — new orders unlock right after');
+      expect(result.error).toBe('You already have an active order. Accept a second-order offer or complete it first.');
       expect(distanceMocks.getGoogleMapsTripRouteData).not.toHaveBeenCalled();
-    });
-
-    it('Gap3: missing distance_km uses estimateRoadRoute (zero Google) then batchable accepts', async () => {
-      const mockOrder = { distance_km: null, duration_seconds: null, lat: 24.795, lng: 85.06, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(), rider_earning: null };
-      const mockRider = { phone: '8888888888', is_online: true };
-      const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
-
-      distanceMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce({ distanceKm: 3.0, durationSeconds: Math.round(3.0 / 22 * 3600), legs: [] });
-
-      mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => Promise.resolve({ data: [{ id: 'active-1', lat: 24.793, lng: 85.02, distance_km: 3.0, order_status: 'preparing' }], error: null }) }) }) })
-        .mockReturnValueOnce({
-          update: () => ({
-            eq: () => ({
-              is: () => ({
-                is: () => ({
-                  in: () => ({
-                    select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
-                  }),
-                }),
-              }),
-            }),
-          }),
-        });
-
-      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
-
-      expect(result.success).toBe(true);
     });
 
     it('GAP-7 [C7.2]: should reject accept when order is stale past prep_deadline + grace with no DB write', async () => {
@@ -2839,57 +2671,92 @@ describe('riderActions', () => {
       expect(result.data).toHaveLength(2);
     });
 
-    it('1 active + non-batchable candidate → excluded', async () => {
-      const active = [{ id: 'active-1', order_status: 'preparing', lat: 24.793, lng: 85.02, distance_km: 3.0, duration_seconds: 500, prep_deadline: '2099-01-01T00:00:00.000Z' }];
-      const candidates = [
-        { id: '99999999-9999-9999-9999-999999999999', order_status: 'preparing', rider_id: null, lat: 24.95, lng: 85.15, distance_km: 5.0, duration_seconds: 500, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString() },
-      ];
-      const resto = { lat: 24.79, lng: 85.01 };
-      const first = { lat: 24.793, lng: 85.02 };
-      const second = { lat: 24.95, lng: 85.15 };
-      const m = new Map<string, { distanceKm: number; durationSeconds: number }>();
-      m.set(matrixLegKey(resto, first), { distanceKm: 3.0, durationSeconds: Math.round(3.0 / 22 * 3600) });
-      m.set(matrixLegKey(first, second), { distanceKm: 20.0, durationSeconds: Math.round(20.0 / 22 * 3600) });
-      m.set(matrixLegKey(resto, second), { distanceKm: 5.0, durationSeconds: Math.round(5.0 / 22 * 3600) });
-      distanceMocks.getGoogleMapsRouteMatrixData.mockResolvedValueOnce(m);
-
+    it('1 active ready first order + incompatible far candidate → no second-order offer', async () => {
+      const active = [{
+        id: 'active-1', order_status: 'ready', rider_id: VALID_RIDER_ID, restaurant_id: 'rest-1',
+        batch_id: null, lat: 24.793, lng: 85.02, distance_km: 3.0, duration_seconds: 180,
+        prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(),
+        rider_earning: 20, rider_peak_pay: 0, rapido_booked_at: null,
+        pickup_otp_verified_at: null, rider_started_at: null, food_ready_at: null,
+      }];
+      const candidates = [{
+        id: '99999999-9999-9999-9999-999999999999', order_status: 'ready', rider_id: null,
+        restaurant_id: 'rest-1', batch_id: null, lat: 24.95, lng: 85.15, distance_km: 5.0,
+        duration_seconds: 500, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(),
+        rapido_booked_at: null,
+      }];
       mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, current_location: { lat: 24.79, lng: 85.01 }, location_updated_at: new Date().toISOString() }, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) })
         .mockReturnValueOnce(mockCandidateQuery(candidates))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) })
+        .mockReturnValueOnce({ select: () => ({ in: () => Promise.resolve({ data: [], error: null }) }) });
 
       const result = await getOffersForRider('valid_token');
 
       expect(result.success).toBe(true);
       expect(result.data).toEqual([]);
+      expect(result.secondOrderOffer).toBeNull();
+      expect(distanceMocks.getGoogleMapsRouteMatrixData).not.toHaveBeenCalled();
     });
 
-    it('1 active + batchable candidate → included', async () => {
-      const active = [{ id: 'active-1', order_status: 'preparing', lat: 24.793, lng: 85.02, distance_km: 3.0, duration_seconds: 500, prep_deadline: '2099-01-01T00:00:00.000Z' }];
-      const candidates = [
-        { id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', order_status: 'preparing', rider_id: null, lat: 24.795, lng: 85.06, distance_km: 2.0, duration_seconds: 500, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString() },
-      ];
-      const resto = { lat: 24.79, lng: 85.01 };
-      const first = { lat: 24.793, lng: 85.02 };
-      const second = { lat: 24.795, lng: 85.06 };
-      const m = new Map<string, { distanceKm: number; durationSeconds: number }>();
-      m.set(matrixLegKey(resto, first), { distanceKm: 1.0, durationSeconds: Math.round(1.0 / 22 * 3600) });
-      m.set(matrixLegKey(first, second), { distanceKm: 1.5, durationSeconds: Math.round(1.5 / 22 * 3600) });
-      m.set(matrixLegKey(resto, second), { distanceKm: 2.0, durationSeconds: Math.round(2.0 / 22 * 3600) });
-      distanceMocks.getGoogleMapsRouteMatrixData.mockResolvedValueOnce(m);
-
+    it('1 active preparing first order → no second-order offer and no candidate fetch', async () => {
+      const active = [{
+        id: 'active-1', order_status: 'preparing', rider_id: VALID_RIDER_ID, restaurant_id: 'rest-1',
+        batch_id: null, lat: 24.793, lng: 85.02, distance_km: 3.0, duration_seconds: 180,
+        prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(),
+      }];
       mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true }, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) })
-        .mockReturnValueOnce(mockCandidateQuery(candidates))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, current_location: { lat: 24.79, lng: 85.01 }, location_updated_at: new Date().toISOString() }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) });
 
       const result = await getOffersForRider('valid_token');
 
       expect(result.success).toBe(true);
-      expect(result.data).toHaveLength(1);
-      expect(result.data![0].id).toBe('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+      expect(result.data).toEqual([]);
+      expect(result.secondOrderOffer).toBeNull();
+      expect(mocks.mockFrom).toHaveBeenCalledTimes(2);
+    });
+
+    it('1 active ready first order + compatible ready candidate → secondOrderOffer generated', async () => {
+      const active = [{
+        id: 'aaaaaaaa-0000-0000-0000-000000000001', order_status: 'ready', rider_id: VALID_RIDER_ID,
+        restaurant_id: 'rest-1', batch_id: null, lat: 24.793, lng: 85.02, distance_km: 1.0,
+        duration_seconds: 180, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(),
+        rider_earning: 30, rider_peak_pay: 0, rapido_booked_at: null,
+        pickup_otp_verified_at: null, rider_started_at: null, food_ready_at: null,
+      }];
+      const candidates = [{
+        id: 'cccccccc-0000-0000-0000-000000000002', order_status: 'ready', rider_id: null,
+        restaurant_id: 'rest-1', batch_id: null, lat: 24.793, lng: 85.025, distance_km: 1.5,
+        duration_seconds: 240, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(),
+        rapido_booked_at: null, rider_peak_pay: 0, pickup_otp_verified_at: null, rider_started_at: null,
+      }];
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, current_location: { lat: 24.79, lng: 85.01 }, location_updated_at: new Date().toISOString() }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) })
+        .mockReturnValueOnce(mockCandidateQuery(candidates))
+        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) })
+        .mockReturnValueOnce({ select: () => ({ in: () => Promise.resolve({ data: [], error: null }) }) });
+
+      const result = await getOffersForRider('valid_token');
+
+      expect(result.success).toBe(true);
+      expect(result.data).toEqual([]);
+      const offer = result.secondOrderOffer;
+      expect(offer).not.toBeNull();
+      expect(offer?.activeOrderId).toBe(active[0].id);
+      expect(offer?.candidateOrderId).toBe(candidates[0].id);
+      expect(offer?.stopOrder).toEqual([active[0].id, candidates[0].id]);
+      expect(offer?.combinedPayout).toBe(offer!.firstStopPayout.total + offer!.secondStopPayout.total);
+      expect(offer?.additionalEarning).toBe(offer!.combinedPayout - offer!.currentEarning);
+      expect(offer?.firstStopPayout.orderId).toBe(active[0].id);
+      expect(offer?.secondStopPayout.orderId).toBe(candidates[0].id);
+      expect(offer?.route.legs.restaurantToFirstStop).toEqual({ distanceKm: 1.0, durationSeconds: 180 });
+      expect(offer?.route.legs.restaurantToSecondStop).toEqual({ distanceKm: 1.5, durationSeconds: 240 });
+      expect(offer?.version).toBeTruthy();
+      expect(distanceMocks.getGoogleMapsRouteMatrixData).not.toHaveBeenCalled();
+      expect(distanceMocks.getGoogleMapsTripRouteData).not.toHaveBeenCalled();
     });
 
     it('rejected within cooldown → excluded', async () => {
@@ -2947,42 +2814,42 @@ describe('riderActions', () => {
       expect(result.data![0].id).toBe('eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee');
     });
 
-    it('matrix snapshot cache avoids second Google call for same pair within TTL', async () => {
-      const active = [{ id: 'active-cache-1', order_status: 'preparing', lat: 24.793, lng: 85.02, distance_km: 3.0, duration_seconds: 500, prep_deadline: '2099-01-01T00:00:00.000Z' }];
-      const candidates = [
-        { id: 'ffff0000-ffff-ffff-ffff-ffffffffffff', order_status: 'preparing', rider_id: null, lat: 24.795, lng: 85.06, distance_km: 2.0, duration_seconds: 500, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString() },
-      ];
-      const resto = { lat: 24.79, lng: 85.01 };
-      const first = { lat: 24.793, lng: 85.02 };
-      const secondPt = { lat: 24.795, lng: 85.06 };
-      const m = new Map<string, { distanceKm: number; durationSeconds: number }>();
-      m.set(matrixLegKey(resto, first), { distanceKm: 1.0, durationSeconds: Math.round(1.0 / 22 * 3600) });
-      m.set(matrixLegKey(first, secondPt), { distanceKm: 1.5, durationSeconds: Math.round(1.5 / 22 * 3600) });
-      m.set(matrixLegKey(resto, secondPt), { distanceKm: 2.0, durationSeconds: Math.round(2.0 / 22 * 3600) });
-      distanceMocks.getGoogleMapsRouteMatrixData.mockResolvedValueOnce(m);
+    it('second-order offer uses local route estimates without Google calls and stays stable across polls', async () => {
+      const active = [{
+        id: 'aaaaaaaa-0000-0000-0000-000000000011', order_status: 'ready', rider_id: VALID_RIDER_ID,
+        restaurant_id: 'rest-1', batch_id: null, lat: 24.793, lng: 85.02, distance_km: 1.0,
+        duration_seconds: 180, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(),
+        rider_earning: 30, rider_peak_pay: 0, rapido_booked_at: null,
+        pickup_otp_verified_at: null, rider_started_at: null, food_ready_at: null,
+      }];
+      const candidates = [{
+        id: 'ffff0000-ffff-ffff-ffff-ffffffffffff', order_status: 'ready', rider_id: null,
+        restaurant_id: 'rest-1', batch_id: null, lat: 24.793, lng: 85.025, distance_km: 1.5,
+        duration_seconds: 240, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(),
+        rapido_booked_at: null, rider_peak_pay: 0,
+      }];
+      const rider = { is_online: true, current_location: { lat: 24.79, lng: 85.01 }, location_updated_at: new Date().toISOString() };
+      const program = () => {
+        mocks.mockFrom
+          .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: rider, error: null }) }) }) })
+          .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) })
+          .mockReturnValueOnce(mockCandidateQuery(candidates))
+          .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) })
+          .mockReturnValueOnce({ select: () => ({ in: () => Promise.resolve({ data: [], error: null }) }) });
+      };
 
-      mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true }, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) })
-        .mockReturnValueOnce(mockCandidateQuery(candidates))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
-
+      program();
       const firstRes = await getOffersForRider('valid_token');
       expect(firstRes.success).toBe(true);
-      expect(firstRes.data).toHaveLength(1);
-      expect(distanceMocks.getGoogleMapsRouteMatrixData).not.toHaveBeenCalled();
+      expect(firstRes.secondOrderOffer).not.toBeNull();
 
-      // second call with same pair should hit snapshot cache (no new matrix fetch)
-      mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true }, error: null }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) })
-        .mockReturnValueOnce(mockCandidateQuery(candidates))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
-
-      const second = await getOffersForRider('valid_token');
-      expect(second.success).toBe(true);
-      expect(second.data).toHaveLength(1);
+      program();
+      const secondRes = await getOffersForRider('valid_token');
+      expect(secondRes.success).toBe(true);
+      expect(secondRes.secondOrderOffer?.version).toBe(firstRes.secondOrderOffer?.version);
       expect(distanceMocks.getGoogleMapsRouteMatrixData).not.toHaveBeenCalled();
+      expect(distanceMocks.getGoogleMapsTripRouteData).not.toHaveBeenCalled();
+      expect(distanceMocks.getGoogleMapsRouteData).not.toHaveBeenCalled();
     });
 
     it('excludes candidates that are booked for Rapido', async () => {
@@ -3023,8 +2890,12 @@ describe('riderActions', () => {
           id: '33330000-3333-3333-3333-333333333333',
           order_status: 'ready',
           rider_id: null,
-          lat: 24.795,
-          lng: 85.06,
+          restaurant_id: 'rest-1',
+          batch_id: null,
+          rider_peak_pay: 0,
+          rapido_booked_at: null,
+          lat: 24.793,
+          lng: 85.025,
           distance_km: 4.0,
           duration_seconds: 500,
           prep_deadline: '2099-01-01T00:00:00.000Z',
@@ -3068,35 +2939,37 @@ describe('riderActions', () => {
       expect(soloRes.data![0]).not.toHaveProperty('rider_peak_pay');
       expect(soloRes.data![1].rider_earning).toBeNull();
 
-      // 1 active (batchable) path
+      // 1 active (second-order offer) path
       const active = [{
-        id: 'active-offer-1',
-        order_status: 'preparing',
+        id: 'aaaaaaaa-0000-0000-0000-000000000021',
+        order_status: 'ready',
+        rider_id: VALID_RIDER_ID,
+        restaurant_id: 'rest-1',
+        batch_id: null,
         lat: 24.793,
         lng: 85.02,
         distance_km: 3.0,
         duration_seconds: 500,
         prep_deadline: '2099-01-01T00:00:00.000Z',
+        created_at: new Date().toISOString(),
+        rider_earning: 56,
+        rider_peak_pay: 0,
+        pickup_otp_verified_at: null,
+        rider_started_at: null,
+        food_ready_at: null,
       }];
-      const resto = { lat: 24.79, lng: 85.01 };
-      const first = { lat: 24.793, lng: 85.02 };
-      const secondPt = { lat: 24.795, lng: 85.06 };
-      const m = new Map<string, { distanceKm: number; durationSeconds: number }>();
-      m.set(matrixLegKey(resto, first), { distanceKm: 1.0, durationSeconds: Math.round(1.0 / 22 * 3600) });
-      m.set(matrixLegKey(first, secondPt), { distanceKm: 1.5, durationSeconds: Math.round(1.5 / 22 * 3600) });
-      m.set(matrixLegKey(resto, secondPt), { distanceKm: 2.0, durationSeconds: Math.round(2.0 / 22 * 3600) });
-      distanceMocks.getGoogleMapsRouteMatrixData.mockResolvedValueOnce(m);
-
       mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, current_location: { lat: 24.79, lng: 85.01 }, location_updated_at: new Date().toISOString() }, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) })
         .mockReturnValueOnce(selectSpy([candidates[0]]))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) })
+        .mockReturnValueOnce({ select: () => ({ in: () => Promise.resolve({ data: [], error: null }) }) });
 
       const batchRes = await getOffersForRider('valid_token');
       expect(batchRes.success).toBe(true);
-      expect(batchRes.data).toHaveLength(1);
-      expect(batchRes.data![0].rider_earning).toBe(56);
+      expect(batchRes.data).toEqual([]);
+      expect(batchRes.secondOrderOffer?.currentEarning).toBe(56);
+      expect(batchRes.secondOrderOffer?.candidateOrderId).toBe(candidates[0].id);
     });
   });
 
