@@ -81,10 +81,12 @@ vi.mock('@/lib/orderRoute', () => ({
 
 const batchDissolutionMocks = vi.hoisted(() => ({
   dissolveBatchForOrder: vi.fn(),
+  soloMetricsForInvalidPrePickupBatch: vi.fn(async () => null),
 }));
 
 vi.mock('@/lib/batchDissolution', () => ({
   dissolveBatchForOrder: batchDissolutionMocks.dissolveBatchForOrder,
+  soloMetricsForInvalidPrePickupBatch: batchDissolutionMocks.soloMetricsForInvalidPrePickupBatch,
 }));
 
 import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateAutoRejectMinutes, updateCancellationFee, updateMinOrderAmount, updateOperatingHours, recoverStuckRefunds, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
@@ -1940,6 +1942,26 @@ describe('ownerActions', () => {
       expect(result.success).toBe(false);
       expect(result.error).toBe('Batch: deliver stop 1 first');
       expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('batch stop-2 can override when stop 1 is cancelled', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
+      mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, batch_id: 'b1', batch_index: 2 }));
+      mocks.mockFrom.mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: { order_status: 'cancelled' }, error: null }) }) }) }) as unknown as ReturnType<typeof mocks.mockFrom> });
+      mocks.mockRpc.mockResolvedValueOnce({ error: null });
+      const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
+      expect(result.success).toBe(true);
+      expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', expect.objectContaining({ p_order_id: ORDER_ID }));
+    });
+
+    it('batch stop-2 can override when the stop 1 sibling is missing', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
+      mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, batch_id: 'b1', batch_index: 2 }));
+      mocks.mockFrom.mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: null, error: { message: 'no rows' } }) }) }) }) as unknown as ReturnType<typeof mocks.mockFrom> });
+      mocks.mockRpc.mockResolvedValueOnce({ error: null });
+      const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
+      expect(result.success).toBe(true);
+      expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', expect.objectContaining({ p_order_id: ORDER_ID }));
     });
 
     it('no distance → no payable earning → actionable refusal, no credit', async () => {

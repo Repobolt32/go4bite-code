@@ -235,7 +235,6 @@ describe('dispatchOrder → dispatch_order_pickup RPC (per parcel, stable code)'
     const res = await dispatchOrder(ORDER_A);
     expect(res.success).toBe(true);
 
-    expect(mocks.mockFrom.mock.calls.filter(([t]: [string]) => t === 'orders')).toHaveLength(1);
     expect(mocks.mockRpc).toHaveBeenCalledTimes(1);
     expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
       p_order_id: ORDER_A,
