@@ -110,6 +110,7 @@ describe('automatic batch compatibility and offer quote', () => {
     expect(isRiderLocationFresh({ ...RIDER_LOCATION, updatedAt: NOW_ISO }, NOW)).toBe(true);
     expect(isRiderLocationFresh({ ...RIDER_LOCATION, updatedAt: new Date(NOW - 60_000).toISOString() }, NOW)).toBe(true);
     expect(isRiderLocationFresh({ ...RIDER_LOCATION, updatedAt: new Date(NOW - 60_001).toISOString() }, NOW)).toBe(false);
+    expect(isRiderLocationFresh({ ...RIDER_LOCATION, updatedAt: new Date(NOW + 1).toISOString() }, NOW)).toBe(false);
     expect(isRiderLocationFresh({ ...RIDER_LOCATION, updatedAt: null }, NOW)).toBe(false);
     expect(isRiderLocationFresh(null, NOW)).toBe(false);
     expect(isRiderLocationFresh({ lat: Number.NaN, lng: 20, updatedAt: NOW_ISO }, NOW)).toBe(false);
@@ -564,6 +565,37 @@ describe('automatic batch pricing and versioning', () => {
     expect(disabled.offer.combinedPayout).toBe(74);
     expect(disabled.offer.currentEarning).toBe(43);
     expect(disabled.offer.additionalEarning).toBe(31);
+  });
+
+  it('treats a legacy null frozen peak as zero for current earning instead of recomputing live peak', () => {
+    const config: RiderPayoutConfig = {
+      ...PAYOUT_CONFIG,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+      peakPayEnabled: true,
+      peakPayStart: '00:00',
+      peakPayEnd: '23:59',
+      peakPayAmount: 50,
+    };
+    // Active order placed inside the live peak window with no frozen peak or stored earning.
+    const result = evaluateAutomaticBatch({
+      activeOrder: activeOrder({ riderEarning: null, riderPeakPay: null }),
+      candidateOrder: candidateOrder({ riderPeakPay: 11 }),
+      riderLocation: RIDER_LOCATION,
+      restaurant: RESTAURANT,
+      nowMs: NOW,
+      payoutConfig: config,
+      resolveLeg: fixtureResolver(standardLegs()),
+    });
+    expect(result.compatible).toBe(true);
+    if (!result.compatible) return;
+
+    // Stop 1 candidate: base 20 + peak 11 = 31. Stop 2 active: base 36 + return 9 + frozen peak 0 = 45.
+    expect(result.offer.firstStopPayout.total).toBe(31);
+    expect(result.offer.secondStopPayout.total).toBe(45);
+    expect(result.offer.combinedPayout).toBe(76);
+    expect(result.offer.currentEarning).toBe(45);
+    expect(result.offer.additionalEarning).toBe(31);
   });
 
   it('keeps quoted payout and stop order identical to the recomputed offer for the same state', () => {

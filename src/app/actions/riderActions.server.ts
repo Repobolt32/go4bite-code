@@ -7,7 +7,11 @@ import { revalidatePath } from 'next/cache';
 import { cookies } from 'next/headers';
 import { verifyRiderToken, signRiderSession, refreshRiderToken as _refreshRiderToken } from '@/lib/auth';
 
-import { calculateTripPayout } from '@/lib/riderPayout';
+import {
+  DEFAULT_PEAK_PAY_AMOUNT,
+  DEFAULT_RETURN_PAY_PER_KM,
+  calculateTripPayout,
+} from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { getRestoCoordinates, isValidUUID, isValidLatLng } from '@/lib/validation';
 import { logger } from '@/lib/logger';
@@ -112,6 +116,27 @@ function isRiderLockedForOffers(rider: unknown): boolean {
     outstandingPenaltyDebt: r?.outstanding_penalty_debt,
     returns: r?.order_returns,
   }).locked;
+}
+
+/**
+ * Authoritative DB clock for location freshness and rejection/trip-start
+ * consistency. Falls back to the app clock when db_now() is unavailable.
+ */
+async function getDbNow(): Promise<Date> {
+  try {
+    const { data, error } = await supabaseAdmin.rpc('db_now');
+    if (error) {
+      logger.warn('db_now() unavailable, falling back to app clock:', error.message);
+      return new Date();
+    }
+    if (typeof data === 'string') {
+      const ms = Date.parse(data);
+      if (Number.isFinite(ms)) return new Date(ms);
+    }
+  } catch (err) {
+    logger.warn('db_now() call failed, falling back to app clock:', err);
+  }
+  return new Date();
 }
 
 /** Part C: pending return legs assigned to the rider (for the return UI). */
@@ -428,7 +453,7 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     rider_earning?: number;
   } = {
     rider_id: riderId,
-    rider_accepted_at: new Date().toISOString(),
+    rider_accepted_at: (await getDbNow()).toISOString(),
     rider_phone: rider?.phone || null,
   };
 
@@ -1266,6 +1291,7 @@ export async function getOffersForRider(
       return { success: true, data: [], secondOrderOffer: null };
     }
 
+    let offerNowMs: number | null = null;
     if (active.length === 1) {
       const activeRow = active[0];
       // Ready-only automatic batching: only a single ready, uncollected,
@@ -1278,7 +1304,8 @@ export async function getOffersForRider(
         riderRow?.current_location,
         riderRow?.location_updated_at,
       );
-      if (!isRiderLocationFresh(riderLocation, Date.now())) {
+      offerNowMs = (await getDbNow()).getTime();
+      if (!isRiderLocationFresh(riderLocation, offerNowMs)) {
         return { success: true, data: [], secondOrderOffer: null };
       }
     }
@@ -1331,7 +1358,7 @@ export async function getOffersForRider(
 
     if (active.length === 0) {
       if (rejections.length > 0) {
-        const nowMs = Date.now();
+        const nowMs = (await getDbNow()).getTime();
         const cooldownMs = OFFER_REJECT_COOLDOWN_SECONDS * 1000;
         const rejectedSet = new Set<string>();
         for (const r of rejections) {
@@ -1391,7 +1418,7 @@ export async function getOffersForRider(
       candidateOrders: eligibleCandidates.map(toOrderSnapshot),
       riderLocation,
       restaurant: getRestoCoordinates(),
-      nowMs: Date.now(),
+      nowMs: offerNowMs ?? (await getDbNow()).getTime(),
       payoutConfig,
       resolveLeg: resolveCachedOrEstimatedLeg,
     });
@@ -1419,7 +1446,8 @@ export async function rejectOffer(sessionToken: string, orderId: string): Promis
       return { success: false, error: 'Invalid order ID' };
     }
     const riderId = session.session.id;
-    const nowIso = new Date().toISOString();
+    const dbNow = await getDbNow();
+    const nowIso = dbNow.toISOString();
     const { error: upsertError } = await (supabaseAdmin as unknown as {
       from: (t: string) => {
         upsert: (payload: Record<string, unknown>, opts: Record<string, unknown>) => Promise<{ error: { message: string } | null }>;
@@ -1433,7 +1461,7 @@ export async function rejectOffer(sessionToken: string, orderId: string): Promis
     }
 
     try {
-      const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const cutoff = new Date(dbNow.getTime() - 24 * 60 * 60 * 1000).toISOString();
       await (supabaseAdmin as unknown as {
         from: (t: string) => { delete: () => { lt: (col: string, val: string) => Promise<unknown> } };
       })
@@ -1484,6 +1512,7 @@ function mapRpcRefusal(reason: string | null | undefined): AcceptSecondOrderOffe
   switch (reason) {
     case 'stale_active':
     case 'stale_location':
+    case 'stale_offer':
     case 'active_not_found':
     case 'candidate_not_found':
     case 'candidate_unavailable':
@@ -1684,12 +1713,14 @@ export async function acceptSecondOrderOffer(
       riderRow.current_location,
       riderRow.location_updated_at,
     );
+    const activeOrderSnapshot = toOrderSnapshot(activeRow);
+    const candidateOrderSnapshot = toOrderSnapshot(candidateRow);
     const evaluation = evaluateAutomaticBatch({
-      activeOrder: toOrderSnapshot(activeRow),
-      candidateOrder: toOrderSnapshot(candidateRow),
+      activeOrder: activeOrderSnapshot,
+      candidateOrder: candidateOrderSnapshot,
       riderLocation,
       restaurant: getRestoCoordinates(),
-      nowMs: Date.now(),
+      nowMs: (await getDbNow()).getTime(),
       payoutConfig,
       resolveLeg: resolveCachedOrEstimatedLeg,
     });
@@ -1724,19 +1755,52 @@ export async function acceptSecondOrderOffer(
       recomputed.route.legs.restaurantToFirstStop.distanceKm +
       recomputed.route.legs.firstStopToSecondStop.distanceKm;
 
-    const { data: rpcData, error: rpcError } = await supabaseAdmin.rpc('accept_second_order_batch', {
+    const { data: rpcData, error: rpcError } = await supabaseAdmin.rpc('accept_second_order_batch_v2', {
       p_rider_id: riderId,
       p_active_order_id: activeRow.id,
       p_candidate_order_id: candidateRow.id,
       p_first_order_id: recomputed.firstOrderId,
       p_second_order_id: recomputed.secondOrderId,
-      p_active_accepted_at: activeRow.rider_accepted_at ?? null,
-      p_expected_rider_location_updated_at:
-        typeof riderRow.location_updated_at === 'string' ? riderRow.location_updated_at : null,
       p_first_base_pay: recomputed.firstStopPayout.basePay,
       p_first_return_pay: recomputed.firstStopPayout.returnPay,
       p_second_base_pay: recomputed.secondStopPayout.basePay,
       p_second_return_pay: recomputed.secondStopPayout.returnPay,
+      p_expected_restaurant_id: activeRow.restaurant_id ?? null,
+      p_expected_active_status: activeOrderSnapshot.orderStatus ?? null,
+      p_expected_active_distance_km: activeOrderSnapshot.distanceKm,
+      p_expected_active_duration_seconds: activeOrderSnapshot.durationSeconds,
+      p_expected_active_lat: activeOrderSnapshot.lat,
+      p_expected_active_lng: activeOrderSnapshot.lng,
+      p_expected_active_prep_deadline: activeOrderSnapshot.prepDeadline,
+      p_expected_active_accepted_at: activeOrderSnapshot.acceptedAt ?? null,
+      p_expected_active_rider_accepted_at: activeOrderSnapshot.riderAcceptedAt ?? null,
+      p_expected_active_created_at: activeOrderSnapshot.createdAt ?? null,
+      p_expected_active_eta_minutes: activeOrderSnapshot.etaMinutes ?? null,
+      p_expected_active_rider_earning: activeOrderSnapshot.riderEarning ?? null,
+      p_expected_active_rider_peak_pay: activeOrderSnapshot.riderPeakPay ?? null,
+      p_expected_candidate_status: candidateOrderSnapshot.orderStatus ?? null,
+      p_expected_candidate_distance_km: candidateOrderSnapshot.distanceKm,
+      p_expected_candidate_duration_seconds: candidateOrderSnapshot.durationSeconds,
+      p_expected_candidate_lat: candidateOrderSnapshot.lat,
+      p_expected_candidate_lng: candidateOrderSnapshot.lng,
+      p_expected_candidate_prep_deadline: candidateOrderSnapshot.prepDeadline,
+      p_expected_candidate_accepted_at: candidateOrderSnapshot.acceptedAt ?? null,
+      p_expected_candidate_created_at: candidateOrderSnapshot.createdAt ?? null,
+      p_expected_candidate_eta_minutes: candidateOrderSnapshot.etaMinutes ?? null,
+      p_expected_candidate_rider_earning: candidateOrderSnapshot.riderEarning ?? null,
+      p_expected_candidate_rider_peak_pay: candidateOrderSnapshot.riderPeakPay ?? null,
+      p_expected_rider_location_lat: riderLocation.lat ?? null,
+      p_expected_rider_location_lng: riderLocation.lng ?? null,
+      p_expected_rider_location_updated_at:
+        typeof riderRow.location_updated_at === 'string' ? riderRow.location_updated_at : null,
+      p_expected_base_flat_up_to_2_km: payoutConfig.flatUpTo2Km,
+      p_expected_base_per_km_above_2: payoutConfig.perKmAbove2,
+      p_expected_return_pay_enabled: Boolean(payoutConfig.returnPayEnabled),
+      p_expected_return_pay_per_km: payoutConfig.returnPayPerKm ?? DEFAULT_RETURN_PAY_PER_KM,
+      p_expected_peak_pay_enabled: Boolean(payoutConfig.peakPayEnabled),
+      p_expected_peak_pay_start: payoutConfig.peakPayStart ?? null,
+      p_expected_peak_pay_end: payoutConfig.peakPayEnd ?? null,
+      p_expected_peak_pay_amount: payoutConfig.peakPayAmount ?? DEFAULT_PEAK_PAY_AMOUNT,
       p_trip_distance_km: Math.round(tripDistanceKm * 100) / 100,
     });
 

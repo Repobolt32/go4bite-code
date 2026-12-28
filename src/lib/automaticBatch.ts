@@ -203,7 +203,8 @@ export function isRiderLocationFresh(
   if (typeof location.updatedAt !== 'string') return false;
   const updatedMs = Date.parse(location.updatedAt);
   if (!Number.isFinite(updatedMs) || !Number.isFinite(nowMs)) return false;
-  return nowMs - updatedMs <= AUTOMATIC_BATCH_LOCATION_MAX_AGE_MS;
+  const ageMs = nowMs - updatedMs;
+  return ageMs >= 0 && ageMs <= AUTOMATIC_BATCH_LOCATION_MAX_AGE_MS;
 }
 
 function parseTimestamp(value: string | null | undefined): number | null {
@@ -277,7 +278,7 @@ function currentAssignmentEarning(
   }
   return calculateTripPayout(solo.distanceKm, payoutConfig, {
     placedAt: activeOrder.createdAt ?? undefined,
-    frozenPeakPay: activeOrder.riderPeakPay ?? null,
+    frozenPeakPay: activeOrder.riderPeakPay ?? 0,
   }).total;
 }
 
