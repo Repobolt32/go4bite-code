@@ -32,6 +32,7 @@ vi.mock('@/lib/distanceRoutes', () => ({
 import {
   acceptOrder,
   getOffersForRider,
+  markOrderAsDeliveredRider,
   reportPickupIssue,
   verifyRiderPickupCode,
 } from '@/app/actions/riderActions.server';
@@ -86,15 +87,57 @@ function futureIso(minutes: number): string {
 
 async function touchRiderLocation(riderId: string): Promise<void> {
   const r = resto();
+  await setRiderAt(riderId, r.lat, r.lng);
+}
+
+async function setRiderAt(riderId: string, lat: number, lng: number): Promise<void> {
   const { error } = await supabaseAdmin
     .from('riders')
     .update({
-      current_location: { lat: r.lat, lng: r.lng },
+      current_location: { lat, lng },
       location_updated_at: new Date().toISOString(),
       is_online: true,
     })
     .eq('id', riderId);
-  if (error) throw new Error(`[integration] touch rider location: ${error.message}`);
+  if (error) throw new Error(`[integration] set rider location: ${error.message}`);
+}
+
+async function riderTotals(riderId: string): Promise<{ deliveries: number; earnings: number }> {
+  const { data, error } = await supabaseAdmin
+    .from('riders')
+    .select('total_deliveries, total_earnings')
+    .eq('id', riderId)
+    .single();
+  if (error || !data) {
+    throw new Error(`[integration] read rider totals: ${error?.message ?? 'no row'}`);
+  }
+  return {
+    deliveries: Number((data as { total_deliveries: number | null }).total_deliveries ?? 0),
+    earnings: Number((data as { total_earnings: number | null }).total_earnings ?? 0),
+  };
+}
+
+async function setPayoutSettings(patch: Record<string, unknown>): Promise<void> {
+  const { error } = await supabaseAdmin
+    .from('app_settings')
+    .update({
+      rider_base_flat_upto_2_km: 20,
+      rider_base_per_km_above_2: 12,
+      return_pay_per_km: 3,
+      ...patch,
+    })
+    .eq('id', 'global');
+  if (error) throw new Error(`[integration] update payout settings: ${error.message}`);
+}
+
+async function setBaselinePayoutSettings(): Promise<void> {
+  await setPayoutSettings({
+    return_pay_enabled: false,
+    peak_pay_enabled: false,
+    peak_pay_start: null,
+    peak_pay_end: null,
+    peak_pay_amount: 0,
+  });
 }
 
 async function newRider() {
@@ -223,6 +266,7 @@ describe('Ticket #212 pickup-issue recovery and owner readiness reconfirmation',
     resetRateLimits();
     clearTripRouteCaches();
     clearBatchMatrixCaches();
+    await setBaselinePayoutSettings().catch(() => undefined);
 
     if (createdOrderIds.length > 0) {
       const { data: orderBatchRows } = await supabaseAdmin
@@ -288,6 +332,9 @@ describe('Ticket #212 pickup-issue recovery and owner readiness reconfirmation',
     expect(reverted.pickup_issue_at).toBeTruthy();
     expect(reverted.batch_id).toBeNull();
     expect(reverted.batch_index).toBeNull();
+    expect(reverted.rider_earning).toBeNull();
+    expect(reverted.rider_base_pay).toBeNull();
+    expect(reverted.rider_return_pay).toBeNull();
     expect(reverted.payment_status).toBe('pending');
     expect(reverted.cancellation_stage).toBeNull();
     expect(reverted.cancellation_refund_amount ?? 0).toBe(0);
@@ -445,6 +492,10 @@ describe('Ticket #212 pickup-issue recovery and owner readiness reconfirmation',
     expect(missing.pickup_issue_at).toBeTruthy();
     expect(missing.batch_id).toBeNull();
     expect(missing.batch_index).toBeNull();
+    expect(missing.rider_earning).toBeNull();
+    expect(missing.rider_base_pay).toBeNull();
+    expect(missing.rider_return_pay).toBeNull();
+    expect(missing.rider_peak_pay).toBe(15);
     expect(missing.payment_status).toBe('pending');
     expect(missing.cancellation_stage).toBeNull();
     assertCommitmentFieldsPreserved(missing, {
@@ -505,6 +556,105 @@ describe('Ticket #212 pickup-issue recovery and owner readiness reconfirmation',
     expect(missingAgain.order_status).toBe('preparing');
     expect(missingAgain.rider_id).toBeNull();
     expect((await getOrder(survivorId)).rider_earning).toBe(75);
+  });
+
+  it('clears stale batched payout on a released parcel, then re-accepts it solo with return pay, frozen peak, matching offer display, and solo delivery credit', async () => {
+    await setPayoutSettings({ return_pay_enabled: true, return_pay_per_km: 3 });
+    const firstRider = await newRider();
+    const firstToken = await mintRiderToken(firstRider);
+    const observer = await newRider();
+    const observerToken = await mintRiderToken(observer);
+    const r = resto();
+    const stop1Lat = r.lat + 0.004;
+    const stop1Lng = r.lng;
+
+    const releasedId = await newOrder({
+      customerName: `${TAG}-RELEASED`,
+      orderStatus: 'ready',
+      distanceKm: 5,
+      durationSeconds: 900,
+      etaMinutes: 20,
+      riderEarning: 75,
+      riderBasePay: 60,
+      riderReturnPay: 0,
+      riderPeakPay: 15,
+      lat: stop1Lat,
+      lng: stop1Lng,
+    });
+    const survivorId = await newOrder({
+      customerName: `${TAG}-SURVIVOR-REACCEPT`,
+      orderStatus: 'ready',
+      distanceKm: 3,
+      durationSeconds: 840,
+      etaMinutes: 22,
+      riderEarning: 46,
+      riderBasePay: 36,
+      riderReturnPay: 0,
+      riderPeakPay: 10,
+      lat: r.lat + 0.009,
+      lng: r.lng,
+    });
+    await assignHeld(releasedId, firstRider.id);
+    await assignHeld(survivorId, firstRider.id);
+    const batchId = await createBatch(firstRider.id, [releasedId, survivorId]);
+    await patchOrder(releasedId, { batch_id: batchId, batch_index: 1 });
+    await patchOrder(survivorId, { batch_id: batchId, batch_index: 2 });
+    await seedPickupCode(releasedId, ORDER1_CODE);
+
+    const report = await reportPickupIssue(firstToken, releasedId, firstRider.id);
+    expect(report.success, report.success ? '' : report.error).toBe(true);
+    expect(report.data?.reason).toBe('separated');
+    expect(report.data?.survivorOrderId).toBe(survivorId);
+
+    const released = await getOrder(releasedId);
+    expect(released.order_status).toBe('preparing');
+    expect(released.rider_id).toBeNull();
+    expect(released.rider_earning).toBeNull();
+    expect(released.rider_base_pay).toBeNull();
+    expect(released.rider_return_pay).toBeNull();
+    expect(released.rider_peak_pay).toBe(15);
+    expect(released.pickup_issue_at).toBeTruthy();
+    expect(released.batch_id).toBeNull();
+
+    await signInAdmin();
+    const reconfirm = await markFoodReady(releasedId);
+    expect(reconfirm.success, reconfirm.success ? '' : reconfirm.error).toBe(true);
+    const reconfirmed = await getOrder(releasedId);
+    expect(reconfirmed.order_status).toBe('ready');
+    expect(reconfirmed.pickup_issue_at).toBeNull();
+    expect(reconfirmed.rider_earning).toBeNull();
+    expect(reconfirmed.rider_base_pay).toBeNull();
+    expect(reconfirmed.rider_return_pay).toBeNull();
+    expect(reconfirmed.rider_peak_pay).toBe(15);
+
+    // Solo quote/offer display: base 5*12=60 + return 5*3=15 + frozen peak 15 = 90.
+    const offers = await getOffersForRider(observerToken);
+    expect(offers.success).toBe(true);
+    const offered = (offers.data ?? []).find((row) => row.id === releasedId);
+    expect(offered?.rider_earning).toBe(90);
+
+    const accepted = await acceptOrder(observerToken, releasedId, observer.id);
+    expect(accepted.success, accepted.success ? '' : accepted.error).toBe(true);
+    expect(accepted.earning).toBe(90);
+    const acceptedRow = await getOrder(releasedId);
+    expect(acceptedRow.rider_id).toBe(observer.id);
+    expect(acceptedRow.rider_earning).toBe(90);
+    expect(acceptedRow.rider_base_pay).toBe(60);
+    expect(acceptedRow.rider_return_pay).toBe(15);
+    expect(acceptedRow.rider_peak_pay).toBe(15);
+
+    await setRiderAt(observer.id, stop1Lat, stop1Lng);
+    const verify = await verifyRiderPickupCode(observerToken, releasedId, observer.id, ORDER1_CODE);
+    expect(verify.success, verify.success ? '' : verify.error).toBe(true);
+    const totalsBefore = await riderTotals(observer.id);
+    const delivered = await markOrderAsDeliveredRider(observerToken, releasedId, observer.id);
+    expect(delivered.success, delivered.success ? '' : delivered.error).toBe(true);
+    const deliveredRow = await getOrder(releasedId);
+    expect(deliveredRow.order_status).toBe('delivered');
+    expect(deliveredRow.rider_earning).toBe(90);
+    const totalsAfter = await riderTotals(observer.id);
+    expect(totalsAfter.deliveries).toBe(totalsBefore.deliveries + 1);
+    expect(totalsAfter.earnings).toBe(totalsBefore.earnings + 90);
   });
 
   it('refuses collected, pickup-verified, pickup-started, and closed-code batches without mutating state', async () => {

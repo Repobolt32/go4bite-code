@@ -429,6 +429,10 @@ describe('Ticket #213 post-pickup trip separation against real DB', () => {
     expect(uncollected.pickup_issue_at).toBeTruthy();
     expect(uncollected.batch_id).toBeNull();
     expect(uncollected.batch_index).toBeNull();
+    expect(uncollected.rider_earning).toBeNull();
+    expect(uncollected.rider_base_pay).toBeNull();
+    expect(uncollected.rider_return_pay).toBeNull();
+    expect(uncollected.rider_peak_pay).toBe(uncollectedBefore.rider_peak_pay);
     expect(uncollected.payment_status).toBe('pending');
     expect(uncollected.cancellation_stage).toBeNull();
     expect(uncollected.cancellation_refund_amount ?? 0).toBe(0);
@@ -501,6 +505,10 @@ describe('Ticket #213 post-pickup trip separation against real DB', () => {
     expect(reconfirmed.pickup_issue_at).toBeNull();
     expect(reconfirmed.rider_id).toBeNull();
     expect(reconfirmed.rider_phone).toBeNull();
+    expect(reconfirmed.rider_earning).toBeNull();
+    expect(reconfirmed.rider_base_pay).toBeNull();
+    expect(reconfirmed.rider_return_pay).toBeNull();
+    expect(reconfirmed.rider_peak_pay).toBe(uncollectedBefore.rider_peak_pay);
     expect(sameInstant(reconfirmed.food_ready_at, uncollectedBefore.food_ready_at)).toBe(true);
     assertTimestampsPreserved(reconfirmed, uncollectedBefore);
     expect(reconfirmed.duration_seconds).toBe(uncollectedBefore.duration_seconds);
@@ -521,7 +529,13 @@ describe('Ticket #213 post-pickup trip separation against real DB', () => {
     expect((offersAfter.data ?? []).some((o) => o.id === uncollectedId)).toBe(true);
     const accepted = await acceptOrder(observerToken, uncollectedId, observer.id);
     expect(accepted.success, accepted.success ? '' : accepted.error).toBe(true);
-    expect((await getOrder(uncollectedId)).rider_id).toBe(observer.id);
+    expect(accepted.earning).toBe(46);
+    const acceptedRow = await getOrder(uncollectedId);
+    expect(acceptedRow.rider_id).toBe(observer.id);
+    expect(acceptedRow.rider_earning).toBe(46);
+    expect(acceptedRow.rider_base_pay).toBe(36);
+    expect(acceptedRow.rider_return_pay).toBe(0);
+    expect(acceptedRow.rider_peak_pay).toBe(uncollectedBefore.rider_peak_pay);
   });
 
   it('keeps a normal partial pickup valid and lets the second parcel be collected independently after refresh', async () => {

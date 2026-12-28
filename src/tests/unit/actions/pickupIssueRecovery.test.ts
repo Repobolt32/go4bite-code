@@ -15,6 +15,16 @@ const mocks = vi.hoisted(() => ({
   rateLimit: vi.fn(),
   revalidatePath: vi.fn(),
   soloMetrics: vi.fn(),
+  payoutConfig: {
+    flatUpTo2Km: 20,
+    perKmAbove2: 12,
+    returnPayEnabled: true,
+    returnPayPerKm: 3,
+    peakPayEnabled: false,
+    peakPayStart: null,
+    peakPayEnd: null,
+    peakPayAmount: 0,
+  },
 }));
 
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }));
@@ -39,8 +49,12 @@ vi.mock('@/lib/validation', () => ({
   isValidLatLng: () => true,
   getRestoCoordinates: () => ({ lat: 24.79, lng: 85.01 }),
 }));
-vi.mock('@/lib/batchDissolution', () => ({
-  soloMetrics: mocks.soloMetrics,
+vi.mock('@/lib/batchDissolution', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/batchDissolution')>();
+  return { ...actual, soloMetrics: mocks.soloMetrics };
+});
+vi.mock('@/lib/riderPayoutConfig', () => ({
+  getRiderPayoutConfig: vi.fn(async () => mocks.payoutConfig),
 }));
 
 import { reportPickupIssue } from '@/app/actions/riderActions.server';
@@ -93,6 +107,63 @@ const heldReadyOrder = {
   pickup_issue_at: null,
   pickup_otp_verified_at: null,
   rider_started_at: null,
+};
+
+const EMPTY_SURVIVOR_SNAPSHOT = {
+  p_expected_survivor_id: null,
+  p_expected_survivor_status: null,
+  p_expected_survivor_distance_km: null,
+  p_expected_survivor_duration_seconds: null,
+  p_expected_survivor_lat: null,
+  p_expected_survivor_lng: null,
+  p_expected_survivor_prep_deadline: null,
+  p_expected_survivor_eta_minutes: null,
+  p_expected_survivor_rider_earning: null,
+  p_expected_survivor_rider_base_pay: null,
+  p_expected_survivor_rider_return_pay: null,
+  p_expected_survivor_rider_peak_pay: null,
+};
+
+const EMPTY_PAYOUT_SNAPSHOT = {
+  p_expected_base_flat_up_to_2_km: null,
+  p_expected_base_per_km_above_2: null,
+  p_expected_return_pay_enabled: null,
+  p_expected_return_pay_per_km: null,
+  p_expected_peak_pay_enabled: null,
+  p_expected_peak_pay_start: null,
+  p_expected_peak_pay_end: null,
+  p_expected_peak_pay_amount: null,
+};
+
+const PAYOUT_SNAPSHOT = {
+  p_expected_base_flat_up_to_2_km: 20,
+  p_expected_base_per_km_above_2: 12,
+  p_expected_return_pay_enabled: true,
+  p_expected_return_pay_per_km: 3,
+  p_expected_peak_pay_enabled: false,
+  p_expected_peak_pay_start: null,
+  p_expected_peak_pay_end: null,
+  p_expected_peak_pay_amount: 0,
+};
+
+const READY_SURVIVOR_SNAPSHOT = {
+  ...EMPTY_SURVIVOR_SNAPSHOT,
+  p_expected_survivor_id: SURVIVOR,
+  p_expected_survivor_status: 'ready',
+  p_expected_survivor_distance_km: 2.5,
+  p_expected_survivor_lat: 24.8,
+  p_expected_survivor_lng: 85.02,
+  p_expected_survivor_rider_peak_pay: 15,
+};
+
+const COLLECTED_SURVIVOR_SNAPSHOT = {
+  ...EMPTY_SURVIVOR_SNAPSHOT,
+  p_expected_survivor_id: SURVIVOR,
+  p_expected_survivor_status: 'out_for_delivery',
+  p_expected_survivor_distance_km: 5,
+  p_expected_survivor_lat: 24.8,
+  p_expected_survivor_lng: 85.02,
+  p_expected_survivor_rider_peak_pay: 15,
 };
 
 beforeEach(() => {
@@ -150,7 +221,7 @@ describe('reportPickupIssue', () => {
       reason: 'recovered',
     });
     expect(mocks.soloMetrics).not.toHaveBeenCalled();
-    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue', {
+    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue_v2', {
       p_order_id: ORDER,
       p_rider_id: RIDER,
       p_survivor_earning: null,
@@ -158,6 +229,8 @@ describe('reportPickupIssue', () => {
       p_survivor_return_pay: null,
       p_survivor_duration_seconds: null,
       p_survivor_eta_minutes: null,
+      ...EMPTY_SURVIVOR_SNAPSHOT,
+      ...EMPTY_PAYOUT_SNAPSHOT,
     });
     expect(mocks.revalidatePath).toHaveBeenCalledWith(`/track/order/${ORDER}`);
   });
@@ -186,8 +259,9 @@ describe('reportPickupIssue', () => {
     expect(res.success).toBe(true);
     expect(mocks.soloMetrics).toHaveBeenCalledWith(
       expect.objectContaining({ id: SURVIVOR, rider_peak_pay: 15 }),
+      mocks.payoutConfig,
     );
-    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue', {
+    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue_v2', {
       p_order_id: ORDER,
       p_rider_id: RIDER,
       p_survivor_earning: 45,
@@ -195,6 +269,8 @@ describe('reportPickupIssue', () => {
       p_survivor_return_pay: 5,
       p_survivor_duration_seconds: 480,
       p_survivor_eta_minutes: 8,
+      ...READY_SURVIVOR_SNAPSHOT,
+      ...PAYOUT_SNAPSHOT,
     });
     expect(res.data).toMatchObject({ survivorOrderId: SURVIVOR, batchDeleted: true });
     expect(mocks.revalidatePath).toHaveBeenCalledWith(`/track/order/${SURVIVOR}`);
@@ -247,8 +323,9 @@ describe('reportPickupIssue', () => {
         order_status: 'out_for_delivery',
         rider_peak_pay: 15,
       }),
+      mocks.payoutConfig,
     );
-    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue', {
+    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue_v2', {
       p_order_id: ORDER,
       p_rider_id: RIDER,
       p_survivor_earning: 45,
@@ -256,6 +333,8 @@ describe('reportPickupIssue', () => {
       p_survivor_return_pay: 5,
       p_survivor_duration_seconds: 480,
       p_survivor_eta_minutes: 8,
+      ...COLLECTED_SURVIVOR_SNAPSHOT,
+      ...PAYOUT_SNAPSHOT,
     });
     expect(res.data).toMatchObject({
       releasedOrderId: ORDER,
@@ -302,7 +381,7 @@ describe('reportPickupIssue', () => {
     expect(res.success).toBe(false);
     expect(res.refresh).toBe(true);
     expect(mocks.soloMetrics).not.toHaveBeenCalled();
-    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue', {
+    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue_v2', {
       p_order_id: ORDER,
       p_rider_id: RIDER,
       p_survivor_earning: null,
@@ -310,6 +389,8 @@ describe('reportPickupIssue', () => {
       p_survivor_return_pay: null,
       p_survivor_duration_seconds: null,
       p_survivor_eta_minutes: null,
+      ...EMPTY_SURVIVOR_SNAPSHOT,
+      ...EMPTY_PAYOUT_SNAPSHOT,
     });
   });
 
@@ -398,10 +479,17 @@ describe('reportPickupIssue', () => {
     expect(res.success).toBe(false);
     expect(res.refresh).toBe(true);
     expect(mocks.soloMetrics).not.toHaveBeenCalled();
-    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue', expect.objectContaining({
+    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue_v2', {
+      p_order_id: ORDER,
+      p_rider_id: RIDER,
       p_survivor_earning: null,
+      p_survivor_base_pay: null,
       p_survivor_return_pay: null,
-    }));
+      p_survivor_duration_seconds: null,
+      p_survivor_eta_minutes: null,
+      ...EMPTY_SURVIVOR_SNAPSHOT,
+      ...EMPTY_PAYOUT_SNAPSHOT,
+    });
   });
 
   it.each([
@@ -411,6 +499,8 @@ describe('reportPickupIssue', () => {
     ['invalid_state', /not ready|not.*report/i],
     ['conflict', /trip state changed/i],
     ['not_found', /not found/i],
+    ['stale_offer', /pricing|changed|refresh/i],
+    ['invalid_payout', /payout|restore/i],
   ])('maps refusal %s to a refresh-required failure', async (reason, pattern) => {
     installDb(heldReadyOrder);
     mocks.rpc.mockResolvedValueOnce({
@@ -424,6 +514,44 @@ describe('reportPickupIssue', () => {
     expect(res.refresh).toBe(true);
     expect(res.error).toMatch(pattern);
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('sends the survivor snapshot and config with null metrics when solo quote cannot be computed', async () => {
+    installDb(
+      { ...heldReadyOrder, batch_id: BATCH },
+      [
+        { id: SURVIVOR, order_status: 'ready', distance_km: 2.5, lat: 24.8, lng: 85.02, rider_peak_pay: 15, pickup_otp_verified_at: null, rider_started_at: null },
+        { id: ORDER, order_status: 'ready', distance_km: 1.5, lat: 24.79, lng: 85.01, rider_peak_pay: 10, pickup_otp_verified_at: null, rider_started_at: null },
+      ],
+    );
+    mocks.soloMetrics.mockResolvedValueOnce({
+      earning: null,
+      basePay: null,
+      returnPay: null,
+      durationSeconds: null,
+      etaMinutes: null,
+    });
+    mocks.rpc.mockResolvedValueOnce({
+      data: [{ ok: false, reason: 'invalid_payout', released_order_id: null, survivor_order_id: null, batch_deleted: false }],
+      error: null,
+    });
+
+    const res = await reportPickupIssue('rider-tok', ORDER, RIDER);
+
+    expect(res.success).toBe(false);
+    expect(res.refresh).toBe(true);
+    expect(res.error).toMatch(/payout|restore/i);
+    expect(mocks.rpc).toHaveBeenCalledWith('report_pickup_issue_v2', {
+      p_order_id: ORDER,
+      p_rider_id: RIDER,
+      p_survivor_earning: null,
+      p_survivor_base_pay: null,
+      p_survivor_return_pay: null,
+      p_survivor_duration_seconds: null,
+      p_survivor_eta_minutes: null,
+      ...READY_SURVIVOR_SNAPSHOT,
+      ...PAYOUT_SNAPSHOT,
+    });
   });
 
   it('returns a refresh-required failure when the RPC errors', async () => {
