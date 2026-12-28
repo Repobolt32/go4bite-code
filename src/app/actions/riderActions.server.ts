@@ -40,7 +40,12 @@ import {
   type SecondOrderOrderRow,
 } from '@/lib/secondOrderOffer';
 import { isOrderStale } from '@/lib/orderStaleness';
-import { soloMetrics, type BatchMember } from '@/lib/batchDissolution';
+import {
+  payoutSnapshotArgs,
+  soloMetrics,
+  survivorSnapshotArgs,
+  type BatchMember,
+} from '@/lib/batchDissolution';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
 import { pickupOtpMatches } from '@/lib/pickupOtp';
 import { DELIVERY_CODE_LENGTH, hashDeliveryCode, isStoredDeliveryCodeFormat } from '@/lib/deliveryCode';
@@ -351,12 +356,14 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   let distanceKm: number | null = null;
   let durationSeconds: number | null = null;
   let earning: number | null = null;
+  let basePay: number | null = null;
+  let returnPay: number | null = null;
 
   const payoutConfig = await getRiderPayoutConfig();
 
   const { data: order, error: orderError } = await supabaseAdmin
     .from('orders')
-    .select('distance_km, duration_seconds, lat, lng, prep_deadline, created_at, rider_earning')
+    .select('distance_km, duration_seconds, lat, lng, prep_deadline, created_at, rider_earning, rider_peak_pay')
     .eq('id', orderId)
     .single();
 
@@ -377,13 +384,22 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     earning = Number(order.rider_earning);
   }
 
+  const computeSoloPayout = (km: number) => {
+    const rawPeak = Number(order.rider_peak_pay ?? 0);
+    return calculateTripPayout(km, payoutConfig, {
+      placedAt: order.created_at ?? undefined,
+      frozenPeakPay: Number.isFinite(rawPeak) && rawPeak >= 0 ? rawPeak : 0,
+    });
+  };
+
   if (order.distance_km != null && order.duration_seconds != null) {
     distanceKm = order.distance_km;
     durationSeconds = order.duration_seconds;
     if (earning === null) {
-      earning = calculateTripPayout(distanceKm, payoutConfig, {
-        placedAt: order.created_at ?? undefined,
-      }).total;
+      const payout = computeSoloPayout(distanceKm);
+      earning = payout.total;
+      basePay = payout.basePay;
+      returnPay = payout.returnPay;
     }
   } else if (order.lat != null && order.lng != null) {
     // BUG-060: estimate, never a blocking Google call.
@@ -392,9 +408,10 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     distanceKm = est.distanceKm;
     durationSeconds = est.durationSeconds;
     if (earning === null) {
-      earning = calculateTripPayout(distanceKm, payoutConfig, {
-        placedAt: order.created_at ?? undefined,
-      }).total;
+      const payout = computeSoloPayout(distanceKm);
+      earning = payout.total;
+      basePay = payout.basePay;
+      returnPay = payout.returnPay;
     }
   }
 
@@ -451,6 +468,8 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     distance_km?: number;
     duration_seconds?: number;
     rider_earning?: number;
+    rider_base_pay?: number;
+    rider_return_pay?: number;
   } = {
     rider_id: riderId,
     rider_accepted_at: (await getDbNow()).toISOString(),
@@ -467,6 +486,10 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   } else {
     // No computable distance: preserve the prior earning resolved above.
     updateData.rider_earning = earning;
+  }
+  if (basePay !== null && returnPay !== null) {
+    updateData.rider_base_pay = basePay;
+    updateData.rider_return_pay = returnPay;
   }
 
   // Final FCFS update with double-gate
@@ -554,6 +577,7 @@ const PICKUP_ISSUE_REFUSAL_MESSAGES: Record<string, string> = {
   pickup_started: 'Pickup has already started for this trip. Refresh for the latest state.',
   invalid_state: 'This order is not ready to report a pickup issue. Refresh for the latest state.',
   conflict: 'The trip state changed. Refresh for the latest state.',
+  stale_offer: 'Trip pricing or state changed. Refresh for the latest state.',
   invalid_payout: 'Could not restore the other stop payout. Refresh and try again.',
   invalid_request: 'Invalid pickup issue request.',
 };
@@ -618,10 +642,12 @@ export async function reportPickupIssue(
       orderData.pickup_issue_at == null;
 
     let survivorSolo: Awaited<ReturnType<typeof soloMetrics>> | null = null;
+    let survivorSnapshot = survivorSnapshotArgs(null);
+    let payoutSnapshot = payoutSnapshotArgs(null);
     if (orderData.batch_id && heldReadyUncollected) {
       const { data: memberData, error: memberErr } = await supabaseAdmin
         .from('orders')
-        .select('id, order_status, distance_km, lat, lng, rider_peak_pay, pickup_otp_verified_at, rider_started_at')
+        .select('id, order_status, distance_km, duration_seconds, lat, lng, prep_deadline, eta_minutes, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, pickup_otp_verified_at, rider_started_at')
         .eq('batch_id', orderData.batch_id);
 
       if (memberErr) {
@@ -681,12 +707,15 @@ export async function reportPickupIssue(
         // is uncertain/in progress; let the atomic RPC refuse without paying
         // for a fresh solo route. A collected survivor's closed code is expected.
         if (!anyClosedCode) {
-          survivorSolo = await soloMetrics(candidateSurvivor);
+          const payoutConfig = await getRiderPayoutConfig();
+          survivorSolo = await soloMetrics(candidateSurvivor, payoutConfig);
+          survivorSnapshot = survivorSnapshotArgs(candidateSurvivor);
+          payoutSnapshot = payoutSnapshotArgs(payoutConfig);
         }
       }
     }
 
-    const { data: rpcData, error: rpcError } = await supabaseAdmin.rpc('report_pickup_issue', {
+    const { data: rpcData, error: rpcError } = await supabaseAdmin.rpc('report_pickup_issue_v2', {
       p_order_id: orderId,
       p_rider_id: riderId,
       p_survivor_earning: survivorSolo?.earning ?? null,
@@ -694,6 +723,8 @@ export async function reportPickupIssue(
       p_survivor_return_pay: survivorSolo?.returnPay ?? null,
       p_survivor_duration_seconds: survivorSolo?.durationSeconds ?? null,
       p_survivor_eta_minutes: survivorSolo?.etaMinutes ?? null,
+      ...survivorSnapshot,
+      ...payoutSnapshot,
     });
 
     if (rpcError) {
@@ -1359,6 +1390,16 @@ export async function getOffersForRider(
       if (order.rider_earning !== undefined) proj.rider_earning = order.rider_earning;
       return proj;
     };
+    const needsProjectedEarning = (order: unknown) => {
+      const row = order as { rider_earning?: number | null; distance_km?: number | null };
+      const distance = Number(row.distance_km);
+      return (
+        row.rider_earning === null &&
+        row.distance_km != null &&
+        Number.isFinite(distance) &&
+        distance > 0
+      );
+    };
 
     let candidates = ((candidatesRaw as unknown as OrderRecord[]) || []).filter(o => !isOrderStale(o as unknown as { prep_deadline?: string | null; created_at?: string | null }));
     candidates = candidates.filter(o => (o as unknown as { lat: number | null; lng: number | null }).lat != null && (o as unknown as { lat: number | null; lng: number | null }).lng != null);
@@ -1390,9 +1431,22 @@ export async function getOffersForRider(
           candidates = candidates.filter(c => !rejectedSet.has(c.id));
         }
       }
+      const payoutConfig = candidates.some(needsProjectedEarning)
+        ? await getRiderPayoutConfig()
+        : null;
       return {
         success: true,
-        data: candidates.map(c => projectOfferForRider(c as unknown as Record<string, unknown>)) as unknown as OrderRecord[],
+        data: candidates.map((c) => {
+          const order = c as unknown as Record<string, unknown>;
+          if (!payoutConfig || !needsProjectedEarning(order)) {
+            return projectOfferForRider(order);
+          }
+          const rawPeak = Number(order.rider_peak_pay ?? 0);
+          const projected = calculateTripPayout(Number(order.distance_km), payoutConfig, {
+            frozenPeakPay: Number.isFinite(rawPeak) && rawPeak >= 0 ? rawPeak : 0,
+          });
+          return projectOfferForRider({ ...order, rider_earning: projected.total });
+        }) as unknown as OrderRecord[],
         secondOrderOffer: null,
       };
     }
