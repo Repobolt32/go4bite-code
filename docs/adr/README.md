@@ -31,6 +31,7 @@ before implementation code that depends on it lands.
 - [ADR 0002 — Penalty accounting: cash-paid settlements with carried debt](0002-penalty-accounting-cash-paid-carry-forward.md)
 - [ADR 0003 — Rider trip payout: return pay and peak pay](0003-rider-trip-payout-return-pay-and-peak-pay.md)
 - [ADR 0004 — Separate customer delivery charge from rider payout](0004-separate-customer-delivery-charge-rider-payout.md)
+- [ADR 0005 — Ready-only automatic batching](0005-ready-only-automatic-batching.md)
 
 A static gate (`npm run verify:static`) asserts that the recorded ADRs exist
 with the template sections, so a decided contract cannot be silently deleted.

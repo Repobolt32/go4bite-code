@@ -793,6 +793,18 @@ describe('cancelOrderByOwner — rider payout preservation and cleanup', () => {
     expect(ordersUpdates(calls)).toHaveLength(1);
   });
 
+  it('dissolves a batch assigned between the initial read and the guarded update', async () => {
+    installDb({
+      order: orderRow({ batch_id: null }),
+      updated: updatedRow({ batch_id: BATCH_ID }),
+    });
+
+    const result = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
+
+    expect(result.success).toBe(true);
+    expect(mocks.mockDissolve).toHaveBeenCalledWith(ORDER_ID, BATCH_ID);
+  });
+
   it('does not dissolve a batch when the order is not batched', async () => {
     installDb({ order: orderRow({ batch_id: null }), updated: updatedRow() });
 

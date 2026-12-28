@@ -43,6 +43,7 @@ interface UpdatedOrderRow {
   cancellation_refund_amount: number | null;
   payment_status: string | null;
   razorpay_payment_id: string | null;
+  batch_id?: string | null;
 }
 
 type CancelOrderByOwnerResult =
@@ -169,7 +170,7 @@ export async function cancelOrderByOwner(
 
     const { data: updatedData, error: updateError } = await guarded
       .select(
-        'id, order_status, cancelled_by, cancellation_stage, cancellation_refund_amount, payment_status, razorpay_payment_id',
+        'id, order_status, cancelled_by, cancellation_stage, cancellation_refund_amount, payment_status, razorpay_payment_id, batch_id',
       )
       .single();
 
@@ -232,8 +233,10 @@ export async function cancelOrderByOwner(
     void closePickupCode(orderId, 'cancelled', 'owner');
 
     let batchCleanupWarning: string | undefined;
-    if (order.batch_id) {
-      const dissolve = await dissolveBatchForOrder(orderId, order.batch_id);
+    const batchIdAfterCancel =
+      'batch_id' in updatedOrder ? updatedOrder.batch_id : order.batch_id;
+    if (batchIdAfterCancel) {
+      const dissolve = await dissolveBatchForOrder(orderId, batchIdAfterCancel);
       if (!dissolve.success) {
         batchCleanupWarning =
           'Order cancelled, but the other stop in its batch could not be released — contact support if it stays stuck.';
