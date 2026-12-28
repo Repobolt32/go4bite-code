@@ -278,6 +278,8 @@ export interface IntegrationOrderRow {
   food_ready_at: string | null;
   delivered_at: string | null;
   pickup_otp_verified_at: string | null;
+  rider_started_at: string | null;
+  manual_dispatch: boolean | null;
   delivery_code_verified_at: string | null;
   delivery_code_required: boolean;
   idempotency_key: string | null;

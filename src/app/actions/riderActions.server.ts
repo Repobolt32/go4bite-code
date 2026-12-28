@@ -596,7 +596,7 @@ export async function verifyRiderPickupCode(
     if (order.rider_id !== riderId) return { success: false, error: 'Not your order' };
 
     if (order.order_status === 'out_for_delivery' && order.pickup_otp_verified_at) {
-      // Idempotent retry: the first verification already dispatched the batch.
+      // Idempotent retry: this parcel was already collected.
       // The UI only needs success; the entry order id is enough here.
       return { success: true, data: { orderIds: [orderId], alreadyDispatched: true } };
     }
@@ -653,7 +653,7 @@ export async function verifyRiderPickupCode(
     }
 
     const { data: dispatched, error: verifyErr } = await supabaseAdmin.rpc(
-      'verify_pickup_code',
+      'verify_order_pickup_code',
       { p_order_id: orderId, p_rider_id: riderId },
     );
 
@@ -662,7 +662,7 @@ export async function verifyRiderPickupCode(
       return { success: false, error: 'Could not confirm pickup' };
     }
 
-    const rows = (dispatched ?? []) as { order_id: string; dispatched: boolean }[];
+    const rows = (dispatched ?? []) as { order_id: string; dispatched: boolean; reason?: string }[];
     if (rows.length === 0 || rows.some((row) => !row.dispatched)) {
       return { success: false, error: 'Order is not ready to dispatch' };
     }

@@ -12,7 +12,7 @@ import PickupCodeEntry from './PickupCodeDisplay';
 import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
-import { haversineKm, type LatLng } from '@/lib/batch';
+import type { LatLng } from '@/lib/batch';
 import type { RiderPendingReturn } from '@/app/actions/riderActions';
 
 
@@ -66,7 +66,7 @@ interface TerminalViewProps {
 }
 
 export default function TerminalView({
-  riderId, sessionToken, isOnline, geoError, stats, activeOrder, activeOrders, riderPos, actionLoading,
+  riderId, sessionToken, isOnline, geoError, stats, activeOrder, activeOrders, actionLoading,
   onToggleOnline, onDelivered, onAcceptBroadcast,
   pendingReturns, restoLat, restoLng, onReturnVerified, onPickupVerified, payoutConfig = DEFAULT_RIDER_PAYOUT,
 }: TerminalViewProps) {
@@ -134,36 +134,20 @@ export default function TerminalView({
     : '#';
   const hasPairOutForDelivery = isUnbatchedPair && pairStops.some((s) => s.order_status === 'out_for_delivery');
 
-  // Display-only sort: nearest-to-rider stop renders first, while Stop labels
-  // and the combined nav URL stay bound to the true delivery sequence
-  // (batch_index / rider_accepted_at). No position yet → sequence order.
-  const hasRiderPos = riderPos != null
-    && typeof riderPos.lat === 'number' && Number.isFinite(riderPos.lat)
-    && typeof riderPos.lng === 'number' && Number.isFinite(riderPos.lng);
-
-  const byDistanceToRider = (a: ActiveOrder, b: ActiveOrder): number => {
-    if (!hasRiderPos) return 0;
-    if (a.lat == null || a.lng == null) return 1;
-    if (b.lat == null || b.lng == null) return -1;
-    return haversineKm(riderPos!, { lat: a.lat, lng: a.lng })
-      - haversineKm(riderPos!, { lat: b.lat, lng: b.lng });
-  };
-
+  // Stop order is authoritative trip sequence (batch_index / rider_accepted_at),
+  // never proximity: pickup and delivery actions follow the stored sequence.
   const buildStopRanks = (stops: ActiveOrder[]): Map<string, number> =>
     new Map(stops.map((o, idx) => [o.id, idx + 1]));
 
   const batchStopRanks = buildStopRanks(tripStops);
   const pairStopRanks = buildStopRanks(pairStops);
 
-  const displayStops = (stops: ActiveOrder[]): ActiveOrder[] =>
-    hasRiderPos ? [...stops].sort(byDistanceToRider) : stops;
-
   const firstBatchStopUndelivered = isBatchTrip
     ? tripStops.find(s => s.batch_index === 1)?.order_status !== 'delivered'
     : false;
 
-  const batchDisplayStops = isBatchTrip ? displayStops(tripStops) : [];
-  const pairDisplayStops = isUnbatchedPair ? displayStops(pairStops) : [];
+  const batchDisplayStops = isBatchTrip ? tripStops : [];
+  const pairDisplayStops = isUnbatchedPair ? pairStops : [];
 
   const renderPerStopNav = (order: ActiveOrder, stopRank: number, totalStops: number) => {
     if (order.lat == null || order.lng == null) return null;

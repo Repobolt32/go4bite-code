@@ -670,6 +670,67 @@ describe('TerminalView', () => {
     expect(onDelivered).toHaveBeenCalledOnce();
   });
 
+  it('renders separate pickup entries per parcel gated by each parcel readiness in stop order', () => {
+    const stop1 = { ...batchStopA, order_status: 'ready', batch_index: 1, lat: 12.9716, lng: 77.5946 };
+    const stop2 = { ...batchStopB, order_status: 'preparing', batch_index: 2, lat: 12.975, lng: 77.598 };
+    render(
+      <TerminalView
+        riderId="rider-1"
+        sessionToken="token"
+        isOnline={true}
+        geoError={null}
+        stats={defaultStats}
+        activeOrders={[stop2, stop1]}
+        riderPos={{ lat: 12.976, lng: 77.5985 }}
+        actionLoading={false}
+        onToggleOnline={vi.fn()}
+        onStartRiding={vi.fn()}
+        onArrived={vi.fn()}
+        onDelivered={vi.fn()}
+        onAcceptBroadcast={vi.fn()}
+      />
+    );
+
+    const stops = screen.getAllByTestId(/^rider-stop-/);
+    expect(stops.map((el) => el.getAttribute('data-testid'))).toEqual([
+      'rider-stop-order-A',
+      'rider-stop-order-B',
+    ]);
+
+    expect(screen.getAllByTestId('pickup-code-entry')).toHaveLength(2);
+    const input1 = document.getElementById(`pickup-code-${stop1.id}`) as HTMLInputElement;
+    const input2 = document.getElementById(`pickup-code-${stop2.id}`) as HTMLInputElement;
+    expect(input1).not.toBeDisabled();
+    expect(input2).toBeDisabled();
+    expect(screen.getByText(/waiting for the restaurant/i)).toBeInTheDocument();
+    fireEvent.change(input1, { target: { value: '4821' } });
+    const confirmButtons = screen.getAllByRole('button', { name: /confirm pickup/i });
+    expect(confirmButtons[0]).toBeEnabled();
+    expect(confirmButtons[1]).toBeDisabled();
+  });
+
+  it('restores authoritative per-parcel state after refresh between verifications', () => {
+    const stop1 = {
+      ...batchStopA,
+      order_status: 'out_for_delivery',
+      batch_index: 1,
+      pickup_otp_verified_at: '2026-12-28T10:00:00.000Z',
+    };
+    const stop2 = { ...batchStopB, order_status: 'ready', batch_index: 2 };
+    renderTerminal([stop2, stop1]);
+
+    const stops = screen.getAllByTestId(/^rider-stop-/);
+    expect(stops.map((el) => el.getAttribute('data-testid'))).toEqual([
+      'rider-stop-order-A',
+      'rider-stop-order-B',
+    ]);
+    expect(screen.getAllByTestId('pickup-code-entry')).toHaveLength(1);
+    const input2 = document.getElementById(`pickup-code-${stop2.id}`) as HTMLInputElement;
+    expect(input2).not.toBeDisabled();
+    expect(screen.queryByText(/waiting for the restaurant/i)).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /delivered/i })).toHaveLength(1);
+  });
+
   it('should render unbatched pair card when batch_id is null for 2 orders', () => {
     renderTerminal([
       { ...mockActiveOrder, id: 'order-X', batch_id: null, batch_index: null },

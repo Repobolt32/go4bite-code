@@ -399,7 +399,7 @@ describe('TerminalView per-stop location links + distance display sort', () => {
     expect(url2.searchParams.get('destination')).toBe(`${nearStop2.lat},${nearStop2.lng}`);
   });
 
-  it('sorts stop sections by distance to rider but keeps sequence Stop labels and combined nav unchanged', () => {
+  it('keeps stop sections in batch_index order even when the rider is nearer stop 2', () => {
     render(
       <TerminalView
         riderId="rider-1"
@@ -419,11 +419,11 @@ describe('TerminalView per-stop location links + distance display sort', () => {
       />
     );
 
-    // Display order: nearest stop (stop-2) first
+    // Display order follows batch_index, not proximity to the rider.
     const perStopLinks = screen.getAllByTestId(/^stop-nav-/);
     expect(perStopLinks).toHaveLength(2);
-    expect(perStopLinks[0]).toHaveAttribute('data-testid', 'stop-nav-stop-2');
-    expect(perStopLinks[1]).toHaveAttribute('data-testid', 'stop-nav-stop-1');
+    expect(perStopLinks[0]).toHaveAttribute('data-testid', 'stop-nav-stop-1');
+    expect(perStopLinks[1]).toHaveAttribute('data-testid', 'stop-nav-stop-2');
 
     // Labels stay bound to delivery sequence (batch_index)
     expect(screen.getByText(/Stop 1 of 2 · Order/)).toBeInTheDocument();
@@ -466,11 +466,30 @@ describe('TerminalView per-stop location links + distance display sort', () => {
       order_status: 'out_for_delivery',
     };
 
-    renderTerminal([laterStop, earlierStop]);
+    render(
+      <TerminalView
+        riderId="rider-1"
+        sessionToken="token"
+        isOnline={true}
+        geoError={null}
+        stats={null}
+        activeOrders={[laterStop, earlierStop]}
+        riderPos={{ lat: 19.1, lng: 72.8 }}
+        actionLoading={false}
+        onToggleOnline={vi.fn()}
+        onStartRiding={vi.fn()}
+        onArrived={vi.fn()}
+        onDelivered={vi.fn().mockResolvedValue({ success: true })}
+        onAcceptBroadcast={vi.fn()}
+      />
+    );
 
     expect(screen.getByTestId('unbatched-pair-card')).toBeInTheDocument();
     expect(screen.getByTestId('stop-nav-order-a')).toBeInTheDocument();
     expect(screen.getByTestId('stop-nav-order-b')).toBeInTheDocument();
+    const pairLinks = screen.getAllByTestId(/^stop-nav-/);
+    expect(pairLinks[0]).toHaveAttribute('data-testid', 'stop-nav-order-b');
+    expect(pairLinks[1]).toHaveAttribute('data-testid', 'stop-nav-order-a');
     expect(screen.getByRole('link', { name: 'Navigate to Stop 1 of 2' })).toHaveAttribute(
       'href',
       `https://www.google.com/maps/dir/?api=1&destination=19.2,72.9&travelmode=driving`

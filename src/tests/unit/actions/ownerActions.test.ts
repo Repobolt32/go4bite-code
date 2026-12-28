@@ -1605,8 +1605,8 @@ describe('ownerActions', () => {
       const result = await dispatchOrder(ORDER_ID);
       expect(result.success).toBe(true);
       expect(result.dispatchedVia).toBe('owner');
-      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
-        p_order_ids: [ORDER_ID],
+      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+        p_order_id: ORDER_ID,
         p_dispatched_by: 'owner',
       });
       // Manual dispatch must ensure the road-route polyline (straight-line + frozen-ETA fix)
@@ -1628,7 +1628,7 @@ describe('ownerActions', () => {
     });
   });
 
-  describe('dispatchOrder cancelled-sibling self-heal (BF-01)', () => {
+  describe('dispatchOrder per-parcel batch behavior', () => {
     const ORDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
     const RIDER_ID = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
     const SIBLING_ID = 'cccccccc-dddd-eeee-ffff-000000000000';
@@ -1637,30 +1637,29 @@ describe('ownerActions', () => {
       return { select: () => ({ eq: () => ({ single: vi.fn().mockResolvedValue({ data, error: null }) }) }) };
     }
 
-    function arrangeCancelledSibling() {
-      let ordersCall = 0;
+    function arrangeOrders(sibling: unknown) {
       mocks.mockFrom.mockImplementation((table: string) => {
         if (table === 'riders') {
           return singleChain({ name: 'Rider', is_online: true, is_active: true });
         }
         if (table === 'orders') {
-          ordersCall++;
-          if (ordersCall === 1) {
-            return singleChain({
-              id: ORDER_ID,
-              order_status: 'ready',
-              rider_id: RIDER_ID,
-              batch_id: 'batch-1',
-              restaurant_id: 'rest-1',
-            });
-          }
           return {
             select: () => ({
               eq: () => ({
+                single: vi.fn().mockResolvedValue({
+                  data: {
+                    id: ORDER_ID,
+                    order_status: 'ready',
+                    rider_id: RIDER_ID,
+                    batch_id: 'batch-1',
+                    restaurant_id: 'rest-1',
+                  },
+                  error: null,
+                }),
                 neq: () => ({
                   single: vi.fn().mockResolvedValue({
-                    data: { id: SIBLING_ID, order_status: 'cancelled', restaurant_id: 'rest-1' },
-                    error: null,
+                    data: sibling,
+                    error: sibling ? null : { message: 'no rows' },
                   }),
                 }),
               }),
@@ -1678,10 +1677,10 @@ describe('ownerActions', () => {
       });
     }
 
-    it('dissolves the cancelled batch and dispatches the survivor solo', async () => {
-      arrangeCancelledSibling();
+    it('dispatches only the selected parcel with a cancelled sibling and does not dissolve the batch', async () => {
+      arrangeOrders({ id: SIBLING_ID, order_status: 'cancelled', restaurant_id: 'rest-1' });
       mocks.mockRpc.mockResolvedValueOnce({
-        data: [{ order_id: ORDER_ID, dispatched: true }],
+        data: [{ order_id: ORDER_ID, dispatched: true, reason: 'dispatched' }],
         error: null,
       });
 
@@ -1689,65 +1688,45 @@ describe('ownerActions', () => {
 
       expect(result.success).toBe(true);
       expect(result.dispatchedVia).toBe('rider');
-      expect(batchDissolutionMocks.dissolveBatchForOrder).toHaveBeenCalledWith(ORDER_ID, 'batch-1');
-      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
-        p_order_ids: [ORDER_ID],
+      expect(batchDissolutionMocks.dissolveBatchForOrder).not.toHaveBeenCalled();
+      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+        p_order_id: ORDER_ID,
         p_dispatched_by: 'owner',
       });
     });
 
-    it('refuses to dispatch when the cancelled batch cannot be released', async () => {
-      arrangeCancelledSibling();
-      batchDissolutionMocks.dissolveBatchForOrder.mockResolvedValueOnce({
-        success: false,
-        error: 'dissolve_batch: batch already dispatched',
+    it('dispatches the selected parcel when the batch sibling is missing', async () => {
+      arrangeOrders(null);
+      mocks.mockRpc.mockResolvedValueOnce({
+        data: [{ order_id: ORDER_ID, dispatched: true, reason: 'dispatched' }],
+        error: null,
       });
 
       const result = await dispatchOrder(ORDER_ID);
 
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('Could not release the cancelled batch — refresh and retry');
-      expect(mocks.mockRpc).not.toHaveBeenCalledWith('dispatch_pickup_order', expect.anything());
+      expect(result.success).toBe(true);
+      expect(batchDissolutionMocks.dissolveBatchForOrder).not.toHaveBeenCalled();
+      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+        p_order_id: ORDER_ID,
+        p_dispatched_by: 'owner',
+      });
     });
 
-    it('does not dissolve when the sibling is merely not ready', async () => {
-      let ordersCall = 0;
-      mocks.mockFrom.mockImplementation((table: string) => {
-        if (table === 'riders') {
-          return singleChain({ name: 'Rider', is_online: true, is_active: true });
-        }
-        if (table === 'orders') {
-          ordersCall++;
-          if (ordersCall === 1) {
-            return singleChain({
-              id: ORDER_ID,
-              order_status: 'ready',
-              rider_id: RIDER_ID,
-              batch_id: 'batch-1',
-              restaurant_id: 'rest-1',
-            });
-          }
-          return {
-            select: () => ({
-              eq: () => ({
-                neq: () => ({
-                  single: vi.fn().mockResolvedValue({
-                    data: { id: SIBLING_ID, order_status: 'preparing', restaurant_id: 'rest-1' },
-                    error: null,
-                  }),
-                }),
-              }),
-            }),
-          };
-        }
-        throw new Error(`unexpected table ${table}`);
+    it('dispatches the selected parcel when the sibling is not ready without dissolving', async () => {
+      arrangeOrders({ id: SIBLING_ID, order_status: 'preparing', restaurant_id: 'rest-1' });
+      mocks.mockRpc.mockResolvedValueOnce({
+        data: [{ order_id: ORDER_ID, dispatched: true, reason: 'dispatched' }],
+        error: null,
       });
 
       const result = await dispatchOrder(ORDER_ID);
 
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('Batch sibling is not ready — trip not dispatched');
+      expect(result.success).toBe(true);
       expect(batchDissolutionMocks.dissolveBatchForOrder).not.toHaveBeenCalled();
+      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+        p_order_id: ORDER_ID,
+        p_dispatched_by: 'owner',
+      });
     });
   });
 
