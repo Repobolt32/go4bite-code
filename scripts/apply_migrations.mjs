@@ -141,6 +141,7 @@ async function main() {
   'supabase/migrations/20261224000000_split_delivery_charge_rider_payout.sql',
   'supabase/migrations/20261228000000_per_parcel_pickup_dispatch.sql',
   'supabase/migrations/20261228000001_automatic_batch_acceptance.sql',
+  'supabase/migrations/20261228120000_automatic_batch_acceptance_hardening.sql',
 ];
 
   // CREATE OR REPLACE cannot change a return type, so 20260919000009 needs the

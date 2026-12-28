@@ -38,7 +38,9 @@ export default function OrderBroadcast({
 }) {
   const [broadcastOrder, setBroadcastOrder] = useState<BroadcastOrder | null>(null);
   const [secondOrderOffer, setSecondOrderOffer] = useState<SecondOrderOffer | null>(null);
+  const [secondOrderPending, setSecondOrderPending] = useState<'accept' | 'decline' | null>(null);
   const broadcastOrderRef = useRef<BroadcastOrder | null>(null);
+  const secondOrderActionInFlightRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const { push } = useToast();
 
@@ -233,28 +235,44 @@ export default function OrderBroadcast({
   };
 
   const handleSecondOrderAccept = async () => {
-    if (!secondOrderOffer || !riderId || !sessionToken) return;
-    const result = await acceptSecondOrderOffer(sessionToken, riderId, secondOrderOffer);
-    if (result.success) {
-      setSecondOrderOffer(null);
-      onAccept?.();
-    } else {
-      push(result.error || 'Could not accept second-order offer', 'error');
-      if (result.refresh) {
-        await refreshSecondOrderOffer();
+    if (!secondOrderOffer || !riderId || !sessionToken || secondOrderActionInFlightRef.current) return;
+    secondOrderActionInFlightRef.current = true;
+    setSecondOrderPending('accept');
+    try {
+      const result = await acceptSecondOrderOffer(sessionToken, riderId, secondOrderOffer);
+      if (result.success) {
+        setSecondOrderOffer(null);
+        onAccept?.();
+      } else {
+        push(result.error || 'Could not accept second-order offer', 'error');
+        if (result.refresh) {
+          await refreshSecondOrderOffer();
+        }
       }
+    } finally {
+      secondOrderActionInFlightRef.current = false;
+      setSecondOrderPending(null);
     }
   };
 
   const handleSecondOrderDecline = async () => {
-    if (!secondOrderOffer) return;
-    const result = await rejectOffer(sessionToken || '', secondOrderOffer.candidateOrderId);
-    if (result.success) {
-      setSecondOrderOffer(null);
-    } else {
-      push('Could not dismiss offer: ' + (result.error || 'Unknown error'), 'error');
+    if (!secondOrderOffer || secondOrderActionInFlightRef.current) return;
+    secondOrderActionInFlightRef.current = true;
+    setSecondOrderPending('decline');
+    try {
+      const result = await rejectOffer(sessionToken || '', secondOrderOffer.candidateOrderId);
+      if (result.success) {
+        setSecondOrderOffer(null);
+      } else {
+        push('Could not dismiss offer: ' + (result.error || 'Unknown error'), 'error');
+      }
+    } finally {
+      secondOrderActionInFlightRef.current = false;
+      setSecondOrderPending(null);
     }
   };
+
+  const secondOrderBusy = secondOrderPending !== null;
 
   return (
     <>
@@ -277,14 +295,18 @@ export default function OrderBroadcast({
             <button
               data-testid="second-order-accept-btn"
               onClick={handleSecondOrderAccept}
-              className="flex-1 py-3 bg-[#3AB757] hover:bg-[#2b9241] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2"
+              disabled={secondOrderBusy}
+              aria-busy={secondOrderPending === 'accept'}
+              className="flex-1 py-3 bg-[#3AB757] hover:bg-[#2b9241] disabled:opacity-60 disabled:cursor-not-allowed text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2"
             >
               <Check size={16} /> Accept
             </button>
             <button
               data-testid="second-order-decline-btn"
               onClick={handleSecondOrderDecline}
-              className="flex-1 py-3 bg-[#2C2C2C] border border-[#363636] text-[#9C9C9C] rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2"
+              disabled={secondOrderBusy}
+              aria-busy={secondOrderPending === 'decline'}
+              className="flex-1 py-3 bg-[#2C2C2C] border border-[#363636] text-[#9C9C9C] rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <X size={16} /> Decline
             </button>

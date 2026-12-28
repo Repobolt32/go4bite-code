@@ -38,6 +38,7 @@ import {
 } from '@/app/actions/riderActions.server';
 import { dispatchOrder } from '@/app/actions/ownerActions';
 import { cancelOrderByOwner } from '@/app/actions/ownerOrderCancelActions';
+import type { SecondOrderOffer } from '@/lib/automaticBatch';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 import { encryptPickupOtp, hashPickupOtp } from '@/lib/pickupOtp';
@@ -80,13 +81,21 @@ function pastIso(minutes = 5): string {
   return new Date(Date.now() - minutes * 60_000).toISOString();
 }
 
+async function dbNowIso(): Promise<string> {
+  const { data, error } = await supabaseAdmin.rpc('db_now');
+  if (error || typeof data !== 'string') {
+    throw new Error(`[integration] db_now failed: ${error?.message ?? 'non-string result'}`);
+  }
+  return data;
+}
+
 async function touchRiderLocation(riderId: string): Promise<void> {
   const r = resto();
   const { error } = await supabaseAdmin
     .from('riders')
     .update({
       current_location: { lat: r.lat, lng: r.lng },
-      location_updated_at: new Date().toISOString(),
+      location_updated_at: await dbNowIso(),
       is_online: true,
     })
     .eq('id', riderId);
@@ -94,9 +103,10 @@ async function touchRiderLocation(riderId: string): Promise<void> {
 }
 
 async function makeRiderLocationStale(riderId: string): Promise<void> {
+  const staleAt = new Date(Date.parse(await dbNowIso()) - 2 * 60_000).toISOString();
   const { error } = await supabaseAdmin
     .from('riders')
-    .update({ location_updated_at: new Date(Date.now() - 2 * 60_000).toISOString() })
+    .update({ location_updated_at: staleAt })
     .eq('id', riderId);
   if (error) throw new Error(`[integration] stale rider location: ${error.message}`);
 }
@@ -268,6 +278,185 @@ async function batchIdsForOrderIds(orderIds: string[]): Promise<string[]> {
     if (row.batch_id) ids.add(row.batch_id);
   }
   return Array.from(ids);
+}
+
+interface V2OrderSnapshotRow {
+  id: string;
+  restaurant_id: string | null;
+  order_status: string | null;
+  distance_km: number | string | null;
+  duration_seconds: number | string | null;
+  lat: number | string | null;
+  lng: number | string | null;
+  prep_deadline: string | null;
+  accepted_at: string | null;
+  rider_accepted_at: string | null;
+  created_at: string | null;
+  eta_minutes: number | string | null;
+  rider_earning: number | string | null;
+  rider_peak_pay: number | string | null;
+}
+
+interface V2SettingsSnapshotRow {
+  rider_base_flat_upto_2_km: number | string | null;
+  rider_base_per_km_above_2: number | string | null;
+  return_pay_enabled: boolean | null;
+  return_pay_per_km: number | string | null;
+  peak_pay_enabled: boolean | null;
+  peak_pay_start: string | null;
+  peak_pay_end: string | null;
+  peak_pay_amount: number | string | null;
+}
+
+interface V2RiderSnapshotRow {
+  current_location: unknown;
+  location_updated_at: string | null;
+}
+
+interface V2RpcResultRow {
+  accepted: boolean;
+  batch_id: string | null;
+  order_ids: string[] | null;
+  stop_order: unknown;
+  reason: string | null;
+}
+
+const V2_ORDER_SELECT =
+  'id, restaurant_id, order_status, distance_km, duration_seconds, lat, lng, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay';
+const V2_SETTINGS_SELECT =
+  'rider_base_flat_upto_2_km, rider_base_per_km_above_2, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount';
+
+function snapshotNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function snapshotPeakTime(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+function snapshotLocationCoordinate(location: unknown, key: 'lat' | 'lng'): number | null {
+  if (!location || typeof location !== 'object' || Array.isArray(location)) return null;
+  return snapshotNumber((location as Record<string, unknown>)[key]);
+}
+
+async function fetchV2OrderSnapshot(orderId: string): Promise<V2OrderSnapshotRow> {
+  const { data, error } = await supabaseAdmin
+    .from('orders')
+    .select(V2_ORDER_SELECT)
+    .eq('id', orderId)
+    .single();
+  if (error || !data) {
+    throw new Error(`[integration] v2 order snapshot ${orderId}: ${error?.message ?? 'no row'}`);
+  }
+  return data as unknown as V2OrderSnapshotRow;
+}
+
+async function fetchV2SettingsSnapshot(): Promise<V2SettingsSnapshotRow | null> {
+  const { data, error } = await supabaseAdmin
+    .from('app_settings')
+    .select(V2_SETTINGS_SELECT)
+    .eq('id', 'global')
+    .maybeSingle();
+  if (error) throw new Error(`[integration] v2 settings snapshot: ${error.message}`);
+  return (data as unknown as V2SettingsSnapshotRow | null) ?? null;
+}
+
+async function restoreV2SettingsSnapshot(row: V2SettingsSnapshotRow): Promise<void> {
+  const { error } = await supabaseAdmin
+    .from('app_settings')
+    .update(row as unknown as Record<string, unknown>)
+    .eq('id', 'global');
+  if (error) throw new Error(`[integration] restore settings: ${error.message}`);
+}
+
+async function buildAcceptV2Args(
+  offer: SecondOrderOffer,
+  riderId: string,
+  activeOrderId: string,
+  candidateOrderId: string,
+) {
+  const active = await fetchV2OrderSnapshot(activeOrderId);
+  const candidate = await fetchV2OrderSnapshot(candidateOrderId);
+  const { data: riderData, error: riderError } = await supabaseAdmin
+    .from('riders')
+    .select('current_location, location_updated_at')
+    .eq('id', riderId)
+    .single();
+  if (riderError || !riderData) {
+    throw new Error(`[integration] v2 rider snapshot: ${riderError?.message ?? 'no row'}`);
+  }
+  const rider = riderData as unknown as V2RiderSnapshotRow;
+  const settings = await fetchV2SettingsSnapshot();
+
+  const legs = offer.route.legs;
+  const tripDistanceKm =
+    legs.riderToRestaurant.distanceKm +
+    legs.restaurantToFirstStop.distanceKm +
+    legs.firstStopToSecondStop.distanceKm;
+
+  return {
+    p_rider_id: riderId,
+    p_active_order_id: activeOrderId,
+    p_candidate_order_id: candidateOrderId,
+    p_first_order_id: offer.firstOrderId,
+    p_second_order_id: offer.secondOrderId,
+    p_first_base_pay: offer.firstStopPayout.basePay,
+    p_first_return_pay: offer.firstStopPayout.returnPay,
+    p_second_base_pay: offer.secondStopPayout.basePay,
+    p_second_return_pay: offer.secondStopPayout.returnPay,
+    p_expected_restaurant_id: active.restaurant_id,
+    p_expected_active_status: active.order_status,
+    p_expected_active_distance_km: snapshotNumber(active.distance_km),
+    p_expected_active_duration_seconds: snapshotNumber(active.duration_seconds),
+    p_expected_active_lat: snapshotNumber(active.lat),
+    p_expected_active_lng: snapshotNumber(active.lng),
+    p_expected_active_prep_deadline: active.prep_deadline,
+    p_expected_active_accepted_at: active.accepted_at,
+    p_expected_active_rider_accepted_at: active.rider_accepted_at,
+    p_expected_active_created_at: active.created_at,
+    p_expected_active_eta_minutes: snapshotNumber(active.eta_minutes),
+    p_expected_active_rider_earning: snapshotNumber(active.rider_earning),
+    p_expected_active_rider_peak_pay: snapshotNumber(active.rider_peak_pay),
+    p_expected_candidate_status: candidate.order_status,
+    p_expected_candidate_distance_km: snapshotNumber(candidate.distance_km),
+    p_expected_candidate_duration_seconds: snapshotNumber(candidate.duration_seconds),
+    p_expected_candidate_lat: snapshotNumber(candidate.lat),
+    p_expected_candidate_lng: snapshotNumber(candidate.lng),
+    p_expected_candidate_prep_deadline: candidate.prep_deadline,
+    p_expected_candidate_accepted_at: candidate.accepted_at,
+    p_expected_candidate_created_at: candidate.created_at,
+    p_expected_candidate_eta_minutes: snapshotNumber(candidate.eta_minutes),
+    p_expected_candidate_rider_earning: snapshotNumber(candidate.rider_earning),
+    p_expected_candidate_rider_peak_pay: snapshotNumber(candidate.rider_peak_pay),
+    p_expected_rider_location_lat: snapshotLocationCoordinate(rider.current_location, 'lat'),
+    p_expected_rider_location_lng: snapshotLocationCoordinate(rider.current_location, 'lng'),
+    p_expected_rider_location_updated_at:
+      typeof rider.location_updated_at === 'string' ? rider.location_updated_at : null,
+    p_expected_base_flat_up_to_2_km: snapshotNumber(settings?.rider_base_flat_upto_2_km) ?? 20,
+    p_expected_base_per_km_above_2: snapshotNumber(settings?.rider_base_per_km_above_2) ?? 12,
+    p_expected_return_pay_enabled: Boolean(settings?.return_pay_enabled ?? false),
+    p_expected_return_pay_per_km: snapshotNumber(settings?.return_pay_per_km) ?? 3,
+    p_expected_peak_pay_enabled: Boolean(settings?.peak_pay_enabled ?? false),
+    p_expected_peak_pay_start: snapshotPeakTime(settings?.peak_pay_start),
+    p_expected_peak_pay_end: snapshotPeakTime(settings?.peak_pay_end),
+    p_expected_peak_pay_amount: snapshotNumber(settings?.peak_pay_amount) ?? 0,
+    p_trip_distance_km: Math.round(tripDistanceKm * 100) / 100,
+  };
+}
+
+async function invokeAcceptV2(
+  args: Awaited<ReturnType<typeof buildAcceptV2Args>>,
+): Promise<V2RpcResultRow> {
+  const { data, error } = await supabaseAdmin.rpc('accept_second_order_batch_v2', args);
+  if (error) throw new Error(`[integration] accept_second_order_batch_v2: ${error.message}`);
+  const rows = (Array.isArray(data) ? data : data ? [data] : []) as unknown as V2RpcResultRow[];
+  const row = rows[0];
+  if (!row) throw new Error('[integration] accept_second_order_batch_v2 returned no row');
+  return row;
 }
 
 async function signInAdmin(): Promise<void> {
@@ -753,6 +942,143 @@ describe('Ticket #211 automatic ready-only batching and atomic second-order acce
     expect(await countBatchesForRider(riderB.id)).toBe(0);
   });
 
+  it('rejects v2 RPC snapshot drift and stale rider location at commit without any writes', async () => {
+    await setReturnPayEnabled(false);
+    const settingsBaseline = await fetchV2SettingsSnapshot();
+    if (!settingsBaseline) throw new Error('[integration] missing global settings row');
+    const { rider, token, activeId, candidateId } = await setupPair();
+    const activeBefore = await getOrder(activeId);
+    const candidateBefore = await getOrder(candidateId);
+
+    const freshSnapshotArgs = async () => {
+      await touchRiderLocation(rider.id);
+      const offerRes = await getOffersForRider(token);
+      expect(offerRes.success, offerRes.success ? '' : offerRes.error).toBe(true);
+      const offer = offerRes.secondOrderOffer;
+      if (!offer) throw new Error('[integration] expected second-order offer');
+      return buildAcceptV2Args(offer, rider.id, activeId, candidateId);
+    };
+
+    const expectNoWrites = async (label: string, expectedActiveStatus = 'ready') => {
+      const activeAfter = await getOrder(activeId);
+      const candidateAfter = await getOrder(candidateId);
+      expect(activeAfter.order_status, `${label}: active status`).toBe(expectedActiveStatus);
+      expect(activeAfter.batch_id, `${label}: active batch`).toBeNull();
+      expect(activeAfter.batch_index, `${label}: active batch index`).toBeNull();
+      expect(activeAfter.rider_earning, `${label}: active earning`).toBe(activeBefore.rider_earning);
+      expect(candidateAfter.rider_id, `${label}: candidate rider`).toBeNull();
+      expect(candidateAfter.batch_id, `${label}: candidate batch`).toBeNull();
+      expect(candidateAfter.batch_index, `${label}: candidate batch index`).toBeNull();
+      expect(candidateAfter.rider_earning, `${label}: candidate earning`).toBeNull();
+      expect(await countBatchesForRider(rider.id), `${label}: batch count`).toBe(0);
+    };
+
+    const settingsArgs = await freshSnapshotArgs();
+    const { error: settingsError } = await supabaseAdmin
+      .from('app_settings')
+      .update({ rider_base_flat_upto_2_km: 22 })
+      .eq('id', 'global');
+    if (settingsError) throw new Error(settingsError.message);
+    let row = await invokeAcceptV2(settingsArgs);
+    expect(row.accepted).toBe(false);
+    expect(row.reason).toBe('stale_offer');
+    await expectNoWrites('settings changed');
+    await restoreV2SettingsSnapshot(settingsBaseline);
+
+    const routeArgs = await freshSnapshotArgs();
+    await updateOrder(candidateId, { distance_km: 3.5 });
+    row = await invokeAcceptV2(routeArgs);
+    expect(row.accepted).toBe(false);
+    expect(row.reason).toBe('stale_offer');
+    await expectNoWrites('route changed');
+    await updateOrder(candidateId, { distance_km: candidateBefore.distance_km });
+
+    const deadlineArgs = await freshSnapshotArgs();
+    await updateOrder(candidateId, { prep_deadline: futureIso(60) });
+    row = await invokeAcceptV2(deadlineArgs);
+    expect(row.accepted).toBe(false);
+    expect(row.reason).toBe('stale_offer');
+    await expectNoWrites('deadline changed');
+    await updateOrder(candidateId, { prep_deadline: candidateBefore.prep_deadline });
+
+    const peakArgs = await freshSnapshotArgs();
+    await updateOrder(activeId, { rider_peak_pay: 9 });
+    row = await invokeAcceptV2(peakArgs);
+    expect(row.accepted).toBe(false);
+    expect(row.reason).toBe('stale_offer');
+    await expectNoWrites('peak changed');
+    await updateOrder(activeId, { rider_peak_pay: activeBefore.rider_peak_pay });
+
+    const statusArgs = await freshSnapshotArgs();
+    await updateOrder(activeId, { order_status: 'preparing' });
+    row = await invokeAcceptV2(statusArgs);
+    expect(row.accepted).toBe(false);
+    expect(row.reason).toBe('stale_offer');
+    await expectNoWrites('status changed', 'preparing');
+    await updateOrder(activeId, { order_status: activeBefore.order_status });
+
+    if (!activeBefore.rider_accepted_at) throw new Error('[integration] missing rider_accepted_at');
+    const timestampArgs = await freshSnapshotArgs();
+    await updateOrder(activeId, {
+      rider_accepted_at: new Date(Date.parse(activeBefore.rider_accepted_at) + 1000).toISOString(),
+    });
+    row = await invokeAcceptV2(timestampArgs);
+    expect(row.accepted).toBe(false);
+    expect(row.reason).toBe('stale_offer');
+    await expectNoWrites('timestamp changed');
+    await updateOrder(activeId, { rider_accepted_at: activeBefore.rider_accepted_at });
+
+    const locationArgs = await freshSnapshotArgs();
+    if (!locationArgs.p_expected_rider_location_updated_at) {
+      throw new Error('[integration] missing location timestamp');
+    }
+    await supabaseAdmin
+      .from('riders')
+      .update({
+        location_updated_at: new Date(
+          Date.parse(locationArgs.p_expected_rider_location_updated_at) - 1000,
+        ).toISOString(),
+      })
+      .eq('id', rider.id);
+    row = await invokeAcceptV2(locationArgs);
+    expect(row.accepted).toBe(false);
+    expect(row.reason).toBe('stale_location');
+    await expectNoWrites('location changed');
+
+    const agedArgs = await freshSnapshotArgs();
+    const agedAt = new Date(Date.parse(await dbNowIso()) - 61_000).toISOString();
+    await supabaseAdmin
+      .from('riders')
+      .update({ location_updated_at: agedAt })
+      .eq('id', rider.id);
+    row = await invokeAcceptV2({ ...agedArgs, p_expected_rider_location_updated_at: agedAt });
+    expect(row.accepted).toBe(false);
+    expect(row.reason).toBe('stale_location');
+    await expectNoWrites('location aged');
+
+    const futureArgs = await freshSnapshotArgs();
+    const futureAt = new Date(Date.parse(await dbNowIso()) + 5_000).toISOString();
+    await supabaseAdmin
+      .from('riders')
+      .update({ location_updated_at: futureAt })
+      .eq('id', rider.id);
+    row = await invokeAcceptV2({ ...futureArgs, p_expected_rider_location_updated_at: futureAt });
+    expect(row.accepted).toBe(false);
+    expect(row.reason).toBe('stale_location');
+    await expectNoWrites('location future');
+
+    const successArgs = await freshSnapshotArgs();
+    row = await invokeAcceptV2(successArgs);
+    expect(row.accepted, row.reason ?? '').toBe(true);
+    expect(row.batch_id).toBeTruthy();
+    const activeAfter = await getOrder(activeId);
+    const candidateAfter = await getOrder(candidateId);
+    expect(candidateAfter.rider_id).toBe(rider.id);
+    expect(candidateAfter.batch_id).toBe(row.batch_id);
+    expect(activeAfter.batch_id).toBe(row.batch_id);
+    expect(await countBatchesForRider(rider.id)).toBe(1);
+  });
+
   it('decline suppresses the offer for the current trip without reserving it; other eligible riders can still receive it', async () => {
     const { rider, token, activeId, candidateId } = await setupPair();
 
@@ -955,8 +1281,8 @@ describe('Ticket #211 automatic ready-only batching and atomic second-order acce
     expect(activeAfter.order_status).toBe('cancelled');
 
     if (acceptRes.success) {
-      // Cancellation must release the batch survivor rather than leave an orphaned assignment.
-      expect(candidateAfter.rider_id).toBeNull();
+      // Cancellation dissolves the batch but keeps the survivor as a solo assignment.
+      expect(candidateAfter.rider_id).toBe(rider.id);
       expect(candidateAfter.batch_id).toBeNull();
       expect(activeAfter.batch_id).toBeNull();
       expect(await countBatchesForRider(rider.id)).toBe(0);

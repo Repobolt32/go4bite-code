@@ -1924,6 +1924,62 @@ export type Database = {
           reason: string
         }[]
       }
+      accept_second_order_batch_v2: {
+        Args: {
+          p_rider_id: string
+          p_active_order_id: string
+          p_candidate_order_id: string
+          p_first_order_id: string
+          p_second_order_id: string
+          p_first_base_pay: number
+          p_first_return_pay: number
+          p_second_base_pay: number
+          p_second_return_pay: number
+          p_expected_restaurant_id: string | null
+          p_expected_active_status: string | null
+          p_expected_active_distance_km: number | null
+          p_expected_active_duration_seconds: number | null
+          p_expected_active_lat: number | null
+          p_expected_active_lng: number | null
+          p_expected_active_prep_deadline: string | null
+          p_expected_active_accepted_at: string | null
+          p_expected_active_rider_accepted_at: string | null
+          p_expected_active_created_at: string | null
+          p_expected_active_eta_minutes: number | null
+          p_expected_active_rider_earning: number | null
+          p_expected_active_rider_peak_pay: number | null
+          p_expected_candidate_status: string | null
+          p_expected_candidate_distance_km: number | null
+          p_expected_candidate_duration_seconds: number | null
+          p_expected_candidate_lat: number | null
+          p_expected_candidate_lng: number | null
+          p_expected_candidate_prep_deadline: string | null
+          p_expected_candidate_accepted_at: string | null
+          p_expected_candidate_created_at: string | null
+          p_expected_candidate_eta_minutes: number | null
+          p_expected_candidate_rider_earning: number | null
+          p_expected_candidate_rider_peak_pay: number | null
+          p_expected_rider_location_lat: number | null
+          p_expected_rider_location_lng: number | null
+          p_expected_rider_location_updated_at: string | null
+          p_expected_base_flat_up_to_2_km: number
+          p_expected_base_per_km_above_2: number
+          p_expected_return_pay_enabled: boolean
+          p_expected_return_pay_per_km: number
+          p_expected_peak_pay_enabled: boolean
+          p_expected_peak_pay_start: string | null
+          p_expected_peak_pay_end: string | null
+          p_expected_peak_pay_amount: number
+          p_trip_distance_km?: number | null
+        }
+        Returns: {
+          accepted: boolean
+          batch_id: string | null
+          order_ids: string[] | null
+          stop_order: Json
+          reason: string
+        }[]
+      }
       dispatch_order_pickup: {
         Args: {
           p_dispatched_by?: string

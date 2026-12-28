@@ -623,6 +623,89 @@ describe('OrderBroadcast', () => {
     expect(screen.queryByTestId('second-order-offer')).not.toBeInTheDocument();
   });
 
+  it('ignores duplicate second-order accept clicks while a request is in flight', async () => {
+    const onAccept = vi.fn();
+    let resolveAccept!: (value: { success: boolean }) => void;
+    vi.mocked(acceptSecondOrderOffer).mockReturnValue(
+      new Promise((resolve) => {
+        resolveAccept = resolve;
+      }) as unknown as ReturnType<typeof acceptSecondOrderOffer>,
+    );
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [],
+      secondOrderOffer,
+    } as unknown as never);
+    await act(async () => {
+      render(
+        <OrderBroadcast
+          isOnline={true}
+          riderId="rider-1"
+          sessionToken="token-123"
+          hasActiveOrder={false}
+          onAccept={onAccept}
+        />,
+      );
+    });
+
+    const acceptBtn = screen.getByTestId('second-order-accept-btn') as HTMLButtonElement;
+    const declineBtn = screen.getByTestId('second-order-decline-btn') as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(acceptBtn);
+      fireEvent.click(acceptBtn);
+    });
+
+    expect(acceptSecondOrderOffer).toHaveBeenCalledTimes(1);
+    expect(acceptBtn.disabled).toBe(true);
+    expect(declineBtn.disabled).toBe(true);
+    expect(onAccept).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveAccept({ success: true });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(onAccept).toHaveBeenCalledTimes(1));
+    expect(acceptSecondOrderOffer).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('second-order-offer')).not.toBeInTheDocument();
+  });
+
+  it('ignores duplicate second-order decline clicks while a request is in flight', async () => {
+    let resolveDecline!: (value: { success: boolean }) => void;
+    vi.mocked(rejectOffer).mockReturnValue(
+      new Promise((resolve) => {
+        resolveDecline = resolve;
+      }),
+    );
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [],
+      secondOrderOffer,
+    } as unknown as never);
+    await act(async () => {
+      render(<OrderBroadcast isOnline={true} riderId="rider-1" sessionToken="token-123" hasActiveOrder={false} />);
+    });
+
+    const declineBtn = screen.getByTestId('second-order-decline-btn') as HTMLButtonElement;
+    const acceptBtn = screen.getByTestId('second-order-accept-btn') as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(declineBtn);
+      fireEvent.click(declineBtn);
+    });
+
+    expect(rejectOffer).toHaveBeenCalledTimes(1);
+    expect(declineBtn.disabled).toBe(true);
+    expect(acceptBtn.disabled).toBe(true);
+
+    await act(async () => {
+      resolveDecline({ success: true });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(rejectOffer).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('second-order-offer')).not.toBeInTheDocument();
+  });
+
   it('refreshes a stale second-order offer after a rejected acceptance and shows the new quote', async () => {
     const refreshedOffer = {
       ...secondOrderOffer,
