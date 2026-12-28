@@ -200,8 +200,6 @@ describe('OwnerDashboardClient', () => {
               success: true,
               data: {
                 orders: [],
-                recommendations: [],
-                lostBatchAlerts: [],
                 pendingReturnIds,
                 usage: null,
               },

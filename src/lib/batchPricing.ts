@@ -23,8 +23,8 @@ export interface PriceTripOptions {
 }
 
 /**
- * Shared trip pricing for both combine paths (combineAndDispatch + combineHeldPair)
- * and lost-batch advisories. Stop 1 earns base pay + its frozen peak pay (no return pay);
+ * Shared trip pricing for automatic batched trips. Stop 1 earns base pay + its
+ * frozen peak pay (no return pay);
  * stop 2 earns base pay + return pay + its frozen peak pay.
  * Live in a non-'use server' module so the sync export is legal.
  */

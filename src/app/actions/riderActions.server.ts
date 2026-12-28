@@ -367,7 +367,7 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   }
 
   // Solo-only FCFS: enforce the 2-active-order cap. No batch creation here —
-  // batching is owner-decided (combineAndDispatch, Phase 2). See batch_todo.md §9.3.
+  // ready-only batching is automatic (spec #208). See batch_todo.md §9.3.
   const { data: activeOrders } = await supabaseAdmin
     .from('orders')
     .select('id, lat, lng, distance_km, duration_seconds, prep_deadline, order_status')

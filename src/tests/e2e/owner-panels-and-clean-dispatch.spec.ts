@@ -12,7 +12,7 @@ import { expect, newAdminContext, test, type GeoPoint } from './support/fixtures
 
 /**
  * Regression for #159 (parent spec #157):
- * Owner advisories (`batch-recommendations`, `lost-batch-alerts`, `pending-returns`),
+ * Owner panel endpoints (`pending-returns`),
  * `PickupCodePanel`, and `RiderPanel` must load via same-origin GET endpoints
  * (without background Server Action contention or 5s pickup-code polling), render
  * the pickup code + rider chip, and allow `Manual dispatch` on clean page load
