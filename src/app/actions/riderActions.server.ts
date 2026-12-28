@@ -634,20 +634,38 @@ export async function reportPickupIssue(
       }
 
       const members = (Array.isArray(memberData) ? memberData : []) as unknown as PickupIssueBatchMember[];
+      const isCollectedMember = (m: PickupIssueBatchMember) =>
+        m.order_status === 'out_for_delivery' && m.pickup_otp_verified_at != null;
       const activeMembers = members.filter((m) => m.order_status !== 'cancelled');
-      const batchPickupStarted = activeMembers.some(
+      const siblings = activeMembers.filter((m) => m.id !== orderId);
+      const collectedSiblings = siblings.filter(isCollectedMember);
+      const nonCollectedActive = activeMembers.filter((m) => !isCollectedMember(m));
+      const hasUncertainProgress = nonCollectedActive.some(
         (m) =>
           m.order_status === 'out_for_delivery' ||
           m.order_status === 'delivered' ||
           m.pickup_otp_verified_at != null ||
           m.rider_started_at != null,
       );
-      const survivor = activeMembers.find((m) => m.id !== orderId);
-      if (survivor && !batchPickupStarted) {
+
+      let candidateSurvivor: PickupIssueBatchMember | null = null;
+      if (!hasUncertainProgress) {
+        if (collectedSiblings.length === 1 && siblings.length === 1) {
+          // Post-pickup separation: the collected parcel survives as solo.
+          candidateSurvivor = collectedSiblings[0];
+        } else if (collectedSiblings.length === 0) {
+          // Pre-pickup separation: the available sibling survives as solo.
+          candidateSurvivor =
+            siblings.find((m) => m.order_status !== 'out_for_delivery' && m.order_status !== 'delivered') ??
+            null;
+        }
+      }
+
+      if (candidateSurvivor) {
         const { data: codeData, error: codeErr } = await supabaseAdmin
           .from('order_pickup_codes')
           .select('order_id, closed_at')
-          .in('order_id', activeMembers.map((m) => m.id));
+          .in('order_id', nonCollectedActive.map((m) => m.id));
         if (codeErr) {
           logger.error('[reportPickupIssue] pickup code fetch failed:', codeErr);
           return {
@@ -659,10 +677,11 @@ export async function reportPickupIssue(
         const anyClosedCode = (Array.isArray(codeData) ? codeData : []).some(
           (row) => (row as { closed_at?: string | null }).closed_at != null,
         );
-        // A closed pickup code means pickup progress is uncertain/in progress;
-        // let the atomic RPC refuse without paying for a fresh solo route.
+        // A closed pickup code on a non-collected parcel means pickup progress
+        // is uncertain/in progress; let the atomic RPC refuse without paying
+        // for a fresh solo route. A collected survivor's closed code is expected.
         if (!anyClosedCode) {
-          survivorSolo = await soloMetrics(survivor);
+          survivorSolo = await soloMetrics(candidateSurvivor);
         }
       }
     }
