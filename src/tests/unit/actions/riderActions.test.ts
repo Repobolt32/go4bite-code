@@ -1674,6 +1674,82 @@ describe('riderActions', () => {
         p_rider_earning: 60,
       });
     });
+
+    it('allows stop 2 when stop 1 is cancelled', async () => {
+      const orderId2 = '22222222-2222-3333-4444-555555555555';
+      const batchId = 'b1-aaaa-bbbb-cccc-dddddddddddd';
+      mocks.mockFrom.mockReturnValueOnce({
+        select: () => ({
+          eq: () => ({
+            single: () => Promise.resolve({
+              data: { rider_id: VALID_RIDER_ID, order_status: 'out_for_delivery', rider_earning: 60, batch_id: batchId, batch_index: 2, lat: 24.79, lng: 85.01, pickup_otp_verified_at: '2026-10-19T10:00:00.000Z' },
+              error: null,
+            }),
+          }),
+        }),
+      });
+      mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
+      mocks.mockFrom.mockReturnValueOnce({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              single: () => Promise.resolve({
+                data: { order_status: 'cancelled' },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      });
+      mocks.mockRpc.mockResolvedValueOnce({ error: null });
+
+      const result = await markOrderAsDeliveredRider('valid_token', orderId2, VALID_RIDER_ID);
+
+      expect(result.success).toBe(true);
+      expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
+        p_order_id: orderId2,
+        p_rider_id: VALID_RIDER_ID,
+        p_rider_earning: 60,
+      });
+    });
+
+    it('allows stop 2 when the stop 1 sibling is missing', async () => {
+      const orderId2 = '22222222-2222-3333-4444-555555555555';
+      const batchId = 'b1-aaaa-bbbb-cccc-dddddddddddd';
+      mocks.mockFrom.mockReturnValueOnce({
+        select: () => ({
+          eq: () => ({
+            single: () => Promise.resolve({
+              data: { rider_id: VALID_RIDER_ID, order_status: 'out_for_delivery', rider_earning: 60, batch_id: batchId, batch_index: 2, lat: 24.79, lng: 85.01, pickup_otp_verified_at: '2026-10-19T10:00:00.000Z' },
+              error: null,
+            }),
+          }),
+        }),
+      });
+      mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
+      mocks.mockFrom.mockReturnValueOnce({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              single: () => Promise.resolve({
+                data: null,
+                error: { message: 'no rows' },
+              }),
+            }),
+          }),
+        }),
+      });
+      mocks.mockRpc.mockResolvedValueOnce({ error: null });
+
+      const result = await markOrderAsDeliveredRider('valid_token', orderId2, VALID_RIDER_ID);
+
+      expect(result.success).toBe(true);
+      expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
+        p_order_id: orderId2,
+        p_rider_id: VALID_RIDER_ID,
+        p_rider_earning: 60,
+      });
+    });
   });
 
   // ─── updateLocation ──────────────────────────────────────────────

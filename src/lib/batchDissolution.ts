@@ -159,6 +159,121 @@ export async function soloMetrics(
   };
 }
 
+export interface SoloMetricsPayload {
+  [key: string]: string | number | null;
+  order_id: string;
+  earning: number | null;
+  base_pay: number | null;
+  return_pay: number | null;
+  duration_seconds: number | null;
+  eta_minutes: number | null;
+}
+
+interface LegacyBatchMemberRow extends BatchMember {
+  rider_id: string | null;
+  pickup_otp_verified_at: string | null;
+  rider_started_at: string | null;
+  pickup_issue_at: string | null;
+  batch_index: number | null;
+}
+
+/**
+ * Compute solo metrics only for an invalid pre-pickup batch. Valid ready pairs
+ * and any batch containing collected/out-for-delivery/delivered/uncertain
+ * parcels return null so callers leave them untouched.
+ */
+export async function soloMetricsForInvalidPrePickupBatch(
+  batchId: string,
+): Promise<SoloMetricsPayload[] | null> {
+  try {
+    const [batchResult, memberResult] = await Promise.all([
+      supabaseAdmin
+        .from('batches')
+        .select('id, rider_id')
+        .eq('id', batchId)
+        .single(),
+      supabaseAdmin
+        .from('orders')
+        .select('id, order_status, rider_id, distance_km, lat, lng, rider_peak_pay, pickup_otp_verified_at, rider_started_at, pickup_issue_at, batch_index')
+        .eq('batch_id', batchId),
+    ]);
+
+    if (memberResult.error) {
+      logger.error(`[soloMetricsForInvalidPrePickupBatch] member lookup failed for batch ${batchId}:`, memberResult.error);
+      return null;
+    }
+
+    const members = (memberResult.data ?? []) as LegacyBatchMemberRow[];
+    if (members.length === 0) return null;
+
+    const collectedOrUncertain = members.some(
+      (m) =>
+        m.order_status === 'out_for_delivery' ||
+        m.order_status === 'delivered' ||
+        m.pickup_otp_verified_at != null ||
+        m.rider_started_at != null,
+    );
+    if (collectedOrUncertain) return null;
+
+    const batchRiderId = batchResult.error ? null : (batchResult.data as { rider_id?: string | null } | null)?.rider_id ?? null;
+    const validPrePickup =
+      batchRiderId != null &&
+      members.length === 2 &&
+      new Set(members.map((m) => m.batch_index)).size === 2 &&
+      members.every(
+        (m) =>
+          m.order_status === 'ready' &&
+          m.rider_id === batchRiderId &&
+          m.pickup_issue_at == null &&
+          (m.batch_index === 1 || m.batch_index === 2),
+      );
+    if (validPrePickup) return null;
+
+    const survivors = members.filter(
+      (m) =>
+        m.rider_id != null &&
+        m.order_status !== 'cancelled' &&
+        m.order_status !== 'delivered' &&
+        m.order_status !== 'out_for_delivery',
+    );
+    if (survivors.length === 0) return null;
+
+    const payloads = await Promise.all(
+      survivors.map(async (member): Promise<SoloMetricsPayload | null> => {
+        try {
+          const metrics = await soloMetrics(member);
+          if (
+            metrics.earning == null &&
+            metrics.basePay == null &&
+            metrics.returnPay == null &&
+            metrics.durationSeconds == null &&
+            metrics.etaMinutes == null
+          ) {
+            return null;
+          }
+          return {
+            order_id: member.id,
+            earning: metrics.earning,
+            base_pay: metrics.basePay,
+            return_pay: metrics.returnPay,
+            duration_seconds: metrics.durationSeconds,
+            eta_minutes: metrics.etaMinutes,
+          };
+        } catch (err) {
+          logger.error(`[soloMetricsForInvalidPrePickupBatch] solo metrics failed for order ${member.id}:`, err);
+          return null;
+        }
+      }),
+    );
+
+    const nonEmpty = payloads.filter((p): p is SoloMetricsPayload => p !== null);
+    return nonEmpty.length > 0 ? nonEmpty : null;
+  } catch (err) {
+    logger.error(`[soloMetricsForInvalidPrePickupBatch] unexpected failure for batch ${batchId}:`, err);
+    return null;
+  }
+}
+
 interface CancelCleanupRpcRow {
   ok?: boolean;
   reason?: string;

@@ -26,6 +26,7 @@ import { scheduleRiderOrderPush } from '@/lib/riderPush';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { mintPickupCode } from '@/lib/pickupCode';
 import { calculateTripPayout } from '@/lib/riderPayout';
+import { soloMetricsForInvalidPrePickupBatch } from '@/lib/batchDissolution';
 import {
   readOwnerDashboardSnapshot,
   type OwnerDashboardSnapshotData,
@@ -280,10 +281,19 @@ export async function dispatchOrder(orderId: string) {
     );
   }
 
-  const { data, error } = await supabaseAdmin.rpc('dispatch_order_pickup', {
-    p_order_id: orderId,
-    p_dispatched_by: 'owner',
-  });
+  const soloMetricsPayload = order.batch_id
+    ? await soloMetricsForInvalidPrePickupBatch(order.batch_id)
+    : null;
+  const { data, error } = soloMetricsPayload
+    ? await supabaseAdmin.rpc('dispatch_order_pickup_v2', {
+        p_order_id: orderId,
+        p_dispatched_by: 'owner',
+        p_solo_metrics: soloMetricsPayload,
+      })
+    : await supabaseAdmin.rpc('dispatch_order_pickup', {
+        p_order_id: orderId,
+        p_dispatched_by: 'owner',
+      });
 
   if (error) {
     logger.error('[dispatchOrder] dispatch_order_pickup RPC failed:', error);
@@ -416,7 +426,11 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
       .eq('batch_id', order.batch_id)
       .eq('batch_index', 1)
       .single();
-    if (!firstStop || firstStop.order_status !== 'delivered') {
+    if (
+      firstStop &&
+      firstStop.order_status !== 'delivered' &&
+      firstStop.order_status !== 'cancelled'
+    ) {
       return { success: false, error: 'Batch: deliver stop 1 first' };
     }
   }

@@ -43,8 +43,10 @@ import { isOrderStale } from '@/lib/orderStaleness';
 import {
   payoutSnapshotArgs,
   soloMetrics,
+  soloMetricsForInvalidPrePickupBatch,
   survivorSnapshotArgs,
   type BatchMember,
+  type SoloMetricsPayload,
 } from '@/lib/batchDissolution';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
 import { pickupOtpMatches } from '@/lib/pickupOtp';
@@ -814,7 +816,7 @@ export async function verifyRiderPickupCode(
   try {
     const { data: order, error: orderErr } = await supabaseAdmin
       .from('orders')
-      .select('id, rider_id, order_status, pickup_otp_verified_at')
+      .select('id, rider_id, order_status, batch_id, pickup_otp_verified_at')
       .eq('id', orderId)
       .single();
 
@@ -878,10 +880,19 @@ export async function verifyRiderPickupCode(
       };
     }
 
-    const { data: dispatched, error: verifyErr } = await supabaseAdmin.rpc(
-      'verify_order_pickup_code',
-      { p_order_id: orderId, p_rider_id: riderId },
-    );
+    const soloMetricsPayload = order.batch_id
+      ? await soloMetricsForInvalidPrePickupBatch(order.batch_id)
+      : null;
+    const { data: dispatched, error: verifyErr } = soloMetricsPayload
+      ? await supabaseAdmin.rpc('verify_order_pickup_code_v2', {
+          p_order_id: orderId,
+          p_rider_id: riderId,
+          p_solo_metrics: soloMetricsPayload,
+        })
+      : await supabaseAdmin.rpc('verify_order_pickup_code', {
+          p_order_id: orderId,
+          p_rider_id: riderId,
+        });
 
     if (verifyErr) {
       logger.error('[verifyRiderPickupCode] verify RPC failed:', verifyErr);
@@ -1003,7 +1014,11 @@ export async function markOrderAsDeliveredRider(
         .eq('batch_id', order.batch_id)
         .eq('batch_index', 1)
         .single();
-      if (!firstStop || firstStop.order_status !== 'delivered') {
+      if (
+        firstStop &&
+        firstStop.order_status !== 'delivered' &&
+        firstStop.order_status !== 'cancelled'
+      ) {
         return { success: false, error: 'Batch: deliver stop 1 first' };
       }
     } catch (err) {
@@ -1719,7 +1734,7 @@ export async function acceptSecondOrderOffer(
       return staleOfferResult();
     }
     const activeRow = activeList[0];
-    if (!isActiveOrderEligibleForSecondOrder(activeRow, new Set())) {
+    if (!isActiveOrderEligibleForSecondOrder(activeRow, new Set(), { allowBatched: true })) {
       return staleOfferResult();
     }
     const { data: candidateData, error: candidateErr } = await supabaseAdmin
@@ -1733,7 +1748,7 @@ export async function acceptSecondOrderOffer(
     const candidateRow = candidateData as unknown as SecondOrderOrderRow;
     if (
       isOrderStale(candidateRow as unknown as { prep_deadline?: string | null; created_at?: string | null }) ||
-      !isCandidateOrderEligibleForSecondOrder(candidateRow, activeRow.restaurant_id, new Set())
+      !isCandidateOrderEligibleForSecondOrder(candidateRow, activeRow.restaurant_id, new Set(), { allowBatched: true })
     ) {
       return staleOfferResult();
     }
@@ -1775,8 +1790,8 @@ export async function acceptSecondOrderOffer(
     }
     const closedCodes = closedPickupCodeIds(pickupRows as unknown as ClosedPickupCodeRow[] | null);
     if (
-      !isActiveOrderEligibleForSecondOrder(activeRow, closedCodes) ||
-      !isCandidateOrderEligibleForSecondOrder(candidateRow, activeRow.restaurant_id, closedCodes)
+      !isActiveOrderEligibleForSecondOrder(activeRow, closedCodes, { allowBatched: true }) ||
+      !isCandidateOrderEligibleForSecondOrder(candidateRow, activeRow.restaurant_id, closedCodes, { allowBatched: true })
     ) {
       return staleOfferResult();
     }
@@ -1828,7 +1843,18 @@ export async function acceptSecondOrderOffer(
       recomputed.route.legs.restaurantToFirstStop.distanceKm +
       recomputed.route.legs.firstStopToSecondStop.distanceKm;
 
-    const { data: rpcData, error: rpcError } = await supabaseAdmin.rpc('accept_second_order_batch_v2', {
+    const activeBatchId = activeRow.batch_id ?? null;
+    const candidateBatchId = candidateRow.batch_id ?? null;
+    let activeSoloMetrics: SoloMetricsPayload[] | null = null;
+    let candidateSoloMetrics: SoloMetricsPayload[] | null = null;
+    if (activeBatchId) {
+      activeSoloMetrics = await soloMetricsForInvalidPrePickupBatch(activeBatchId);
+    }
+    if (candidateBatchId && candidateBatchId !== activeBatchId) {
+      candidateSoloMetrics = await soloMetricsForInvalidPrePickupBatch(candidateBatchId);
+    }
+
+    const acceptArgs = {
       p_rider_id: riderId,
       p_active_order_id: activeRow.id,
       p_candidate_order_id: candidateRow.id,
@@ -1875,7 +1901,14 @@ export async function acceptSecondOrderOffer(
       p_expected_peak_pay_end: payoutConfig.peakPayEnd ?? null,
       p_expected_peak_pay_amount: payoutConfig.peakPayAmount ?? DEFAULT_PEAK_PAY_AMOUNT,
       p_trip_distance_km: Math.round(tripDistanceKm * 100) / 100,
-    });
+    };
+    const { data: rpcData, error: rpcError } = activeBatchId || candidateBatchId
+      ? await supabaseAdmin.rpc('accept_second_order_batch_v3', {
+          ...acceptArgs,
+          p_active_solo_metrics: activeSoloMetrics,
+          p_candidate_solo_metrics: candidateSoloMetrics,
+        })
+      : await supabaseAdmin.rpc('accept_second_order_batch_v2', acceptArgs);
 
     if (rpcError) {
       logger.error('[acceptSecondOrderOffer] RPC failed:', rpcError);
