@@ -546,8 +546,10 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
-                    select: () => Promise.resolve({ data: null, error: { message: `Rider ${VALID_RIDER_ID} already has 2 active orders` } }),
+                  is: () => ({
+                    in: () => ({
+                      select: () => Promise.resolve({ data: null, error: { message: `Rider ${VALID_RIDER_ID} already has 2 active orders` } }),
+                    }),
                   }),
                 }),
               }),
@@ -594,6 +596,29 @@ describe('riderActions', () => {
       expect(result.error).toBe('Invalid order or rider ID');
     });
 
+    it('rejects accepting an order suppressed by pickup_issue_at until the owner reconfirms readiness', async () => {
+      mocks.mockFrom.mockReturnValueOnce({
+        select: () => ({
+          eq: () => ({
+            single: () => Promise.resolve({
+              data: {
+                rider_id: null,
+                rapido_booked_at: null,
+                pickup_issue_at: '2026-12-28T10:00:00.000Z',
+              },
+              error: null,
+            }),
+          }),
+        }),
+      });
+
+      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
+
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.error).toMatch(/pickup issue|readiness/i);
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+
     it('should accept order with existing distance_km and compute earning', async () => {
       const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01 };
       const mockRider = { phone: '8888888888' };
@@ -609,8 +634,10 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
-                    select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
+                  is: () => ({
+                    in: () => ({
+                      select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
+                    }),
                   }),
                 }),
               }),
@@ -650,8 +677,10 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
-                    select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+                  is: () => ({
+                    in: () => ({
+                      select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+                    }),
                   }),
                 }),
               }),
@@ -681,8 +710,10 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
-                    select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
+                  is: () => ({
+                    in: () => ({
+                      select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
+                    }),
                   }),
                 }),
               }),
@@ -731,7 +762,7 @@ describe('riderActions', () => {
           update: (payload: Record<string, unknown>) => {
             capturedUpdate = payload;
             return {
-              eq: () => ({ is: () => ({ is: () => ({ in: () => ({ select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }) }) }) }) }),
+              eq: () => ({ is: () => ({ is: () => ({ is: () => ({ in: () => ({ select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }) }) }) }) }) }),
             };
           },
         });
@@ -761,8 +792,10 @@ describe('riderActions', () => {
               eq: () => ({
                 is: () => ({
                   is: () => ({
-                    in: () => ({
-                      select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+                    is: () => ({
+                      in: () => ({
+                        select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+                      }),
                     }),
                   }),
                 }),
@@ -792,8 +825,10 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
-                    select: () => Promise.resolve({ data: [], error: null }),
+                  is: () => ({
+                    in: () => ({
+                      select: () => Promise.resolve({ data: [], error: null }),
+                    }),
                   }),
                 }),
               }),
@@ -831,8 +866,10 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
-                    select: () => Promise.resolve({ data: null, error: { message: 'DB failure' } }),
+                  is: () => ({
+                    in: () => ({
+                      select: () => Promise.resolve({ data: null, error: { message: 'DB failure' } }),
+                    }),
                   }),
                 }),
               }),
@@ -852,8 +889,10 @@ describe('riderActions', () => {
         eq: () => ({
           is: () => ({
             is: () => ({
-              in: () => ({
-                select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+              is: () => ({
+                in: () => ({
+                  select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+                }),
               }),
             }),
           }),
@@ -879,8 +918,10 @@ describe('riderActions', () => {
         eq: () => ({
           is: () => ({
             is: () => ({
-              in: () => ({
-                select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+              is: () => ({
+                in: () => ({
+                  select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+                }),
               }),
             }),
           }),
@@ -911,8 +952,10 @@ describe('riderActions', () => {
         eq: () => ({
           is: () => ({
             is: () => ({
-              in: () => ({
-                select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+              is: () => ({
+                in: () => ({
+                  select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+                }),
               }),
             }),
           }),
@@ -951,8 +994,10 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
-                    select: () => Promise.resolve({ data: [], error: null }),
+                  is: () => ({
+                    in: () => ({
+                      select: () => Promise.resolve({ data: [], error: null }),
+                    }),
                   }),
                 }),
               }),
@@ -985,8 +1030,10 @@ describe('riderActions', () => {
               eq: () => ({
                 is: () => ({
                   is: () => ({
-                    in: () => ({
-                      select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
+                    is: () => ({
+                      in: () => ({
+                        select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
+                      }),
                     }),
                   }),
                 }),
@@ -2868,6 +2915,60 @@ describe('riderActions', () => {
       expect(result.success).toBe(true);
       expect(result.data).toHaveLength(1);
       expect(result.data![0].id).toBe('22220000-2222-2222-2222-222222222222');
+    });
+
+    it('suppresses unassigned preparing parcels with pickup_issue_at until reconfirmed', async () => {
+      const candidates = [
+        {
+          id: '33330000-3333-3333-3333-333333333333', order_status: 'preparing', rider_id: null,
+          lat: 24.79, lng: 85.01, distance_km: 2, prep_deadline: null,
+          created_at: new Date().toISOString(), pickup_issue_at: '2026-12-28T10:00:00.000Z',
+        },
+        {
+          id: '44440000-4444-4444-4444-444444444444', order_status: 'preparing', rider_id: null,
+          lat: 24.79, lng: 85.02, distance_km: 2, prep_deadline: null,
+          created_at: new Date().toISOString(), pickup_issue_at: null,
+        },
+      ];
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) })
+        .mockReturnValueOnce(mockCandidateQuery(candidates))
+        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+
+      const result = await getOffersForRider('valid_token');
+
+      expect(result.success).toBe(true);
+      expect(result.data).toHaveLength(1);
+      expect(result.data![0].id).toBe('44440000-4444-4444-4444-444444444444');
+    });
+
+    it('excludes pickup-issue candidates from second-order offers', async () => {
+      const active = [{
+        id: 'aaaaaaaa-0000-0000-0000-000000000001', order_status: 'ready', rider_id: VALID_RIDER_ID,
+        restaurant_id: 'rest-1', batch_id: null, lat: 24.793, lng: 85.02, distance_km: 1.0,
+        duration_seconds: 180, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(),
+        rider_earning: 30, rider_peak_pay: 0, rapido_booked_at: null,
+        pickup_otp_verified_at: null, rider_started_at: null, food_ready_at: null,
+      }];
+      const candidates = [{
+        id: 'cccccccc-0000-0000-0000-000000000002', order_status: 'ready', rider_id: null,
+        restaurant_id: 'rest-1', batch_id: null, lat: 24.793, lng: 85.025, distance_km: 1.5,
+        duration_seconds: 240, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(),
+        rapido_booked_at: null, rider_peak_pay: 0, pickup_otp_verified_at: null, rider_started_at: null,
+        pickup_issue_at: '2026-12-28T10:00:00.000Z',
+      }];
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, current_location: { lat: 24.79, lng: 85.01 }, location_updated_at: new Date().toISOString() }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) })
+        .mockReturnValueOnce(mockCandidateQuery(candidates))
+        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+
+      const result = await getOffersForRider('valid_token');
+
+      expect(result.success).toBe(true);
+      expect(result.data).toEqual([]);
+      expect(result.secondOrderOffer).toBeNull();
     });
 
     it('selects and returns stored rider_earning on solo and batchable offers without breakdown fields', async () => {

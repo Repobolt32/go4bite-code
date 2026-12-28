@@ -10,6 +10,7 @@ import { verifyRiderPickupCode } from '@/app/actions/riderActions';
 
 vi.mock('@/app/actions/riderActions', () => ({
   verifyRiderPickupCode: vi.fn().mockResolvedValue({ success: true, data: { orderIds: [] } }),
+  reportPickupIssue: vi.fn().mockResolvedValue({ success: true }),
 }));
 
 vi.mock('framer-motion', () => ({

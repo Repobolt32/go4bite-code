@@ -25,6 +25,7 @@ export interface SecondOrderOrderRow {
   rapido_booked_at?: string | null;
   pickup_otp_verified_at?: string | null;
   rider_started_at?: string | null;
+  pickup_issue_at?: string | null;
   food_ready_at?: string | null;
 }
 
@@ -101,6 +102,7 @@ export function isActiveOrderEligibleForSecondOrder(
     row.restaurant_id != null &&
     row.restaurant_id.trim() !== '' &&
     !isPickupStarted(row) &&
+    row.pickup_issue_at == null &&
     !closedCodes.has(row.id)
   );
 }
@@ -119,6 +121,7 @@ export function isCandidateOrderEligibleForSecondOrder(
     activeRestaurantId != null &&
     row.restaurant_id === activeRestaurantId &&
     !isPickupStarted(row) &&
+    row.pickup_issue_at == null &&
     !closedCodes.has(row.id)
   );
 }

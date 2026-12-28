@@ -33,7 +33,7 @@ vi.mock('@/lib/riderPayoutConfig', () => ({
   getRiderPayoutConfig: mocks.mockPayoutConfig,
 }));
 
-import { dissolveBatchForOrder } from '@/lib/batchDissolution';
+import { dissolveBatchForOrder, soloMetrics } from '@/lib/batchDissolution';
 import { estimateRoadRoute } from '@/lib/batch';
 
 const ORDER_ID = '11111111-2222-3333-4444-555555555555';
@@ -169,6 +169,37 @@ describe('dissolveBatchForOrder', () => {
       p_solo_eta_minutes: Math.ceil(Math.round(estimate.durationSeconds) / 60),
       p_survivor_base_pay: 20,
       p_survivor_return_pay: 0,
+    });
+  });
+
+  it('treats a legacy null rider_peak_pay as zero even when peak pay settings are enabled', async () => {
+    mocks.mockPayoutConfig.mockResolvedValue({
+      flatUpTo2Km: 20,
+      perKmAbove2: 12,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+      peakPayEnabled: true,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 50,
+    });
+
+    const solo = await soloMetrics({
+      id: SURVIVOR_ID,
+      order_status: 'ready',
+      distance_km: 2,
+      lat: 24.8,
+      lng: 85.02,
+      rider_peak_pay: null,
+    });
+
+    // Base 20 + return 2 km * 3 = 6, legacy null peak contributes 0 (not current 50).
+    expect(solo).toEqual({
+      earning: 26,
+      basePay: 20,
+      returnPay: 6,
+      durationSeconds: 600,
+      etaMinutes: 10,
     });
   });
 
