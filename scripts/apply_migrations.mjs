@@ -141,6 +141,7 @@ async function main() {
   'supabase/migrations/20261224000000_split_delivery_charge_rider_payout.sql',
   'supabase/migrations/20261228000000_per_parcel_pickup_dispatch.sql',
   'supabase/migrations/20261228000001_automatic_batch_acceptance.sql',
+  'supabase/migrations/20261228000002_pickup_issue_recovery.sql',
   'supabase/migrations/20261228120000_automatic_batch_acceptance_hardening.sql',
 ];
 

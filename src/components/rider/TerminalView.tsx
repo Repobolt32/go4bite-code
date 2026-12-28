@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Power, TrendingUp, ShoppingBag, Route, Navigation, CheckCircle, AlertCircle,
@@ -13,7 +14,7 @@ import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } fr
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
 import type { LatLng } from '@/lib/batch';
-import type { RiderPendingReturn } from '@/app/actions/riderActions';
+import { reportPickupIssue, type RiderPendingReturn } from '@/app/actions/riderActions';
 
 
 
@@ -40,6 +41,9 @@ interface ActiveOrder {
   batch_index: number | null;
   rider_accepted_at?: string | null;
   delivery_code_required?: boolean | null;
+  pickup_otp_verified_at?: string | null;
+  rider_started_at?: string | null;
+  pickup_issue_at?: string | null;
 }
 
 
@@ -62,15 +66,51 @@ interface TerminalViewProps {
   restoLng?: number | null;
   onReturnVerified?: () => void;
   onPickupVerified?: () => void;
+  onPickupIssueReported?: () => void;
   payoutConfig?: RiderPayoutConfig;
 }
 
 export default function TerminalView({
   riderId, sessionToken, isOnline, geoError, stats, activeOrder, activeOrders, actionLoading,
   onToggleOnline, onDelivered, onAcceptBroadcast,
-  pendingReturns, restoLat, restoLng, onReturnVerified, onPickupVerified, payoutConfig = DEFAULT_RIDER_PAYOUT,
+  pendingReturns, restoLat, restoLng, onReturnVerified, onPickupVerified, onPickupIssueReported, payoutConfig = DEFAULT_RIDER_PAYOUT,
 }: TerminalViewProps) {
+  const router = useRouter();
   const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
+  const [reportingIssueId, setReportingIssueId] = useState<string | null>(null);
+  const [pickupIssueError, setPickupIssueError] = useState<{ orderId: string; message: string } | null>(null);
+
+  const canReportPickupIssue = (order: ActiveOrder): boolean =>
+    order.order_status === 'ready' &&
+    order.pickup_otp_verified_at == null &&
+    order.rider_started_at == null &&
+    order.pickup_issue_at == null;
+
+  const handleReportPickupIssue = async (orderId: string) => {
+    if (reportingIssueId) return;
+    setReportingIssueId(orderId);
+    setPickupIssueError(null);
+    try {
+      const res = await reportPickupIssue(sessionToken, orderId, riderId);
+      if (!res.success) {
+        setPickupIssueError({
+          orderId,
+          message: res.error ?? 'Could not report pickup issue.',
+        });
+        if (res.refresh) router.refresh();
+        return;
+      }
+      onPickupIssueReported?.();
+      router.refresh();
+    } catch {
+      setPickupIssueError({
+        orderId,
+        message: 'Could not report pickup issue. Try again.',
+      });
+    } finally {
+      setReportingIssueId(null);
+    }
+  };
   const todayEarnings = stats?.todayEarnings ?? 0;
   const todayOrders = stats?.todayDeliveries ?? 0;
   const todayDistance = stats?.todayDistanceKm ?? 0;
@@ -200,6 +240,25 @@ export default function TerminalView({
           orderStatus={order.order_status}
           onPickupVerified={onPickupVerified}
         />
+      )}
+
+      {canReportPickupIssue(order) && (
+        <div className="mt-3 space-y-2">
+          <button
+            type="button"
+            data-testid={`report-pickup-issue-${order.id}`}
+            onClick={() => void handleReportPickupIssue(order.id)}
+            disabled={actionLoading || reportingIssueId === order.id}
+            className="w-full py-3 bg-[#252525] border border-[#363636] hover:bg-[#2C2C2C] text-[#E23744] rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+          >
+            <AlertCircle size={16} /> {reportingIssueId === order.id ? 'Reporting…' : 'Cannot collect'}
+          </button>
+          {pickupIssueError?.orderId === order.id && (
+            <p role="alert" className="text-[11px] text-red-400">
+              {pickupIssueError.message}
+            </p>
+          )}
+        </div>
       )}
 
       {order.order_status === 'out_for_delivery' && (

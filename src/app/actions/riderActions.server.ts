@@ -40,6 +40,7 @@ import {
   type SecondOrderOrderRow,
 } from '@/lib/secondOrderOffer';
 import { isOrderStale } from '@/lib/orderStaleness';
+import { soloMetrics, type BatchMember } from '@/lib/batchDissolution';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
 import { pickupOtpMatches } from '@/lib/pickupOtp';
 import { DELIVERY_CODE_LENGTH, hashDeliveryCode, isStoredDeliveryCodeFormat } from '@/lib/deliveryCode';
@@ -327,7 +328,7 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   // Early race condition check: fetch order first to verify rider_id is null and not booked for Rapido
   const { data: existingOrder, error: existingError } = await supabaseAdmin
     .from('orders')
-    .select('rider_id, rapido_booked_at')
+    .select('rider_id, rapido_booked_at, pickup_issue_at')
     .eq('id', orderId)
     .single();
 
@@ -339,6 +340,12 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     (existingOrder as { rapido_booked_at?: string | null }).rapido_booked_at != null
   ) {
     return { success: false, error: 'Order already taken or no longer available' };
+  }
+  if ((existingOrder as { pickup_issue_at?: string | null }).pickup_issue_at != null) {
+    return {
+      success: false,
+      error: 'Order has a pickup issue and is awaiting restaurant readiness confirmation',
+    };
   }
 
   let distanceKm: number | null = null;
@@ -469,6 +476,7 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     .eq('id', orderId)
     .is('rider_id', null)
     .is('rapido_booked_at', null)
+    .is('pickup_issue_at', null)
     .in('order_status', ['preparing', 'ready'])
     .select();
 
@@ -512,6 +520,218 @@ export async function startRiding(sessionToken: string, orderId: string, riderId
     success: false,
     error: 'Enter the pickup code shown at the restaurant to start delivery.',
   };
+}
+
+export interface PickupIssueReportResult {
+  success: boolean;
+  data?: {
+    releasedOrderId: string;
+    survivorOrderId: string | null;
+    batchDeleted: boolean;
+    reason: string;
+  };
+  error?: string;
+  refresh?: boolean;
+}
+
+interface ReportPickupIssueRpcRow {
+  ok: boolean;
+  reason: string;
+  released_order_id: string | null;
+  survivor_order_id: string | null;
+  batch_deleted: boolean;
+}
+
+interface PickupIssueBatchMember extends BatchMember {
+  pickup_otp_verified_at?: string | null;
+  rider_started_at?: string | null;
+}
+
+const PICKUP_ISSUE_REFUSAL_MESSAGES: Record<string, string> = {
+  not_found: 'Order not found. Refresh for the latest state.',
+  not_assigned: 'This order is no longer assigned to you. Refresh for the latest state.',
+  already_collected: 'This order is already collected or out for delivery. Refresh for the latest state.',
+  pickup_started: 'Pickup has already started for this trip. Refresh for the latest state.',
+  invalid_state: 'This order is not ready to report a pickup issue. Refresh for the latest state.',
+  conflict: 'The trip state changed. Refresh for the latest state.',
+  invalid_payout: 'Could not restore the other stop payout. Refresh and try again.',
+  invalid_request: 'Invalid pickup issue request.',
+};
+
+export async function reportPickupIssue(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+): Promise<PickupIssueReportResult> {
+  if (!isValidUUID(orderId) || !isValidUUID(riderId)) {
+    return { success: false, error: 'Invalid order or rider ID' };
+  }
+
+  const session = await verifyRiderToken(sessionToken);
+  if (!session.success) {
+    return { success: false, error: session.error ?? 'Unauthorized' };
+  }
+  if (!session.session || session.session.id !== riderId) {
+    return { success: false, error: 'Unauthorized: rider session does not match' };
+  }
+
+  const orderLimit = rateLimit(`pickup_issue_order_${orderId}`, 10);
+  const riderLimit = rateLimit(`pickup_issue_rider_${riderId}`, 10);
+  if (!orderLimit.allowed || !riderLimit.allowed) {
+    return { success: false, error: 'Too many attempts. Try again shortly.' };
+  }
+
+  try {
+    const { data: orderData, error: orderErr } = await supabaseAdmin
+      .from('orders')
+      .select('id, rider_id, order_status, batch_id, pickup_issue_at, pickup_otp_verified_at, rider_started_at')
+      .eq('id', orderId)
+      .maybeSingle();
+
+    if (orderErr) {
+      logger.error('[reportPickupIssue] order fetch failed:', orderErr);
+      return {
+        success: false,
+        error: 'Could not report pickup issue. Refresh for the latest state.',
+        refresh: true,
+      };
+    }
+    if (!orderData) {
+      return {
+        success: false,
+        error: 'Order not found. Refresh for the latest state.',
+        refresh: true,
+      };
+    }
+    if (orderData.rider_id !== riderId) {
+      return {
+        success: false,
+        error: 'This order is no longer assigned to you. Refresh for the latest state.',
+        refresh: true,
+      };
+    }
+
+    const heldReadyUncollected =
+      orderData.order_status === 'ready' &&
+      orderData.pickup_otp_verified_at == null &&
+      orderData.rider_started_at == null &&
+      orderData.pickup_issue_at == null;
+
+    let survivorSolo: Awaited<ReturnType<typeof soloMetrics>> | null = null;
+    if (orderData.batch_id && heldReadyUncollected) {
+      const { data: memberData, error: memberErr } = await supabaseAdmin
+        .from('orders')
+        .select('id, order_status, distance_km, lat, lng, rider_peak_pay, pickup_otp_verified_at, rider_started_at')
+        .eq('batch_id', orderData.batch_id);
+
+      if (memberErr) {
+        logger.error('[reportPickupIssue] batch member fetch failed:', memberErr);
+        return {
+          success: false,
+          error: 'Could not verify the trip. Refresh for the latest state.',
+          refresh: true,
+        };
+      }
+
+      const members = (Array.isArray(memberData) ? memberData : []) as unknown as PickupIssueBatchMember[];
+      const activeMembers = members.filter((m) => m.order_status !== 'cancelled');
+      const batchPickupStarted = activeMembers.some(
+        (m) =>
+          m.order_status === 'out_for_delivery' ||
+          m.order_status === 'delivered' ||
+          m.pickup_otp_verified_at != null ||
+          m.rider_started_at != null,
+      );
+      const survivor = activeMembers.find((m) => m.id !== orderId);
+      if (survivor && !batchPickupStarted) {
+        const { data: codeData, error: codeErr } = await supabaseAdmin
+          .from('order_pickup_codes')
+          .select('order_id, closed_at')
+          .in('order_id', activeMembers.map((m) => m.id));
+        if (codeErr) {
+          logger.error('[reportPickupIssue] pickup code fetch failed:', codeErr);
+          return {
+            success: false,
+            error: 'Could not verify pickup state. Refresh for the latest state.',
+            refresh: true,
+          };
+        }
+        const anyClosedCode = (Array.isArray(codeData) ? codeData : []).some(
+          (row) => (row as { closed_at?: string | null }).closed_at != null,
+        );
+        // A closed pickup code means pickup progress is uncertain/in progress;
+        // let the atomic RPC refuse without paying for a fresh solo route.
+        if (!anyClosedCode) {
+          survivorSolo = await soloMetrics(survivor);
+        }
+      }
+    }
+
+    const { data: rpcData, error: rpcError } = await supabaseAdmin.rpc('report_pickup_issue', {
+      p_order_id: orderId,
+      p_rider_id: riderId,
+      p_survivor_earning: survivorSolo?.earning ?? null,
+      p_survivor_base_pay: survivorSolo?.basePay ?? null,
+      p_survivor_return_pay: survivorSolo?.returnPay ?? null,
+      p_survivor_duration_seconds: survivorSolo?.durationSeconds ?? null,
+      p_survivor_eta_minutes: survivorSolo?.etaMinutes ?? null,
+    });
+
+    if (rpcError) {
+      logger.error('[reportPickupIssue] RPC failed:', rpcError);
+      return {
+        success: false,
+        error: 'Could not report pickup issue. Refresh for the latest state.',
+        refresh: true,
+      };
+    }
+
+    const rows = (
+      Array.isArray(rpcData) ? rpcData : rpcData ? [rpcData] : []
+    ) as unknown as ReportPickupIssueRpcRow[];
+    const row = rows[0];
+    if (!row) {
+      return {
+        success: false,
+        error: 'Could not report pickup issue. Please try again.',
+        refresh: true,
+      };
+    }
+    if (!row.ok) {
+      return {
+        success: false,
+        error:
+          PICKUP_ISSUE_REFUSAL_MESSAGES[row.reason] ??
+          'This order can no longer be reported. Refresh for the latest state.',
+        refresh: true,
+      };
+    }
+
+    revalidatePath('/rider/dashboard');
+    revalidatePath('/admin/orders');
+    revalidatePath('/admin/reports');
+    revalidatePath(`/track/order/${orderId}`);
+    if (row.survivor_order_id) {
+      revalidatePath(`/track/order/${row.survivor_order_id}`);
+    }
+
+    return {
+      success: true,
+      data: {
+        releasedOrderId: row.released_order_id ?? orderId,
+        survivorOrderId: row.survivor_order_id,
+        batchDeleted: row.batch_deleted,
+        reason: row.reason,
+      },
+    };
+  } catch (err) {
+    logger.error('[reportPickupIssue] unexpected error:', err);
+    return {
+      success: false,
+      error: 'Could not report pickup issue. Refresh for the latest state.',
+      refresh: true,
+    };
+  }
 }
 
 export async function verifyRiderPickupCode(
@@ -1055,7 +1275,7 @@ export async function getOffersForRider(
 
     const { data: activeOrders, error: activeErr } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, food_ready_at')
+      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, pickup_issue_at, food_ready_at')
       .eq('rider_id', riderId)
       .not('order_status', 'in', '("delivered","cancelled")')
       .limit(2);
@@ -1092,9 +1312,10 @@ export async function getOffersForRider(
 
     const { data: candidatesRaw, error: candErr } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, food_ready_at')
+      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, pickup_issue_at, food_ready_at')
       .is('rider_id', null)
       .is('rapido_booked_at', null)
+      .is('pickup_issue_at', null)
       .in('order_status', ['preparing', 'ready'])
       .order('created_at', { ascending: true });
 
@@ -1123,6 +1344,7 @@ export async function getOffersForRider(
     let candidates = ((candidatesRaw as unknown as OrderRecord[]) || []).filter(o => !isOrderStale(o as unknown as { prep_deadline?: string | null; created_at?: string | null }));
     candidates = candidates.filter(o => (o as unknown as { lat: number | null; lng: number | null }).lat != null && (o as unknown as { lat: number | null; lng: number | null }).lng != null);
     candidates = candidates.filter(o => (o as unknown as { rapido_booked_at?: string | null }).rapido_booked_at == null);
+    candidates = candidates.filter(o => (o as unknown as { pickup_issue_at?: string | null }).pickup_issue_at == null);
 
     const { data: rejectionsData } = await (supabaseAdmin as unknown as {
       from: (t: string) => {
@@ -1406,7 +1628,7 @@ export async function acceptSecondOrderOffer(
 
     const { data: activeRows, error: activeErr } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, food_ready_at')
+      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, pickup_issue_at, food_ready_at')
       .eq('rider_id', riderId)
       .not('order_status', 'in', '("delivered","cancelled")')
       .limit(2);
@@ -1429,7 +1651,7 @@ export async function acceptSecondOrderOffer(
     }
     const { data: candidateData, error: candidateErr } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, food_ready_at')
+      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, pickup_issue_at, food_ready_at')
       .eq('id', offeredOffer.candidateOrderId)
       .single();
     if (candidateErr || !candidateData) {

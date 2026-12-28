@@ -194,7 +194,7 @@ export async function markFoodReady(orderId: string) {
 
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('id, order_status')
+    .select('id, order_status, food_ready_at')
     .eq('id', orderId)
     .single();
 
@@ -203,11 +203,15 @@ export async function markFoodReady(orderId: string) {
     return { success: false, error: 'Can only mark preparing orders as ready' };
   }
 
+  // Food Is Ready also reconfirms a parcel reported with a pickup issue:
+  // clear the issue marker and preserve the original readiness timestamp.
+  const foodReadyAt = order.food_ready_at ?? new Date().toISOString();
   const { data: updated, error: updateError } = await supabaseAdmin
     .from('orders')
     .update({
       order_status: 'ready',
-      food_ready_at: new Date().toISOString(),
+      pickup_issue_at: null,
+      food_ready_at: foodReadyAt,
     })
     .eq('id', orderId)
     .eq('order_status', 'preparing')

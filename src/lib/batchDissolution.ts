@@ -6,7 +6,7 @@ import { estimateRoadRoute } from '@/lib/batch';
 import { getGoogleMapsRouteData } from '@/lib/distanceRoutes';
 import { fetchLegRouteCached, legRouteKey } from '@/lib/tripRouteCache';
 
-interface BatchMember {
+export interface BatchMember {
   id: string;
   order_status: string;
   distance_km: number | null;
@@ -15,7 +15,7 @@ interface BatchMember {
   rider_peak_pay?: number | null;
 }
 
-interface SoloMetrics {
+export interface SoloMetrics {
   earning: number | null;
   basePay: number | null;
   returnPay: number | null;
@@ -29,7 +29,7 @@ interface SoloMetrics {
  * because the stored duration belongs to the batched trip. Falls back to the
  * advisory haversine estimate when the route is unavailable.
  */
-async function soloMetrics(member: BatchMember): Promise<SoloMetrics> {
+export async function soloMetrics(member: BatchMember): Promise<SoloMetrics> {
   let distanceKm = Number(member.distance_km);
   let durationSeconds: number | null = null;
 

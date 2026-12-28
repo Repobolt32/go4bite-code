@@ -902,6 +902,7 @@ export type Database = {
           paid_at: string | null
           payment_method: string
           payment_status: string | null
+          pickup_issue_at: string | null
           prep_deadline: string | null
           razorpay_order_id: string | null
           razorpay_payment_id: string | null
@@ -981,6 +982,7 @@ export type Database = {
           paid_at?: string | null
           payment_method: string
           payment_status?: string | null
+          pickup_issue_at?: string | null
           prep_deadline?: string | null
           razorpay_order_id?: string | null
           razorpay_payment_id?: string | null
@@ -1060,6 +1062,7 @@ export type Database = {
           paid_at?: string | null
           payment_method?: string
           payment_status?: string | null
+          pickup_issue_at?: string | null
           prep_deadline?: string | null
           razorpay_order_id?: string | null
           razorpay_payment_id?: string | null
@@ -1989,6 +1992,24 @@ export type Database = {
           dispatched: boolean
           order_id: string
           reason: string
+        }[]
+      }
+      report_pickup_issue: {
+        Args: {
+          p_order_id: string
+          p_rider_id: string
+          p_survivor_base_pay?: number | null
+          p_survivor_duration_seconds?: number | null
+          p_survivor_earning?: number | null
+          p_survivor_eta_minutes?: number | null
+          p_survivor_return_pay?: number | null
+        }
+        Returns: {
+          batch_deleted: boolean
+          ok: boolean
+          reason: string
+          released_order_id: string | null
+          survivor_order_id: string | null
         }[]
       }
       record_pickup_code_failure: {
