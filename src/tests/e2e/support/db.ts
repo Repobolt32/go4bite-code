@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { createClient } from '@supabase/supabase-js';
 import { buildDeliveryCode } from '../../../lib/deliveryCode';
@@ -347,4 +347,51 @@ export async function readPayoutConfig(): Promise<PayoutConfig> {
 export function expectedRiderPayout(distanceKm: number, config: PayoutConfig): number {
   if (distanceKm <= 2) return config.flatUpTo2Km;
   return Math.round(distanceKm * config.perKmAbove2);
+}
+
+export interface SeedBatchInput {
+  orderAId: string;
+  orderBId: string;
+  riderId: string;
+  riderPhone: string;
+  stopOrder?: [string, string];
+  earningA: number;
+  earningB: number;
+  basePayA?: number;
+  returnPayA?: number;
+  basePayB?: number;
+  returnPayB?: number;
+  tripKm?: number;
+  heldPair?: boolean;
+  createdBy?: string;
+}
+
+/** Seed a combined trip directly through the SQL RPC (manual owner merge removed). */
+export async function seedBatch(input: SeedBatchInput): Promise<string> {
+  const batchId = randomUUID();
+  const { error } = await supabase.rpc(
+    input.heldPair ? 'join_batch_held_pair' : 'join_batch',
+    {
+      p_batch_id: batchId,
+      p_order_a_id: input.orderAId,
+      p_order_b_id: input.orderBId,
+      p_rider_id: input.riderId,
+      p_rider_phone: input.riderPhone,
+      p_stop_order: input.stopOrder ?? [input.orderAId, input.orderBId],
+      p_earning_a: input.earningA,
+      p_earning_b: input.earningB,
+      p_trip_km: input.tripKm ?? 2.8,
+      p_batched_eta_min_stop2: 8,
+      p_solo_eta_min_stop2: 10,
+      p_promise_min_stop2: 20,
+      p_trip_dead_miles: 0,
+      p_created_by: input.createdBy ?? 'e2e-test',
+      p_base_pay_a: input.basePayA ?? null,
+      p_return_pay_a: input.returnPayA ?? null,
+      p_base_pay_b: input.basePayB ?? null,
+      p_return_pay_b: input.returnPayB ?? null,
+    }
+  );
+  if (error) throw new Error(`[e2e] Failed to seed batch: ${error.message}`);
+  return batchId;
 }

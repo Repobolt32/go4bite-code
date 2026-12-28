@@ -47,7 +47,7 @@ export interface PairVerdict {
 }
 
 export interface GateOptions {
-  /** true = F8 both-ready dispatch (recommendations/alerts); false = rider offer gate. */
+  /** true = F8 both-ready dispatch (automatic batching); false = rider offer gate. */
   includeFirstPrep: boolean;
 }
 

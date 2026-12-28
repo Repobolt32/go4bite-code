@@ -1,12 +1,11 @@
 'use client';
 
 import { useEffect, useState, useRef, useCallback } from 'react';
-import { listsEqualById, keyedMapsEqual } from '@/lib/listEquality';
+import { listsEqualById } from '@/lib/listEquality';
 import { logger } from '@/lib/logger';
 import { useSearchParams } from 'next/navigation';
-import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, combineAndDispatch, combineHeldPair, bookForRapido, unbookRapido } from '@/app/actions/ownerActions';
+import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido } from '@/app/actions/ownerActions';
 import { cancelOrderByOwner } from '@/app/actions/ownerOrderCancelActions';
-import type { BatchRecommendationResult, LostBatchAlert } from '@/app/actions/ownerActions';
 import type { MonthlyUsageData } from '@/lib/monthlyUsage';
 import type { OwnerDashboardSnapshotData } from '@/lib/ownerDashboardRead';
 import { AnimatePresence } from 'framer-motion';
@@ -33,8 +32,6 @@ const SEARCH_DEBOUNCE_MS = 300;
 interface DashboardSnapshotFetchOptions {
   query?: string;
   includeOrders?: boolean;
-  includeRecommendations?: boolean;
-  includeLostBatchAlerts?: boolean;
   includePendingReturns?: boolean;
   includeUsage?: boolean;
   controller?: AbortController;
@@ -47,8 +44,6 @@ async function fetchAdminDashboardSnapshot(
   const params = new URLSearchParams();
   if (options.query) params.set('q', options.query);
   if (options.includeOrders === false) params.set('includeOrders', '0');
-  if (options.includeRecommendations === false) params.set('includeRecommendations', '0');
-  if (options.includeLostBatchAlerts === false) params.set('includeAlerts', '0');
   if (options.includePendingReturns === false) params.set('includeReturns', '0');
   if (options.includeUsage === true) params.set('includeUsage', '1');
   const qs = params.toString();
@@ -99,12 +94,6 @@ export default function OwnerDashboardClient({
   const { push } = useToast();
   const [orders, setOrders] = useState<OrderRecord[]>(initialOrders);
   const [updating, setUpdating] = useState<string | null>(null);
-  const [recommendations, setRecommendations] = useState<Map<string, BatchRecommendationResult>>(new Map());
-  // Post-hoc merge alerts live in a SEPARATE map (keyed orderAId → alert).
-  // Never overloaded onto `recommendations`: combine and merge are different
-  // actions with different banners, pay math, and server paths.
-  const [lostBatchAlerts, setLostBatchAlerts] = useState<Map<string, LostBatchAlert>>(new Map());
-  const [combinedNames, setCombinedNames] = useState<Map<string, string>>(new Map());
   const pendingOrderIdsRef = useRef<Set<string>>(new Set());
   // Card-level dispatch failures, rendered inline (no alert()).
   const [dispatchErrors, setDispatchErrors] = useState<Map<string, string>>(new Map());
@@ -366,35 +355,11 @@ export default function OwnerDashboardClient({
   const lastCancelledFingerprintRef = useRef<string | null>(null);
   const usageLoadedRef = useRef(false);
 
-  const applyAdvisorySections = useCallback(
-    (
-      snapshot: OwnerDashboardSnapshotData,
-      sections: {
-        recommendations?: boolean;
-        lostBatchAlerts?: boolean;
-        usage?: boolean;
-      },
-    ) => {
-      const failed = snapshot.failed;
-      if (sections.recommendations && !failed?.recommendations && Array.isArray(snapshot.recommendations)) {
-        setRecommendations((prev) => {
-          const next = new Map(snapshot.recommendations.map((r) => [r.orderBId, r]));
-          return keyedMapsEqual(prev, next) ? prev : next;
-        });
-      }
-      if (sections.lostBatchAlerts && !failed?.lostBatchAlerts && Array.isArray(snapshot.lostBatchAlerts)) {
-        setLostBatchAlerts((prev) => {
-          const next = new Map(snapshot.lostBatchAlerts.map((a) => [a.orderAId, a]));
-          return keyedMapsEqual(prev, next) ? prev : next;
-        });
-      }
-      if (sections.usage && !failed?.usage) {
-        usageLoadedRef.current = true;
-        setUsage(snapshot.usage ?? null);
-      }
-    },
-    [],
-  );
+  const applyUsageSection = useCallback((snapshot: OwnerDashboardSnapshotData) => {
+    if (snapshot.failed?.usage) return;
+    usageLoadedRef.current = true;
+    setUsage(snapshot.usage ?? null);
+  }, []);
 
   const applyOrdersFromSnapshot = useCallback((snapshot: OwnerDashboardSnapshotData) => {
     if (snapshot.failed?.orders || !Array.isArray(snapshot.orders)) return;
@@ -458,8 +423,6 @@ export default function OwnerDashboardClient({
         const snapshot = await fetchAdminDashboardSnapshot({
           query: includeOrders ? startQuery || undefined : undefined,
           includeOrders,
-          includeRecommendations: true,
-          includeLostBatchAlerts: true,
           includePendingReturns: false,
           includeUsage,
           controller,
@@ -488,11 +451,7 @@ export default function OwnerDashboardClient({
         if (includeOrders) {
           applyOrdersFromSnapshot(snapshot);
         }
-        applyAdvisorySections(snapshot, {
-          recommendations: true,
-          lostBatchAlerts: true,
-          usage: includeUsage,
-        });
+        if (includeUsage) applyUsageSection(snapshot);
 
         // Fingerprint polling: refetch the unresolved-cancelled read only when
         // the fingerprint changes. The active list above is always authoritative
@@ -524,7 +483,7 @@ export default function OwnerDashboardClient({
         }
       }
     },
-    [applyAdvisorySections, applyOrdersFromSnapshot, setCancelledFetchTick],
+    [applyUsageSection, applyOrdersFromSnapshot, setCancelledFetchTick],
   );
 
   useEffect(() => {
@@ -737,89 +696,6 @@ export default function OwnerDashboardClient({
       setUpdating(null);
     }
   }, [push, invalidateInflightOrdersPoll]);
-
-  const handleCombine = useCallback(async (orderAId: string, orderBId: string) => {
-    pendingOrderIdsRef.current.add(orderBId);
-    pendingOrderIdsRef.current.add(orderAId);
-    invalidateInflightOrdersPoll();
-    setUpdating(orderBId);
-    try {
-      const result = await combineAndDispatch(orderAId, orderBId);
-      if (result.success && result.data) {
-        if (result.data.riderName) {
-          setCombinedNames((prev) => new Map(prev).set(orderBId, result.data.riderName));
-        }
-        pendingOrderIdsRef.current.delete(orderBId);
-        pendingOrderIdsRef.current.delete(orderAId);
-        try {
-          const snapshot = await fetchAdminDashboardSnapshot({
-            query: queryRef.current || undefined,
-            includeOrders: true,
-            includeRecommendations: true,
-            includeLostBatchAlerts: false,
-            includePendingReturns: false,
-            includeUsage: false,
-          });
-          if (snapshot) {
-            applyOrdersFromSnapshot(snapshot);
-            applyAdvisorySections(snapshot, { recommendations: true });
-          }
-        } catch (err) {
-          logger.error('[OwnerDashboardClient] post-combine reload failed:', err);
-        }
-      } else {
-        push('Failed to combine: ' + result.error, 'error');
-      }
-    } finally {
-      invalidateInflightOrdersPoll();
-      pendingOrderIdsRef.current.delete(orderBId);
-      pendingOrderIdsRef.current.delete(orderAId);
-      setUpdating(null);
-    }
-  }, [push, applyOrdersFromSnapshot, applyAdvisorySections, invalidateInflightOrdersPoll]);
-
-  const handleMerge = useCallback(async (orderAId: string, orderBId: string) => {
-    pendingOrderIdsRef.current.add(orderAId);
-    pendingOrderIdsRef.current.add(orderBId);
-    invalidateInflightOrdersPoll();
-    setUpdating(orderAId);
-    try {
-      const result = await combineHeldPair(orderAId, orderBId);
-      if (result.success && result.data) {
-        if (result.data.riderName) {
-          setCombinedNames((prev) => new Map(prev).set(orderBId, result.data.riderName));
-        }
-        pendingOrderIdsRef.current.delete(orderAId);
-        pendingOrderIdsRef.current.delete(orderBId);
-        try {
-          const snapshot = await fetchAdminDashboardSnapshot({
-            query: queryRef.current || undefined,
-            includeOrders: true,
-            includeRecommendations: true,
-            includeLostBatchAlerts: true,
-            includePendingReturns: false,
-            includeUsage: false,
-          });
-          if (snapshot) {
-            applyOrdersFromSnapshot(snapshot);
-            applyAdvisorySections(snapshot, {
-              recommendations: true,
-              lostBatchAlerts: true,
-            });
-          }
-        } catch (err) {
-          logger.error('[OwnerDashboardClient] post-merge reload failed:', err);
-        }
-      } else {
-        push('Failed to merge: ' + result.error, 'error');
-      }
-    } finally {
-      invalidateInflightOrdersPoll();
-      pendingOrderIdsRef.current.delete(orderAId);
-      pendingOrderIdsRef.current.delete(orderBId);
-      setUpdating(null);
-    }
-  }, [push, applyOrdersFromSnapshot, applyAdvisorySections, invalidateInflightOrdersPoll]);
 
   const handleUnbookRapido = useCallback(
     async (orderId: string): Promise<{ success: boolean; error?: string }> => {
@@ -1109,6 +985,12 @@ export default function OwnerDashboardClient({
     ...orders.filter(o => o.order_status === 'ready'),
     ...orders.filter(o => o.order_status === 'out_for_delivery'),
   ];
+  const batchStopCounts = new Map<string, number>();
+  for (const order of orders) {
+    if (!order.batch_id) continue;
+    batchStopCounts.set(order.batch_id, (batchStopCounts.get(order.batch_id) ?? 0) + 1);
+  }
+
   const showPlanUsageBanner =
     usage != null &&
     usage.daysUntilExpiry !== null &&
@@ -1216,18 +1098,15 @@ export default function OwnerDashboardClient({
                   onDispatch={handleDispatch}
                   onMarkDelivered={handleMarkDelivered}
                   onConfirmDeliveryOverride={handleConfirmDeliveryOverride}
-                  recommendation={recommendations.get(order.id)}
-                  anchorFriendlyId={
-                    (() => {
-                      const rec = recommendations.get(order.id);
-                      if (!rec) return undefined;
-                      return orders.find((o) => o.id === rec.orderAId)?.friendly_id || undefined;
-                    })()
+                  batchStopCount={
+                    order.batch_id
+                      ? Math.max(
+                          batchStopCounts.get(order.batch_id) ?? 0,
+                          order.batch_index ?? 0,
+                          2,
+                        )
+                      : undefined
                   }
-                  onCombine={handleCombine}
-                  combinedRiderName={combinedNames.get(order.id)}
-                  mergeAlert={lostBatchAlerts.get(order.id)}
-                  onMerge={handleMerge}
                   onBookRapido={handleBookRapido}
                   onUnbookRapido={handleUnbookRapido}
                   dispatchError={dispatchErrors.get(order.id) ?? null}

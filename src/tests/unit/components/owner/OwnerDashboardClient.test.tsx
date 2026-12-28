@@ -3,8 +3,6 @@ import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   dispatchOrder,
-  getBatchRecommendations,
-  getLostBatchAlerts,
   getOrdersForOwner,
   getPendingReturnOrderIds,
 } from '@/app/actions/ownerActions';
@@ -43,11 +41,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   markDeliveredByOwner: vi.fn(),
   toggleOnlineStatus: vi.fn(),
   getOrdersForOwner: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  getBatchRecommendations: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  getLostBatchAlerts: vi.fn(() => Promise.resolve({ success: true, data: [] })),
   getPendingReturnOrderIds: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  combineAndDispatch: vi.fn(),
-  combineHeldPair: vi.fn(),
   bookForRapido: vi.fn(),
   unbookRapido: vi.fn(),
   getRiderInfoById: vi.fn(() => Promise.resolve(null)),
@@ -91,8 +85,6 @@ function emptyOk(overrides: Record<string, unknown> = {}) {
       success: true,
       data: {
         orders: [],
-        recommendations: [],
-        lostBatchAlerts: [],
         pendingReturnIds: [],
         usage: null,
         ...overrides,
@@ -147,13 +139,11 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     });
 
     expect(mocks.fetchMock.mock.calls.length).toBe(callsAfterMount);
-    expect(getBatchRecommendations).not.toHaveBeenCalled();
-    expect(getLostBatchAlerts).not.toHaveBeenCalled();
     expect(getPendingReturnOrderIds).not.toHaveBeenCalled();
     expect(getOrdersForOwner).not.toHaveBeenCalled();
   });
 
-  it('refreshes orders and all advisories via GET endpoints when the tab becomes visible again', async () => {
+  it('refreshes orders via the GET snapshot when the tab becomes visible again', async () => {
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
 
     render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
@@ -169,8 +159,6 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     });
 
     expect(callsFor('/api/admin/dashboard-snapshot').length).toBe(1);
-    expect(getBatchRecommendations).not.toHaveBeenCalled();
-    expect(getLostBatchAlerts).not.toHaveBeenCalled();
     expect(getPendingReturnOrderIds).not.toHaveBeenCalled();
   });
 
@@ -468,7 +456,7 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
       if (isSnapshotUrl(url)) {
         return emptyOk({
           pendingReturnIds: [staleOrderRow.id],
-          failed: { recommendations: 'Recommendations unavailable' },
+          failed: { usage: 'Usage unavailable' },
         });
       }
       return emptyOk();

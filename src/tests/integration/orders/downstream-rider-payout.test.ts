@@ -29,7 +29,7 @@ vi.mock('@/lib/riderPush', () => ({
 
 import { createOrder, cancelOrder, type OrderInput } from '@/app/actions/orderActions';
 import { updateOrderStatus } from '@/app/actions/adminActions';
-import { getWeeklyRiderPayouts, combineAndDispatch } from '@/app/actions/ownerActions';
+import { getWeeklyRiderPayouts } from '@/app/actions/ownerActions';
 import { getDailyReport } from '@/app/actions/reportActions';
 import { settleWeeklyPayout, getSettlementHistory } from '@/app/actions/settlementActions';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
@@ -48,6 +48,7 @@ import {
   deleteOrder,
   deleteRider,
   getOrder,
+  seedBatch,
   seedOrder,
   supabaseAdmin,
   uniquePhone,
@@ -312,10 +313,20 @@ describe('Ticket #189 downstream rider payout regression against real DB', () =>
       lng: resto.lng + 0.025,
     }));
 
-    const combRes = await combineAndDispatch(orderAId, orderBId);
-    expect(combRes.success, combRes.error).toBe(true);
-    if (!combRes.success || !combRes.data) return;
-    trackBatch(combRes.data.batchId);
+    trackBatch(
+      await seedBatch({
+        orderAId,
+        orderBId,
+        riderId: rider.id,
+        riderPhone: rider.phone,
+        earningA: 45,
+        earningB: 103,
+        basePayA: 30,
+        returnPayA: 0,
+        basePayB: 66,
+        returnPayB: 17,
+      })
+    );
 
     const stop1 = await getOrder(orderAId);
     const stop2 = await getOrder(orderBId);
