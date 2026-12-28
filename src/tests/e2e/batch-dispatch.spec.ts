@@ -22,7 +22,7 @@ import {
 /**
  * Batch delivery journeys through the real owner and rider UIs:
  * - a pre-batched rider-held stop + an unassigned ready stop, combined stop
- *   labels, dispatch of both stops together, grouped rider trip and two-stop
+ *   labels, independent per-parcel dispatch, grouped rider trip and two-stop
  *   delivery credit;
  * - customer cancellation of one stop before dispatch dissolves the batch so
  *   the surviving stop remains dispatchable as a solo order.
@@ -125,7 +125,7 @@ async function openOwnerOrders(page: Page, customerName: string): Promise<void> 
 }
 
 test.describe('Batch dispatch and dissolution @smoke', () => {
-  test('pre-batched stops dispatch together and the rider delivers them as one credited trip', async ({
+  test('pre-batched stops dispatch independently and the rider delivers them as one credited trip', async ({
     browser,
     resources,
   }) => {
@@ -178,29 +178,32 @@ test.describe('Batch dispatch and dissolution @smoke', () => {
       }
       expect(batchRow.rider_id).toBe(pair.rider.id);
 
-      // Manual dispatch on the combined stop moves both stops out together.
-      await combinedCard.getByRole('button', { name: /^Dispatch$/i }).click();
+      // Per-parcel dispatch: stop 1 moves out while stop 2 stays ready.
+      await openOwnerOrders(ownerPage, pair.customerNameA);
+      const dispatchCardA = ownerPage.locator('.glass-card', { hasText: pair.customerNameA }).first();
+      await dispatchCardA.getByRole('button', { name: /^Dispatch$/i }).click();
       await expect
-        .poll(
-          async () => {
-            const [a, b] = await Promise.all([
-              getOrder(pair.orderAId),
-              getOrder(pair.orderBId),
-            ]);
-            return [a, b].filter((order) => order.order_status === 'out_for_delivery').length;
-          },
-          { timeout: 30_000 }
-        )
-        .toBe(2);
-
-      const [dispatchedA, dispatchedB] = await Promise.all([
+        .poll(async () => (await getOrder(pair.orderAId)).order_status, { timeout: 30_000 })
+        .toBe('out_for_delivery');
+      const [dispatchedA, stillReadyB] = await Promise.all([
         getOrder(pair.orderAId),
         getOrder(pair.orderBId),
       ]);
-      for (const order of [dispatchedA, dispatchedB]) {
-        expect(order.pickup_otp_verified_at).toBeTruthy();
-        expect(order.manual_dispatch).toBe(true);
-      }
+      expect(dispatchedA.pickup_otp_verified_at).toBeTruthy();
+      expect(dispatchedA.manual_dispatch).toBe(true);
+      expect(stillReadyB.order_status).toBe('ready');
+      expect(stillReadyB.pickup_otp_verified_at).toBeNull();
+      expect(stillReadyB.manual_dispatch).toBeFalsy();
+
+      await openOwnerOrders(ownerPage, pair.customerNameB);
+      const dispatchCardB = ownerPage.locator('.glass-card', { hasText: pair.customerNameB }).first();
+      await dispatchCardB.getByRole('button', { name: /^Dispatch$/i }).click();
+      await expect
+        .poll(async () => (await getOrder(pair.orderBId)).order_status, { timeout: 30_000 })
+        .toBe('out_for_delivery');
+      const dispatchedB = await getOrder(pair.orderBId);
+      expect(dispatchedB.pickup_otp_verified_at).toBeTruthy();
+      expect(dispatchedB.manual_dispatch).toBe(true);
 
       // Rider sees one grouped trip card with stop 2 gated behind stop 1.
       await riderPage.goto('/rider/dashboard');
