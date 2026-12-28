@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import {
   createRider,
   getOrder,
+  seedBatch,
   seedOrder,
   supabase,
   uniquePhone,
@@ -20,8 +21,9 @@ import {
 
 /**
  * Batch delivery journeys through the real owner and rider UIs:
- * - one-tap combine of a rider-held stop + an unassigned ready stop, dispatch
- *   of both stops together, grouped rider trip and two-stop delivery credit;
+ * - a pre-batched rider-held stop + an unassigned ready stop, combined stop
+ *   labels, dispatch of both stops together, grouped rider trip and two-stop
+ *   delivery credit;
  * - customer cancellation of one stop before dispatch dissolves the batch so
  *   the surviving stop remains dispatchable as a solo order.
  *
@@ -66,7 +68,7 @@ async function seedBatchPair(
   const latB = latA + STOP_GAP;
 
   // A is nearer the restaurant (so it becomes stop 1) and is rider-held;
-  // B is the unassigned ready candidate the recommendation chip offers.
+  // B is the unassigned ready second stop.
   const orderAId = await seedOrder({
     customerName: customerNameA,
     phone: phoneA,
@@ -95,6 +97,15 @@ async function seedBatchPair(
   });
   resources.orderIds.push(orderAId, orderBId);
 
+  await seedBatch({
+    orderAId,
+    orderBId,
+    riderId: rider.id,
+    riderPhone: rider.phone,
+    earningA: 40,
+    earningB: 40,
+  });
+
   return {
     rider,
     orderAId,
@@ -113,38 +124,8 @@ async function openOwnerOrders(page: Page, customerName: string): Promise<void> 
   await expect(page.getByText('Owner Dashboard')).toBeVisible();
 }
 
-async function combineThroughOwner(
-  ownerPage: Page,
-  pair: BatchPair
-): Promise<void> {
-  const cardB = ownerPage.locator('.glass-card', { hasText: pair.customerNameB }).first();
-  await expect(cardB.getByText(/RECOMMEND: Batch onto/)).toBeVisible({ timeout: 45_000 });
-  const combineButton = cardB.getByRole('button', { name: /Combine with/ });
-  await expect(combineButton).toContainText(pair.rider.name);
-  await expect(cardB.getByText('1 rider · 1 trip · 2 stops')).toBeVisible();
-  await combineButton.click();
-
-  await expect
-    .poll(
-      async () => {
-        const failureTexts = await ownerPage
-          .locator('[role="status"]')
-          .filter({ hasText: /Failed to combine/i })
-          .allInnerTexts();
-        if (failureTexts.length > 0) throw new Error(failureTexts.join(' | '));
-        const [a, b] = await Promise.all([
-          getOrder(pair.orderAId),
-          getOrder(pair.orderBId),
-        ]);
-        return [a, b].filter((order) => order.batch_id !== null).length;
-      },
-      { timeout: 45_000 }
-    )
-    .toBe(2);
-}
-
 test.describe('Batch dispatch and dissolution @smoke', () => {
-  test('combine dispatches both stops and the rider delivers them as one credited trip', async ({
+  test('pre-batched stops dispatch together and the rider delivers them as one credited trip', async ({
     browser,
     resources,
   }) => {
@@ -159,8 +140,19 @@ test.describe('Batch dispatch and dissolution @smoke', () => {
     });
     const riderPage = await riderContext.newPage();
     try {
+      await openOwnerOrders(ownerPage, pair.customerNameA);
+      const combinedCardA = ownerPage.locator('.glass-card', { hasText: pair.customerNameA }).first();
+      await expect(
+        combinedCardA.getByText('Combined · Stop 1 of 2 — tap Dispatch')
+      ).toBeVisible();
+
       await openOwnerOrders(ownerPage, pair.customerNameB);
-      await combineThroughOwner(ownerPage, pair);
+      const combinedCard = ownerPage.locator('.glass-card', { hasText: pair.customerNameB }).first();
+      await expect(
+        combinedCard.getByText('Combined · Stop 2 of 2 — tap Dispatch')
+      ).toBeVisible();
+      await expect(ownerPage.getByText(/RECOMMEND: Batch onto/)).toHaveCount(0);
+      await expect(ownerPage.getByRole('button', { name: /Combine with/i })).toHaveCount(0);
 
       const [combinedA, combinedB] = await Promise.all([
         getOrder(pair.orderAId),
@@ -185,12 +177,6 @@ test.describe('Batch dispatch and dissolution @smoke', () => {
         throw new Error(`[e2e] Failed to read batch row: ${batchError?.message ?? 'no row'}`);
       }
       expect(batchRow.rider_id).toBe(pair.rider.id);
-
-      const combinedCard = ownerPage
-        .locator('.glass-card', { hasText: pair.customerNameB })
-        .first();
-      await expect(combinedCard.getByText(/Combined with/)).toBeVisible();
-      await expect(combinedCard.getByText(/Stop 2 of 2 — tap Dispatch/)).toBeVisible();
 
       // Manual dispatch on the combined stop moves both stops out together.
       await combinedCard.getByRole('button', { name: /^Dispatch$/i }).click();
@@ -311,9 +297,6 @@ test.describe('Batch dispatch and dissolution @smoke', () => {
     });
     const riderPage = await riderContext.newPage();
     try {
-      await openOwnerOrders(ownerPage, pair.customerNameB);
-      await combineThroughOwner(ownerPage, pair);
-
       const combinedB = await getOrder(pair.orderBId);
       expect(combinedB.batch_id).toBeTruthy();
       const batchId = combinedB.batch_id!;

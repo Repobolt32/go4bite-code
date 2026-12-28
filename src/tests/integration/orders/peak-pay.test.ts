@@ -30,7 +30,6 @@ vi.mock('@/lib/riderPush', () => ({
 import { createOrder, cancelOrder, type OrderInput } from '@/app/actions/orderActions';
 import { updateOrderStatus } from '@/app/actions/adminActions';
 import { updateAppSettings } from '@/app/actions/settingsActions';
-import { combineAndDispatch, combineHeldPair } from '@/app/actions/ownerActions';
 import {
   markOrderAsDeliveredRider,
   verifyRiderPickupCode,
@@ -53,6 +52,7 @@ import {
   deleteRider,
   getOrder,
   resolveRestaurantId,
+  seedBatch,
   seedOrder,
   supabaseAdmin,
   uniquePhone,
@@ -421,7 +421,7 @@ describe('Ticket #180 peak pay lifecycle against real DB', () => {
     expect(Number(adminReturnRow?.return_leg_earning)).toBe(40);
   });
 
-  it('batch combine (combineAndDispatch + combineHeldPair) and dissolve_batch preserve per-order frozen peak pay', async () => {
+  it('batched join and dissolve_batch preserve per-order frozen peak pay', async () => {
     await signInAdmin();
     // Enable return pay, leave peak pay OFF so we prove batching preserves frozen rider_peak_pay
     const saveRes = await updateAppSettings({
@@ -486,10 +486,19 @@ describe('Ticket #180 peak pay lifecycle against real DB', () => {
     });
     createdOrderIds.push(orderAId, orderBId);
 
-    const combRes = await combineAndDispatch(orderAId, orderBId);
-    expect(combRes.success, combRes.error).toBe(true);
-    if (!combRes.success || !combRes.data) return;
-    createdBatchIds.push(combRes.data.batchId);
+    const batchId = await seedBatch({
+      orderAId,
+      orderBId,
+      riderId: rider.id,
+      riderPhone: rider.phone,
+      earningA: 35,
+      earningB: 70,
+      basePayA: 20,
+      returnPayA: 0,
+      basePayB: 40,
+      returnPayB: 10,
+    });
+    createdBatchIds.push(batchId);
 
     const stop1 = await getOrder(orderAId);
     const stop2 = await getOrder(orderBId);
@@ -514,7 +523,7 @@ describe('Ticket #180 peak pay lifecycle against real DB', () => {
     expect(Number(survivorA.rider_peak_pay)).toBe(15);
     expect(Number(survivorA.rider_earning)).toBe(40);
 
-    // Test combineHeldPair too with a third held order C (2.2 km, frozen peak 0)
+    // Test a held-pair join too with a third held order C (2.2 km, frozen peak 0)
     const phoneC = uniquePhone('77');
     phones.push(phoneC);
     const orderCId = await seedOrder({
@@ -537,10 +546,20 @@ describe('Ticket #180 peak pay lifecycle against real DB', () => {
     });
     createdOrderIds.push(orderCId);
 
-    const heldRes = await combineHeldPair(orderAId, orderCId);
-    expect(heldRes.success, heldRes.error).toBe(true);
-    if (!heldRes.success || !heldRes.data) return;
-    createdBatchIds.push(heldRes.data.batchId);
+    const heldBatchId = await seedBatch({
+      orderAId,
+      orderBId: orderCId,
+      riderId: rider.id,
+      riderPhone: rider.phone,
+      earningA: 35,
+      earningB: 33,
+      basePayA: 20,
+      returnPayA: 0,
+      basePayB: 26,
+      returnPayB: 7,
+      heldPair: true,
+    });
+    createdBatchIds.push(heldBatchId);
 
     const heldStop1 = await getOrder(orderAId);
     const heldStop2 = await getOrder(orderCId);
