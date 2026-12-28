@@ -732,6 +732,57 @@ describe('riderActions', () => {
       expect((result as unknown as AcceptOrderSuccess).earning).toBe(104);
     });
 
+    it('re-accepting a released parcel computes solo base, return, and frozen peak breakdown', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        flatUpTo2Km: 20,
+        perKmAbove2: 12,
+        returnPayEnabled: true,
+        returnPayPerKm: 3,
+        peakPayEnabled: false,
+        peakPayStart: null,
+        peakPayEnd: null,
+        peakPayAmount: 0,
+      });
+      const mockOrder = {
+        distance_km: 5,
+        duration_seconds: 900,
+        lat: 24.79,
+        lng: 85.01,
+        created_at: new Date().toISOString(),
+        rider_earning: null,
+        rider_peak_pay: 15,
+      };
+      let capturedUpdate: Record<string, unknown> | null = null;
+
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { phone: '8888888888', is_online: true }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) })
+        .mockReturnValueOnce({
+          update: (payload: Record<string, unknown>) => {
+            capturedUpdate = payload;
+            return {
+              eq: () => ({ is: () => ({ is: () => ({ is: () => ({ in: () => ({ select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }) }) }) }) }) }),
+            };
+          },
+        });
+
+      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
+
+      expect(result.success).toBe(true);
+      // base 5 * 12 = 60, return 5 * 3 = 15, frozen peak 15 => 90 (not stale batched 75).
+      expect((result as unknown as AcceptOrderSuccess).earning).toBe(90);
+      expect(capturedUpdate).toEqual(
+        expect.objectContaining({
+          rider_earning: 90,
+          rider_base_pay: 60,
+          rider_return_pay: 15,
+        }),
+      );
+      expect(capturedUpdate).not.toHaveProperty('rider_peak_pay');
+    });
+
     it('should use estimateRoadRoute when distance_km is missing (zero Google calls)', async () => {
       const mockOrder = { distance_km: null, duration_seconds: null, lat: 24.79, lng: 85.01, prep_deadline: null, created_at: new Date().toISOString(), rider_earning: null };
       const mockRider = { phone: '8888888888', is_online: true };
@@ -2831,6 +2882,44 @@ describe('riderActions', () => {
       expect(result.data).toHaveLength(2);
     });
 
+    it('0 active → projects solo payout for a released parcel with null stored earning and frozen peak', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        flatUpTo2Km: 20,
+        perKmAbove2: 12,
+        returnPayEnabled: true,
+        returnPayPerKm: 3,
+        peakPayEnabled: false,
+        peakPayStart: null,
+        peakPayEnd: null,
+        peakPayAmount: 0,
+      });
+      const candidates = [
+        {
+          id: '77777777-7777-7777-7777-777777777777',
+          order_status: 'ready',
+          rider_id: null,
+          lat: 24.79,
+          lng: 85.01,
+          distance_km: 5,
+          prep_deadline: null,
+          created_at: new Date().toISOString(),
+          rider_earning: null,
+          rider_peak_pay: 15,
+        },
+      ];
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) })
+        .mockReturnValueOnce(mockCandidateQuery(candidates))
+        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+
+      const result = await getOffersForRider('valid_token');
+
+      expect(result.success).toBe(true);
+      expect(result.data).toHaveLength(1);
+      expect(result.data?.[0].rider_earning).toBe(90);
+    });
+
     it('1 active ready first order + incompatible far candidate → no second-order offer', async () => {
       const active = [{
         id: 'active-1', order_status: 'ready', rider_id: VALID_RIDER_ID, restaurant_id: 'rest-1',
@@ -3151,7 +3240,9 @@ describe('riderActions', () => {
       expect(soloRes.data![0]).not.toHaveProperty('rider_base_pay');
       expect(soloRes.data![0]).not.toHaveProperty('rider_return_pay');
       expect(soloRes.data![0]).not.toHaveProperty('rider_peak_pay');
-      expect(soloRes.data![1].rider_earning).toBeNull();
+      // Released/legacy parcels with null stored earning project the solo payout
+      // (default mock config 20/12, 3 km => 36) so offer display matches accept.
+      expect(soloRes.data![1].rider_earning).toBe(36);
 
       // 1 active (second-order offer) path
       const active = [{
