@@ -537,6 +537,7 @@ describe('Ticket #211 automatic ready-only batching and atomic second-order acce
     expect(candidateFirst?.combinedPayout).toBe(56);
     expect(candidateFirst?.currentEarning).toBe(25);
     expect(candidateFirst?.additionalEarning).toBe(31);
+    await updateOrder(candidateId, { order_status: 'cancelled' });
 
     // Active-first fixture: active is the nearer stop so active-first must win.
     const activeFirstPair = await setupPair({
@@ -732,11 +733,13 @@ describe('Ticket #211 automatic ready-only batching and atomic second-order acce
     expect(staleReassigned.code).toBe('STALE_OFFER');
     expect((await getOrder(candidateId)).rider_id).toBeNull();
     expect(await countBatchesForRider(rider.id)).toBe(0);
+    await updateOrder(candidateId, { order_status: 'cancelled' });
 
     // Candidate taken by another rider: stale offer rejected, candidate stays with the other rider.
     const { rider: riderB, token: tokenB, activeId: activeB, candidateId: candidateB } = await setupPair();
     const offerB = (await getOffersForRider(tokenB)).secondOrderOffer!;
     expect(offerB).not.toBeNull();
+    expect(offerB.candidateOrderId).toBe(candidateB);
     const soloRider = await newRider();
     const soloToken = await mintRiderToken(soloRider);
     const soloAccept = await acceptOrder(soloToken, candidateB, soloRider.id);
