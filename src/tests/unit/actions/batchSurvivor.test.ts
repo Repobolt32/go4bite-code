@@ -63,15 +63,21 @@ function fetchOrderChain(order: unknown) {
   };
 }
 
-function guardedUpdateChain() {
+function guardedUpdateChain(updatedRow: Record<string, unknown> = { id: VALID_ORDER, payment_status: 'pending' }) {
   return {
     update: () => ({
       eq: () => ({
         eq: () => ({
-          select: () => ({
-            single: () =>
-              Promise.resolve({ data: { id: VALID_ORDER, payment_status: 'pending' }, error: null }),
-          }),
+          select: (columns?: string) => {
+            const projection = typeof columns === 'string' ? columns : '';
+            const row: Record<string, unknown> = { ...updatedRow };
+            if (!projection.split(',').map((c) => c.trim()).includes('batch_id')) {
+              delete row.batch_id;
+            }
+            return {
+              single: () => Promise.resolve({ data: row, error: null }),
+            };
+          },
         }),
       }),
     }),
@@ -91,14 +97,18 @@ describe('HUNT-006 — batched order cancel/delete goes through dissolve_batch',
     mocks.mockDissolveBatchForOrder.mockResolvedValue({ success: true });
   });
 
-  function arrangeCancel(order: Record<string, unknown>) {
+  function arrangeCancel(order: Record<string, unknown>, updatedRow?: Record<string, unknown>) {
     let ordersCall = 0;
     mocks.mockFrom.mockImplementation((table: string) => {
       if (table === 'restaurant_profile') return profileStub;
       if (table === 'restaurant_settings') return settingsStub;
       if (table === 'orders') {
         ordersCall++;
-        return ordersCall === 1 ? fetchOrderChain(order) : guardedUpdateChain();
+        return ordersCall === 1
+          ? fetchOrderChain(order)
+          : updatedRow
+            ? guardedUpdateChain(updatedRow)
+            : guardedUpdateChain();
       }
       throw new Error(`unexpected table ${table}`);
     });
@@ -133,6 +143,24 @@ describe('HUNT-006 — batched order cancel/delete goes through dissolve_batch',
 
     expect(result.success).toBe(true);
     expect(mocks.mockDissolveBatchForOrder).not.toHaveBeenCalled();
+  });
+
+  it('cancel: releases the batch attached by the guarded update when acceptance raced the cancel', async () => {
+    arrangeCancel(
+      {
+        order_status: 'ready',
+        payment_status: 'pending',
+        payment_method: 'cod',
+        batch_id: null,
+        rider_id: null,
+      },
+      { id: VALID_ORDER, payment_status: 'pending', batch_id: BATCH_ID },
+    );
+
+    const result = await updateOrderStatus(VALID_ORDER, 'cancelled');
+
+    expect(result.success).toBe(true);
+    expect(mocks.mockDissolveBatchForOrder).toHaveBeenCalledWith(VALID_ORDER, BATCH_ID);
   });
 
   it('cancel: reports a failed dissolution without hiding the cancel', async () => {

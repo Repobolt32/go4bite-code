@@ -217,7 +217,7 @@ export async function updateOrderStatus(
     .update(updateData)
     .eq('id', orderId)
     .eq('order_status', currentStatus)
-    .select('id, payment_status')
+    .select('id, payment_status, batch_id')
     .single();
 
   if (error && error.code !== 'PGRST116') {
@@ -233,8 +233,15 @@ export async function updateOrderStatus(
     void closePickupCode(orderId, 'cancelled', 'admin');
   }
 
-  if (status === 'cancelled' && (order as { batch_id?: string | null }).batch_id) {
-    const cleanup = await cleanupBatchSurvivors((order as { batch_id: string }).batch_id, orderId);
+  // Use the guarded update's returned batch_id so a concurrent automatic
+  // acceptance that attached this order is still separated. Fallback keeps
+  // older callers/test doubles that omit batch_id from the projection working.
+  const updatedBatchId =
+    'batch_id' in updated
+      ? (updated as { batch_id?: string | null }).batch_id
+      : (order as { batch_id?: string | null }).batch_id;
+  if (status === 'cancelled' && updatedBatchId) {
+    const cleanup = await cleanupBatchSurvivors(updatedBatchId, orderId);
     if (!cleanup.success) {
       logger.error('[cancelOrder] batch cleanup failed:', cleanup.error);
       return { success: false, error: `Order cancelled, but batch cleanup failed: ${cleanup.error}` };
