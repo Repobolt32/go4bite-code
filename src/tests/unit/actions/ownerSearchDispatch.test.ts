@@ -206,8 +206,8 @@ describe('dispatchOrder offline refusal', () => {
     expect(result.success).toBe(true);
     expect(result.dispatchedVia).toBe('rider');
     expect((result as { code?: string }).code).toBeUndefined();
-    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
-      p_order_ids: [ORDER_ID],
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+      p_order_id: ORDER_ID,
       p_dispatched_by: 'owner',
     });
   });

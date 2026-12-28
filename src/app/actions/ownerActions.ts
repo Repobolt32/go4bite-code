@@ -45,7 +45,6 @@ import { scheduleRiderOrderPush } from '@/lib/riderPush';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { fetchTripRouteCached, tripRouteKey } from '@/lib/tripRouteCache';
 import { mintPickupCode } from '@/lib/pickupCode';
-import { dissolveBatchForOrder } from '@/lib/batchDissolution';
 import { calculateTripPayout } from '@/lib/riderPayout';
 import {
   readOwnerDashboardSnapshot,
@@ -266,8 +265,6 @@ export async function dispatchOrder(orderId: string) {
     return { success: false, error: 'Can only dispatch ready orders' };
   }
 
-  let stopIds: string[] = [orderId];
-  let siblingOrder: { id: string; restaurant_id: string | null } | null = null;
   if (order.batch_id && order.rider_id) {
     const { data: rider } = await supabaseAdmin
       .from('riders')
@@ -283,68 +280,40 @@ export async function dispatchOrder(orderId: string) {
         riderName: rider?.name || null,
       };
     }
-
-    const { data: sibling } = await supabaseAdmin
-      .from('orders')
-      .select('id, order_status, restaurant_id')
-      .eq('batch_id', order.batch_id)
-      .neq('id', orderId)
-      .single();
-
-    if (!sibling) {
-      return { success: false, error: 'Batch sibling is not ready — trip not dispatched' };
-    }
-
-    if (sibling.order_status === 'cancelled') {
-      // BF-01 self-heal: a customer cancel dissolves the batch, but a stale
-      // membership must not strand the survivor. Release it, then dispatch solo.
-      const dissolve = await dissolveBatchForOrder(orderId, order.batch_id);
-      if (!dissolve.success) {
-        return { success: false, error: 'Could not release the cancelled batch — refresh and retry' };
-      }
-    } else if (sibling.order_status !== 'ready') {
-      return { success: false, error: 'Batch sibling is not ready — trip not dispatched' };
-    } else {
-      stopIds = [orderId, sibling.id];
-      siblingOrder = sibling;
-    }
   }
 
-  // Ensure code row exists for all stops (pre-deploy orders)
-  for (const id of stopIds) {
-    const { data: existingCode } = await supabaseAdmin
-      .from('order_pickup_codes')
-      .select('order_id')
-      .eq('order_id', id)
-      .maybeSingle();
+  // Ensure the pickup code row exists for the selected parcel only (pre-deploy orders).
+  const { data: existingCode } = await supabaseAdmin
+    .from('order_pickup_codes')
+    .select('order_id')
+    .eq('order_id', orderId)
+    .maybeSingle();
 
-    if (!existingCode) {
-      const restId = id === orderId
-        ? (order as { restaurant_id?: string | null }).restaurant_id ?? null
-        : siblingOrder?.restaurant_id ?? null;
-      await mintPickupCode(id, restId);
-    }
+  if (!existingCode) {
+    await mintPickupCode(
+      orderId,
+      (order as { restaurant_id?: string | null }).restaurant_id ?? null,
+    );
   }
 
-  const { data, error } = await supabaseAdmin.rpc('dispatch_pickup_order', {
-    p_order_ids: stopIds,
+  const { data, error } = await supabaseAdmin.rpc('dispatch_order_pickup', {
+    p_order_id: orderId,
     p_dispatched_by: 'owner',
   });
 
   if (error) {
-    logger.error('[dispatchOrder] dispatch_pickup_order RPC failed:', error);
+    logger.error('[dispatchOrder] dispatch_order_pickup RPC failed:', error);
     return { success: false, error: 'Could not dispatch order' };
   }
 
-  const missed = (data ?? []).filter((r) => !r.dispatched);
-  if (missed.length > 0) {
+  const rows = (data ?? []) as { order_id: string; dispatched: boolean; reason?: string }[];
+  const missed = rows.filter((r) => !r.dispatched);
+  if (rows.length === 0 || missed.length > 0) {
     return { success: false, error: 'Order is not ready to dispatch' };
   }
 
-  for (const id of stopIds) {
-    revalidatePath(`/track/order/${id}`);
-    await ensureOrderRoutePolyline(id);
-  }
+  revalidatePath(`/track/order/${orderId}`);
+  await ensureOrderRoutePolyline(orderId);
 
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');

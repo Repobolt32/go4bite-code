@@ -1901,6 +1901,17 @@ export type Database = {
           order_id: string
         }[]
       }
+      dispatch_order_pickup: {
+        Args: {
+          p_dispatched_by?: string
+          p_order_id: string
+        }
+        Returns: {
+          dispatched: boolean
+          order_id: string
+          reason: string
+        }[]
+      }
       record_pickup_code_failure: {
         Args: {
           p_lockout_seconds: number
@@ -1920,6 +1931,17 @@ export type Database = {
         Returns: {
           dispatched: boolean
           order_id: string
+        }[]
+      }
+      verify_order_pickup_code: {
+        Args: {
+          p_order_id: string
+          p_rider_id: string
+        }
+        Returns: {
+          dispatched: boolean
+          order_id: string
+          reason: string
         }[]
       }
       auto_complete_stuck_orders: {

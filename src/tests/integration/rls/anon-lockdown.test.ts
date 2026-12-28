@@ -264,6 +264,8 @@ describe('RLS lockdown: anon client against real rows', () => {
       ],
       ['claim_webhook_event', { p_event_id: `evt_anon_${uniqueSuffix()}`, p_event_type: 'payment.captured', p_payload: null }],
       ['verify_pickup_code', { p_order_id: orderId, p_rider_id: riderId }],
+      ['verify_order_pickup_code', { p_order_id: orderId, p_rider_id: riderId }],
+      ['dispatch_order_pickup', { p_order_id: orderId, p_dispatched_by: 'anon-probe' }],
       ['purge_old_rider_locations', undefined],
     ];
 
