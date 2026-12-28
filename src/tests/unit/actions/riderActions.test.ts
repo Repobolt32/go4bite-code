@@ -665,8 +665,10 @@ describe('riderActions', () => {
         eq: () => ({
           is: () => ({
             is: () => ({
-              in: () => ({
-                select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+              is: () => ({
+                in: () => ({
+                  select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+                }),
               }),
             }),
           }),
