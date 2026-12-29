@@ -45,19 +45,22 @@ vi.mock('@/lib/distanceRoutes', () => ({
 
 import { dispatchOrder } from '@/app/actions/ownerActions';
 
-/** Helper: RPC returns dispatched=true for all provided ids */
+/** Helper: RPC returns dispatched=true for the given ids */
 function makeRpcSuccess(ids: string[]) {
   mocks.mockRpc.mockResolvedValue({
-    data: ids.map((id) => ({ order_id: id, dispatched: true })),
+    data: ids.map((id) => ({ order_id: id, dispatched: true, reason: 'dispatched' })),
     error: null,
   });
 }
 
-/** Build the from() mock for the order fetch (call 1) and code-check (subsequent) */
+type SiblingMode = 'ready' | 'preparing' | 'missing' | 'cancelled';
+
+/** Build the from() mock for the selected order fetch, rider check, and code check */
 function buildFromMock(opts: {
   riderId: string | null;
   batchId: string | null;
   siblingId?: string;
+  siblingStatus?: SiblingMode;
   hasCodeRow?: boolean;
 }) {
   let ordersCallIdx = 0;
@@ -93,13 +96,16 @@ function buildFromMock(opts: {
         } as never;
       }
       if (ordersCallIdx === 2 && opts.batchId) {
-        // sibling fetch
+        const siblingStatus = opts.siblingStatus ?? 'ready';
+        const sibling =
+          siblingStatus === 'missing'
+            ? null
+            : { id: opts.siblingId ?? ORDER_B, order_status: siblingStatus, restaurant_id: 'rest-1' };
         return {
           select: () => ({
             eq: () => ({
               neq: () => ({
-                single: () =>
-                  Promise.resolve({ data: { id: opts.siblingId ?? ORDER_B, order_status: 'ready', restaurant_id: 'rest-1' }, error: null }),
+                single: () => Promise.resolve({ data: sibling, error: sibling ? null : { message: 'no rows' } }),
               }),
             }),
           }),
@@ -142,26 +148,26 @@ function buildFromMock(opts: {
   });
 }
 
-describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
+describe('dispatchOrder → dispatch_order_pickup RPC (per parcel, stable code)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true });
   });
 
-  it('rider-assigned dispatch → calls dispatch_pickup_order RPC with order id', async () => {
+  it('rider-assigned dispatch → calls dispatch_order_pickup RPC with selected order id', async () => {
     buildFromMock({ riderId: RIDER_ID, batchId: null, hasCodeRow: true });
     makeRpcSuccess([ORDER_A]);
 
     const res = await dispatchOrder(ORDER_A);
     expect(res.success).toBe(true);
 
-    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
-      p_order_ids: [ORDER_A],
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+      p_order_id: ORDER_A,
       p_dispatched_by: 'owner',
     });
   });
 
-  it('riderless dispatch → calls dispatch_pickup_order RPC; dispatchedVia=owner', async () => {
+  it('riderless dispatch → calls dispatch_order_pickup RPC; dispatchedVia=owner', async () => {
     buildFromMock({ riderId: null, batchId: null, hasCodeRow: true });
     makeRpcSuccess([ORDER_A]);
 
@@ -169,8 +175,8 @@ describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
     expect(res.success).toBe(true);
     expect((res as { dispatchedVia?: string }).dispatchedVia).toBe('owner');
 
-    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
-      p_order_ids: [ORDER_A],
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+      p_order_id: ORDER_A,
       p_dispatched_by: 'owner',
     });
   });
@@ -178,9 +184,20 @@ describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
   it('not-ready order (dispatched=false) → error, no revalidate', async () => {
     buildFromMock({ riderId: RIDER_ID, batchId: null, hasCodeRow: true });
     mocks.mockRpc.mockResolvedValue({
-      data: [{ order_id: ORDER_A, dispatched: false }],
+      data: [{ order_id: ORDER_A, dispatched: false, reason: 'invalid_state' }],
       error: null,
     });
+
+    const { revalidatePath } = await import('next/cache');
+    const res = await dispatchOrder(ORDER_A);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/not ready/i);
+    expect(vi.mocked(revalidatePath)).not.toHaveBeenCalled();
+  });
+
+  it('empty RPC result → error, no revalidate', async () => {
+    buildFromMock({ riderId: RIDER_ID, batchId: null, hasCodeRow: true });
+    mocks.mockRpc.mockResolvedValue({ data: [], error: null });
 
     const { revalidatePath } = await import('next/cache');
     const res = await dispatchOrder(ORDER_A);
@@ -211,15 +228,56 @@ describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
     expect(upsertCalls.length).toBeGreaterThan(0);
   });
 
-  it('batch dispatch → both stops sent to dispatch_pickup_order', async () => {
+  it('batch dispatch → only the selected parcel is sent to dispatch_order_pickup', async () => {
     buildFromMock({ riderId: RIDER_ID, batchId: 'batch-1', siblingId: ORDER_B, hasCodeRow: true });
-    makeRpcSuccess([ORDER_A, ORDER_B]);
+    makeRpcSuccess([ORDER_A]);
 
     const res = await dispatchOrder(ORDER_A);
     expect(res.success).toBe(true);
 
-    const rpcCall = mocks.mockRpc.mock.calls[0];
-    expect(rpcCall[0]).toBe('dispatch_pickup_order');
-    expect(rpcCall[1].p_order_ids).toEqual(expect.arrayContaining([ORDER_A, ORDER_B]));
+    expect(mocks.mockRpc).toHaveBeenCalledTimes(1);
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+      p_order_id: ORDER_A,
+      p_dispatched_by: 'owner',
+    });
+    expect(mocks.mockEnsureRoute).toHaveBeenCalledWith(ORDER_A);
+    expect(mocks.mockEnsureRoute).not.toHaveBeenCalledWith(ORDER_B);
+  });
+
+  it('batch dispatch succeeds when the sibling is missing (stale batch membership)', async () => {
+    buildFromMock({ riderId: RIDER_ID, batchId: 'batch-1', siblingStatus: 'missing', hasCodeRow: true });
+    makeRpcSuccess([ORDER_A]);
+
+    const res = await dispatchOrder(ORDER_A);
+    expect(res.success).toBe(true);
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+      p_order_id: ORDER_A,
+      p_dispatched_by: 'owner',
+    });
+  });
+
+  it('batch dispatch succeeds when the sibling is stale/not ready', async () => {
+    buildFromMock({ riderId: RIDER_ID, batchId: 'batch-1', siblingStatus: 'preparing', hasCodeRow: true });
+    makeRpcSuccess([ORDER_A]);
+
+    const res = await dispatchOrder(ORDER_A);
+    expect(res.success).toBe(true);
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+      p_order_id: ORDER_A,
+      p_dispatched_by: 'owner',
+    });
+  });
+
+  it('batch dispatch leaves a cancelled stale sibling to the per-parcel flow without dissolving', async () => {
+    buildFromMock({ riderId: RIDER_ID, batchId: 'batch-1', siblingStatus: 'cancelled', hasCodeRow: true });
+    makeRpcSuccess([ORDER_A]);
+
+    const res = await dispatchOrder(ORDER_A);
+    expect(res.success).toBe(true);
+    expect(mocks.mockRpc).toHaveBeenCalledTimes(1);
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+      p_order_id: ORDER_A,
+      p_dispatched_by: 'owner',
+    });
   });
 });

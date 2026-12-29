@@ -42,8 +42,6 @@ vi.mock('@/app/actions/ownerActions', () => ({
   markDeliveredByOwner: vi.fn().mockResolvedValue({ success: true }),
   ownerConfirmDelivery: vi.fn().mockResolvedValue({ success: true }),
   toggleOnlineStatus: vi.fn().mockResolvedValue({ success: true }),
-  combineAndDispatch: vi.fn().mockResolvedValue({ success: true }),
-  combineHeldPair: vi.fn().mockResolvedValue({ success: true }),
   bookForRapido: vi.fn().mockResolvedValue({ success: true }),
   unbookRapido: vi.fn().mockResolvedValue({ success: true }),
 }));
@@ -160,8 +158,6 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
         success: true,
         data: {
           orders: [],
-          recommendations: [],
-          lostBatchAlerts: [],
           pendingReturnIds: [],
           usage: null,
         },
@@ -265,8 +261,6 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
           success: true,
           data: {
             orders: [],
-            recommendations: [],
-            lostBatchAlerts: [],
             pendingReturnIds: [],
             usage: null,
           },
@@ -336,8 +330,6 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
           success: true,
           data: {
             orders: [],
-            recommendations: [],
-            lostBatchAlerts: [],
             pendingReturnIds: [],
             usage: null,
           },
@@ -401,8 +393,6 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
           success: true,
           data: {
             orders: [],
-            recommendations: [],
-            lostBatchAlerts: [],
             pendingReturnIds: [],
             usage: null,
           },
@@ -517,8 +507,6 @@ describe('Orders page shell: stacked sections, Completed tab slot, and deep link
           success: true,
           data: {
             orders: [],
-            recommendations: [],
-            lostBatchAlerts: [],
             pendingReturnIds: [],
             usage: null,
           },

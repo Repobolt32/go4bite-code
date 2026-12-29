@@ -752,4 +752,42 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
     expect(screen.getAllByText('₹0').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/Unpaid/i)).not.toBeInTheDocument();
   });
+
+  it('shows the exact pickup-issue readiness label only on a preparing card with a pickup issue', () => {
+    const flagged = toOrderRecord(
+      createMockOrderRow({
+        order_status: 'preparing',
+        pickup_issue_at: '2026-12-28T10:00:00.000Z',
+      })
+    );
+    const { unmount } = render(
+      <OrderCard order={flagged} updating={false} {...baseHandlers} />
+    );
+    expect(screen.getByText('Pickup issue — confirm readiness')).toBeInTheDocument();
+    const readyBtn = screen.getByRole('button', { name: /Food Is Ready/i });
+    fireEvent.click(readyBtn);
+    expect(baseHandlers.onFoodReady).toHaveBeenCalledWith(flagged.id);
+    unmount();
+
+    const unflagged = toOrderRecord(
+      createMockOrderRow({ order_status: 'preparing', pickup_issue_at: null })
+    );
+    const { unmount: unmountUnflagged } = render(
+      <OrderCard order={unflagged} updating={false} {...baseHandlers} />
+    );
+    expect(screen.queryByText('Pickup issue — confirm readiness')).not.toBeInTheDocument();
+    unmountUnflagged();
+
+    const readyWithOldFlag = toOrderRecord(
+      createMockOrderRow({
+        order_status: 'ready',
+        pickup_issue_at: '2026-12-28T10:00:00.000Z',
+      })
+    );
+    render(
+      <OrderCard order={readyWithOldFlag} updating={false} {...baseHandlers} />
+    );
+    expect(screen.queryByText('Pickup issue — confirm readiness')).not.toBeInTheDocument();
+  });
+
 });

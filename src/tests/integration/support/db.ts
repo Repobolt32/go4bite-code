@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { createClient } from '@supabase/supabase-js';
 import { integrationEnv } from './env';
@@ -160,6 +160,12 @@ export interface SeedOrderInput {
   riderPeakPay?: number | null;
   createdAt?: string;
   updatedAt?: string;
+  acceptedAt?: string | null;
+  riderAcceptedAt?: string | null;
+  prepDeadline?: string | null;
+  etaMinutes?: number | null;
+  etaLastUpdated?: string | null;
+  foodReadyAt?: string | null;
   paidAt?: string | null;
   deliveredAt?: string | null;
   pickupOtpVerifiedAt?: string | null;
@@ -208,6 +214,12 @@ export async function seedOrder(input: SeedOrderInput): Promise<string> {
   };
   if (input.paidAt !== undefined) payload.paid_at = input.paidAt;
   if (input.deliveredAt !== undefined) payload.delivered_at = input.deliveredAt;
+  if (input.acceptedAt !== undefined) payload.accepted_at = input.acceptedAt;
+  if (input.riderAcceptedAt !== undefined) payload.rider_accepted_at = input.riderAcceptedAt;
+  if (input.prepDeadline !== undefined) payload.prep_deadline = input.prepDeadline;
+  if (input.etaMinutes !== undefined) payload.eta_minutes = input.etaMinutes;
+  if (input.etaLastUpdated !== undefined) payload.eta_last_updated = input.etaLastUpdated;
+  if (input.foodReadyAt !== undefined) payload.food_ready_at = input.foodReadyAt;
   if (input.pickupOtpVerifiedAt !== undefined) {
     payload.pickup_otp_verified_at = input.pickupOtpVerifiedAt;
   }
@@ -265,6 +277,7 @@ export interface IntegrationOrderRow {
   rider_earning: number | null;
   rider_base_pay: number | null;
   rider_return_pay: number | null;
+  rider_peak_pay: number | null;
   total_amount: number;
   delivery_fee: number | null;
   discount_amount: number | null;
@@ -274,10 +287,20 @@ export interface IntegrationOrderRow {
   cancelled_by: string | null;
   cancel_reason: string | null;
   accepted_at: string | null;
+  rider_accepted_at: string | null;
   prep_deadline: string | null;
   food_ready_at: string | null;
+  eta_minutes: number | null;
+  eta_last_updated: string | null;
+  duration_seconds: number | null;
+  distance_km: number | null;
+  batch_id: string | null;
+  batch_index: number | null;
+  restaurant_id: string | null;
   delivered_at: string | null;
   pickup_otp_verified_at: string | null;
+  rider_started_at: string | null;
+  manual_dispatch: boolean | null;
   delivery_code_verified_at: string | null;
   delivery_code_required: boolean;
   idempotency_key: string | null;
@@ -357,4 +380,77 @@ export async function deleteCustomerByPhones(phones: string[]): Promise<void> {
 export async function deleteWebhookEvents(eventIds: string[]): Promise<void> {
   if (eventIds.length === 0) return;
   await supabaseAdmin.from('webhook_events').delete().in('event_id', eventIds);
+}
+
+export interface SeedBatchInput {
+  orderAId: string;
+  orderBId: string;
+  riderId: string;
+  riderPhone: string;
+  stopOrder?: [string, string];
+  earningA: number;
+  earningB: number;
+  basePayA?: number;
+  returnPayA?: number;
+  basePayB?: number;
+  returnPayB?: number;
+  tripKm?: number;
+  heldPair?: boolean;
+  createdBy?: string;
+}
+
+/** Seed a combined trip with explicit batch/order rows (manual owner merge removed). */
+export async function seedBatch(input: SeedBatchInput): Promise<string> {
+  const batchId = randomUUID();
+  const stopOrder = input.stopOrder ?? [input.orderAId, input.orderBId];
+  const { error: batchError } = await supabaseAdmin.from('batches').insert({
+    id: batchId,
+    rider_id: input.riderId,
+    order_ids: [input.orderAId, input.orderBId],
+    stop_order: stopOrder,
+    trip_distance_km: input.tripKm ?? 2.8,
+    trip_dead_miles: 0,
+    created_by: input.createdBy ?? 'integration-test',
+  });
+  if (batchError) throw new Error(`[integration] Failed to seed batch: ${batchError.message}`);
+
+  const applyMember = async (
+    orderId: string,
+    batchIndex: number,
+    earning: number,
+    basePay: number | undefined,
+    returnPay: number | undefined,
+    riderFields: { riderId?: string; riderPhone: string } | null,
+  ) => {
+    const patch: Record<string, unknown> = {
+      batch_id: batchId,
+      batch_index: batchIndex,
+      rider_earning: earning,
+    };
+    if (basePay != null) patch.rider_base_pay = basePay;
+    if (returnPay != null) patch.rider_return_pay = returnPay;
+    if (riderFields?.riderId !== undefined) patch.rider_id = riderFields.riderId;
+    if (riderFields) patch.rider_phone = riderFields.riderPhone;
+    const { error } = await supabaseAdmin.from('orders').update(patch).eq('id', orderId);
+    if (error) throw new Error(`[integration] Failed to attach order ${orderId} to batch: ${error.message}`);
+  };
+
+  try {
+    await applyMember(input.orderAId, 1, input.earningA, input.basePayA, input.returnPayA, null);
+    await applyMember(
+      input.orderBId,
+      2,
+      input.earningB,
+      input.basePayB,
+      input.returnPayB,
+      input.heldPair
+        ? { riderPhone: input.riderPhone }
+        : { riderId: input.riderId, riderPhone: input.riderPhone },
+    );
+  } catch (error) {
+    await supabaseAdmin.from('orders').update({ batch_id: null, batch_index: null }).eq('batch_id', batchId);
+    await supabaseAdmin.from('batches').delete().eq('id', batchId);
+    throw error;
+  }
+  return batchId;
 }

@@ -902,6 +902,7 @@ export type Database = {
           paid_at: string | null
           payment_method: string
           payment_status: string | null
+          pickup_issue_at: string | null
           prep_deadline: string | null
           razorpay_order_id: string | null
           razorpay_payment_id: string | null
@@ -981,6 +982,7 @@ export type Database = {
           paid_at?: string | null
           payment_method: string
           payment_status?: string | null
+          pickup_issue_at?: string | null
           prep_deadline?: string | null
           razorpay_order_id?: string | null
           razorpay_payment_id?: string | null
@@ -1060,6 +1062,7 @@ export type Database = {
           paid_at?: string | null
           payment_method?: string
           payment_status?: string | null
+          pickup_issue_at?: string | null
           prep_deadline?: string | null
           razorpay_order_id?: string | null
           razorpay_payment_id?: string | null
@@ -1891,14 +1894,235 @@ export type Database = {
         }
         Returns: boolean
       }
-      dispatch_pickup_order: {
+      accept_second_order_batch_v2: {
+        Args: {
+          p_rider_id: string
+          p_active_order_id: string
+          p_candidate_order_id: string
+          p_first_order_id: string
+          p_second_order_id: string
+          p_first_base_pay: number
+          p_first_return_pay: number
+          p_second_base_pay: number
+          p_second_return_pay: number
+          p_expected_restaurant_id: string | null
+          p_expected_active_status: string | null
+          p_expected_active_distance_km: number | null
+          p_expected_active_duration_seconds: number | null
+          p_expected_active_lat: number | null
+          p_expected_active_lng: number | null
+          p_expected_active_prep_deadline: string | null
+          p_expected_active_accepted_at: string | null
+          p_expected_active_rider_accepted_at: string | null
+          p_expected_active_created_at: string | null
+          p_expected_active_eta_minutes: number | null
+          p_expected_active_rider_earning: number | null
+          p_expected_active_rider_peak_pay: number | null
+          p_expected_candidate_status: string | null
+          p_expected_candidate_distance_km: number | null
+          p_expected_candidate_duration_seconds: number | null
+          p_expected_candidate_lat: number | null
+          p_expected_candidate_lng: number | null
+          p_expected_candidate_prep_deadline: string | null
+          p_expected_candidate_accepted_at: string | null
+          p_expected_candidate_created_at: string | null
+          p_expected_candidate_eta_minutes: number | null
+          p_expected_candidate_rider_earning: number | null
+          p_expected_candidate_rider_peak_pay: number | null
+          p_expected_rider_location_lat: number | null
+          p_expected_rider_location_lng: number | null
+          p_expected_rider_location_updated_at: string | null
+          p_expected_base_flat_up_to_2_km: number
+          p_expected_base_per_km_above_2: number
+          p_expected_return_pay_enabled: boolean
+          p_expected_return_pay_per_km: number
+          p_expected_peak_pay_enabled: boolean
+          p_expected_peak_pay_start: string | null
+          p_expected_peak_pay_end: string | null
+          p_expected_peak_pay_amount: number
+          p_trip_distance_km?: number | null
+        }
+        Returns: {
+          accepted: boolean
+          batch_id: string | null
+          order_ids: string[] | null
+          stop_order: Json
+          reason: string
+        }[]
+      }
+      accept_second_order_batch_v3: {
+        Args: {
+          p_rider_id: string
+          p_active_order_id: string
+          p_candidate_order_id: string
+          p_first_order_id: string
+          p_second_order_id: string
+          p_first_base_pay: number
+          p_first_return_pay: number
+          p_second_base_pay: number
+          p_second_return_pay: number
+          p_expected_restaurant_id: string | null
+          p_expected_active_status: string | null
+          p_expected_active_distance_km: number | null
+          p_expected_active_duration_seconds: number | null
+          p_expected_active_lat: number | null
+          p_expected_active_lng: number | null
+          p_expected_active_prep_deadline: string | null
+          p_expected_active_accepted_at: string | null
+          p_expected_active_rider_accepted_at: string | null
+          p_expected_active_created_at: string | null
+          p_expected_active_eta_minutes: number | null
+          p_expected_active_rider_earning: number | null
+          p_expected_active_rider_peak_pay: number | null
+          p_expected_candidate_status: string | null
+          p_expected_candidate_distance_km: number | null
+          p_expected_candidate_duration_seconds: number | null
+          p_expected_candidate_lat: number | null
+          p_expected_candidate_lng: number | null
+          p_expected_candidate_prep_deadline: string | null
+          p_expected_candidate_accepted_at: string | null
+          p_expected_candidate_created_at: string | null
+          p_expected_candidate_eta_minutes: number | null
+          p_expected_candidate_rider_earning: number | null
+          p_expected_candidate_rider_peak_pay: number | null
+          p_expected_rider_location_lat: number | null
+          p_expected_rider_location_lng: number | null
+          p_expected_rider_location_updated_at: string | null
+          p_expected_base_flat_up_to_2_km: number
+          p_expected_base_per_km_above_2: number
+          p_expected_return_pay_enabled: boolean
+          p_expected_return_pay_per_km: number
+          p_expected_peak_pay_enabled: boolean
+          p_expected_peak_pay_start: string | null
+          p_expected_peak_pay_end: string | null
+          p_expected_peak_pay_amount: number
+          p_trip_distance_km?: number | null
+          p_active_solo_metrics?: Json | null
+          p_candidate_solo_metrics?: Json | null
+        }
+        Returns: {
+          accepted: boolean
+          batch_id: string | null
+          order_ids: string[] | null
+          stop_order: Json
+          reason: string
+        }[]
+      }
+      dispatch_order_pickup: {
         Args: {
           p_dispatched_by?: string
-          p_order_ids: string[]
+          p_order_id: string
         }
         Returns: {
           dispatched: boolean
           order_id: string
+          reason: string
+        }[]
+      }
+      dispatch_order_pickup_v2: {
+        Args: {
+          p_dispatched_by?: string
+          p_solo_metrics?: Json | null
+          p_order_id: string
+        }
+        Returns: {
+          dispatched: boolean
+          order_id: string
+          reason: string
+        }[]
+      }
+      cancel_order_batch_cleanup_v2: {
+        Args: {
+          p_order_id: string
+          p_survivor_base_pay?: number | null
+          p_survivor_duration_seconds?: number | null
+          p_survivor_earning?: number | null
+          p_survivor_eta_minutes?: number | null
+          p_survivor_return_pay?: number | null
+          p_expected_survivor_id?: string | null
+          p_expected_survivor_status?: string | null
+          p_expected_survivor_distance_km?: number | null
+          p_expected_survivor_duration_seconds?: number | null
+          p_expected_survivor_lat?: number | null
+          p_expected_survivor_lng?: number | null
+          p_expected_survivor_prep_deadline?: string | null
+          p_expected_survivor_eta_minutes?: number | null
+          p_expected_survivor_rider_earning?: number | null
+          p_expected_survivor_rider_base_pay?: number | null
+          p_expected_survivor_rider_return_pay?: number | null
+          p_expected_survivor_rider_peak_pay?: number | null
+          p_expected_base_flat_up_to_2_km?: number | null
+          p_expected_base_per_km_above_2?: number | null
+          p_expected_return_pay_enabled?: boolean | null
+          p_expected_return_pay_per_km?: number | null
+          p_expected_peak_pay_enabled?: boolean | null
+          p_expected_peak_pay_start?: string | null
+          p_expected_peak_pay_end?: string | null
+          p_expected_peak_pay_amount?: number | null
+        }
+        Returns: {
+          batch_deleted: boolean
+          ok: boolean
+          reason: string
+          survivor_order_id: string | null
+        }[]
+      }
+      normalize_invalid_prepickup_batch: {
+        Args: {
+          p_batch_id: string
+          p_solo_metrics?: Json | null
+          p_apply?: boolean | null
+        }
+        Returns: boolean
+      }
+      normalize_invalid_prepickup_batch_v2: {
+        Args: {
+          p_batch_id: string
+          p_metrics?: Json | null
+          p_apply?: boolean | null
+        }
+        Returns: {
+          ok: boolean
+          normalized: boolean
+          reason: string
+        }[]
+      }
+      report_pickup_issue_v2: {
+        Args: {
+          p_order_id: string
+          p_rider_id: string
+          p_survivor_base_pay?: number | null
+          p_survivor_duration_seconds?: number | null
+          p_survivor_earning?: number | null
+          p_survivor_eta_minutes?: number | null
+          p_survivor_return_pay?: number | null
+          p_expected_survivor_id?: string | null
+          p_expected_survivor_status?: string | null
+          p_expected_survivor_distance_km?: number | null
+          p_expected_survivor_duration_seconds?: number | null
+          p_expected_survivor_lat?: number | null
+          p_expected_survivor_lng?: number | null
+          p_expected_survivor_prep_deadline?: string | null
+          p_expected_survivor_eta_minutes?: number | null
+          p_expected_survivor_rider_earning?: number | null
+          p_expected_survivor_rider_base_pay?: number | null
+          p_expected_survivor_rider_return_pay?: number | null
+          p_expected_survivor_rider_peak_pay?: number | null
+          p_expected_base_flat_up_to_2_km?: number | null
+          p_expected_base_per_km_above_2?: number | null
+          p_expected_return_pay_enabled?: boolean | null
+          p_expected_return_pay_per_km?: number | null
+          p_expected_peak_pay_enabled?: boolean | null
+          p_expected_peak_pay_start?: string | null
+          p_expected_peak_pay_end?: string | null
+          p_expected_peak_pay_amount?: number | null
+        }
+        Returns: {
+          batch_deleted: boolean
+          ok: boolean
+          reason: string
+          released_order_id: string | null
+          survivor_order_id: string | null
         }[]
       }
       record_pickup_code_failure: {
@@ -1912,7 +2136,7 @@ export type Database = {
           locked_until: string | null
         }[]
       }
-      verify_pickup_code: {
+      verify_order_pickup_code: {
         Args: {
           p_order_id: string
           p_rider_id: string
@@ -1920,6 +2144,19 @@ export type Database = {
         Returns: {
           dispatched: boolean
           order_id: string
+          reason: string
+        }[]
+      }
+      verify_order_pickup_code_v2: {
+        Args: {
+          p_order_id: string
+          p_rider_id: string
+          p_solo_metrics?: Json | null
+        }
+        Returns: {
+          dispatched: boolean
+          order_id: string
+          reason: string
         }[]
       }
       auto_complete_stuck_orders: {
@@ -1981,57 +2218,6 @@ export type Database = {
           p_rider_id: string
           p_override_reason?: string | null
           p_override_by?: string | null
-        }
-        Returns: undefined
-      }
-      join_batch: {
-        Args: {
-          p_batch_id: string
-          p_created_by: string
-          p_earning_a: number
-          p_earning_b: number
-          p_order_a_id: string
-          p_order_b_id: string
-          p_rider_id: string
-          p_rider_phone: string
-          p_stop_order: Json
-          p_trip_dead_miles: number
-          p_trip_km: number
-          p_base_pay_a?: number | null
-          p_return_pay_a?: number | null
-          p_base_pay_b?: number | null
-          p_return_pay_b?: number | null
-        }
-        Returns: undefined
-      }
-      join_batch_held_pair: {
-        Args: {
-          p_batch_id: string
-          p_created_by: string
-          p_earning_a: number
-          p_earning_b: number
-          p_order_a_id: string
-          p_order_b_id: string
-          p_rider_id: string
-          p_rider_phone: string
-          p_stop_order: Json
-          p_trip_dead_miles: number
-          p_trip_km: number
-          p_base_pay_a?: number | null
-          p_return_pay_a?: number | null
-          p_base_pay_b?: number | null
-          p_return_pay_b?: number | null
-        }
-        Returns: undefined
-      }
-      dissolve_batch: {
-        Args: {
-          p_order_id: string
-          p_survivor_earning?: number | null
-          p_solo_duration_seconds?: number | null
-          p_solo_eta_minutes?: number | null
-          p_survivor_base_pay?: number | null
-          p_survivor_return_pay?: number | null
         }
         Returns: undefined
       }

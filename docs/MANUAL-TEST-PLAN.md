@@ -531,10 +531,10 @@
 - [ ] **DBI-003** (P0) Batch assign to offline rider → `batch assignment rejected: rider % is offline`.
 - [ ] **DBI-004** (P0) `create_order_with_items` total guard: tampered total rejected.
 - [ ] **DBI-005** (P1) Simultaneous `rider_id` + `rapido_booked_at` rejected.
-- [ ] **DBI-006** (P1) Anon RPC execute revoked: `SELECT verify_pickup_code(...)` as anon → permission denied.
+- [ ] **DBI-006** (P1) Anon RPC execute revoked: `SELECT verify_order_pickup_code_v2(...)` as anon → permission denied.
 - [ ] **DBI-007** (P1) Anon SELECT on `owner_credentials`, `restaurant_payment_settings`, `push_subscriptions`, `admin_session_state` → denied/0 rows.
 - [ ] **DBI-008** (P1) Tracking views anon-revoked; menu/offer public SELECT works.
-- [ ] **DBI-009** (P2) `join_batch` geometry guards: >90° angular / >1.4× detour → errors.
+- [ ] **DBI-009** (P2) Ready-only automatic batching: no second-order offer is generated unless active and candidate orders are both `ready`.
 - [ ] **DBI-010** (P2) `claim_webhook_event` states: new→claimed, processed→duplicate, failed→reclaim, fresh-processing→in_flight.
 
 ## Phase 27 — Rider app E2E (RID)

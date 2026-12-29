@@ -42,8 +42,6 @@ vi.mock('@/app/actions/ownerActions', () => ({
   markDeliveredByOwner: vi.fn().mockResolvedValue({ success: true }),
   ownerConfirmDelivery: vi.fn().mockResolvedValue({ success: true }),
   toggleOnlineStatus: vi.fn().mockResolvedValue({ success: true }),
-  combineAndDispatch: vi.fn().mockResolvedValue({ success: true, data: {} }),
-  combineHeldPair: vi.fn().mockResolvedValue({ success: true, data: {} }),
   bookForRapido: vi.fn().mockResolvedValue({ success: true }),
   unbookRapido: vi.fn().mockResolvedValue({ success: true }),
 }));
@@ -99,8 +97,6 @@ function makeSnapshotResponse(overrides: Record<string, unknown> = {}) {
       success: true,
       data: {
         orders: [],
-        recommendations: [],
-        lostBatchAlerts: [],
         pendingReturnIds: [],
         usage: null,
         ...overrides,

@@ -210,8 +210,10 @@ describe('Customer delivery charge and rider payout independence invariants (#18
         eq: () => ({
           is: () => ({
             is: () => ({
-              in: () => ({
-                select: () => Promise.resolve({ data: [{ id: ORDER_ID }], error: null }),
+              is: () => ({
+                in: () => ({
+                  select: () => Promise.resolve({ data: [{ id: ORDER_ID }], error: null }),
+                }),
               }),
             }),
           }),
@@ -348,8 +350,10 @@ describe('Customer delivery charge and rider payout independence invariants (#18
         eq: () => ({
           is: () => ({
             is: () => ({
-              in: () => ({
-                select: () => Promise.resolve({ data: [{ id: ORDER_ID }], error: null }),
+              is: () => ({
+                in: () => ({
+                  select: () => Promise.resolve({ data: [{ id: ORDER_ID }], error: null }),
+                }),
               }),
             }),
           }),

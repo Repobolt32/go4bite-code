@@ -41,11 +41,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   ownerConfirmDelivery: vi.fn(),
   toggleOnlineStatus: vi.fn(),
   getOrdersForOwner: mocks.getOrdersForOwner,
-  getBatchRecommendations: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  getLostBatchAlerts: vi.fn(() => Promise.resolve({ success: true, data: [] })),
   getPendingReturnOrderIds: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  combineAndDispatch: vi.fn(),
-  combineHeldPair: vi.fn(),
   bookForRapido: vi.fn(),
   unbookRapido: vi.fn(),
   getRiderInfoById: vi.fn(() => Promise.resolve(null)),
@@ -81,7 +77,7 @@ describe('Ticket 08 — OwnerDashboardClient active snapshot reconcile', () => {
       ok: true,
       json: async () => ({
         success: true,
-        data: { orders: [], recommendations: [], lostBatchAlerts: [], pendingReturnIds: [], usage: null },
+        data: { orders: [], pendingReturnIds: [], usage: null },
       }),
     });
     vi.stubGlobal('fetch', mocks.fetchMock);
@@ -141,8 +137,6 @@ describe('Ticket 08 — OwnerDashboardClient active snapshot reconcile', () => {
             success: true,
             data: {
               orders: nextRows ?? [],
-              recommendations: [],
-              lostBatchAlerts: [],
               pendingReturnIds: [],
               usage: null,
             },
@@ -153,7 +147,7 @@ describe('Ticket 08 — OwnerDashboardClient active snapshot reconcile', () => {
         ok: true,
         json: async () => ({
           success: true,
-          data: { orders: [], recommendations: [], lostBatchAlerts: [], pendingReturnIds: [], usage: null },
+          data: { orders: [], pendingReturnIds: [], usage: null },
         }),
       });
     });

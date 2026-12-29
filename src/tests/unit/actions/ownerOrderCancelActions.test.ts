@@ -793,6 +793,18 @@ describe('cancelOrderByOwner — rider payout preservation and cleanup', () => {
     expect(ordersUpdates(calls)).toHaveLength(1);
   });
 
+  it('dissolves a batch assigned between the initial read and the guarded update', async () => {
+    installDb({
+      order: orderRow({ batch_id: null }),
+      updated: updatedRow({ batch_id: BATCH_ID }),
+    });
+
+    const result = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
+
+    expect(result.success).toBe(true);
+    expect(mocks.mockDissolve).toHaveBeenCalledWith(ORDER_ID, BATCH_ID);
+  });
+
   it('does not dissolve a batch when the order is not batched', async () => {
     installDb({ order: orderRow({ batch_id: null }), updated: updatedRow() });
 
@@ -803,7 +815,7 @@ describe('cancelOrderByOwner — rider payout preservation and cleanup', () => {
   });
 
   it('still cancels with a human warning when batch dissolution fails', async () => {
-    mocks.mockDissolve.mockResolvedValueOnce({ success: false, error: 'dissolve_batch: batch already dispatched' });
+    mocks.mockDissolve.mockResolvedValueOnce({ success: false, error: 'cancel_order_batch_cleanup_v2: batch already dispatched' });
     const calls = installDb({ order: orderRow({ batch_id: BATCH_ID }), updated: updatedRow() });
 
     const result = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
@@ -811,7 +823,7 @@ describe('cancelOrderByOwner — rider payout preservation and cleanup', () => {
     expect(result.success).toBe(true);
     if (result.success) {
       expect(result.warning).toBeTruthy();
-      expect(result.warning).not.toMatch(/dissolve_batch|rider [0-9a-f-]{36}/i);
+      expect(result.warning).not.toMatch(/cancel_order_batch_cleanup_v2|rider [0-9a-f-]{36}/i);
     }
     expect(ordersUpdates(calls)[0].payload?.order_status).toBe('cancelled');
   });

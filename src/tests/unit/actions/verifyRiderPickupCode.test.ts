@@ -139,7 +139,7 @@ describe('verifyRiderPickupCode', () => {
       p_max_attempts: 5,
       p_lockout_seconds: 120,
     });
-    expect(mocks.rpc).not.toHaveBeenCalledWith('verify_pickup_code', expect.anything());
+    expect(mocks.rpc).not.toHaveBeenCalledWith('verify_order_pickup_code', expect.anything());
   });
 
   it('refuses a correct code while the row is locked', async () => {
@@ -168,7 +168,7 @@ describe('verifyRiderPickupCode', () => {
     const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, CODE);
     expect(res.success).toBe(true);
     expect(res.data?.orderIds).toEqual([ORDER]);
-    expect(mocks.rpc).toHaveBeenCalledWith('verify_pickup_code', {
+    expect(mocks.rpc).toHaveBeenCalledWith('verify_order_pickup_code', {
       p_order_id: ORDER,
       p_rider_id: RIDER,
     });
@@ -183,7 +183,41 @@ describe('verifyRiderPickupCode', () => {
     const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, '654321');
     expect(res.success).toBe(true);
     expect(res.data?.orderIds).toEqual([ORDER]);
-    expect(mocks.rpc).toHaveBeenCalledWith('verify_pickup_code', {
+    expect(mocks.rpc).toHaveBeenCalledWith('verify_order_pickup_code', {
+      p_order_id: ORDER,
+      p_rider_id: RIDER,
+    });
+  });
+
+  it('fails when the per-parcel RPC refuses the selected parcel', async () => {
+    installDb(
+      { rider_id: RIDER, order_status: 'ready', pickup_otp_verified_at: null },
+      { code_hash: hashPickupOtp(CODE, ORDER), closed_at: null, attempts: 0, locked_until: null },
+    );
+    mocks.rpc.mockResolvedValueOnce({
+      data: [{ order_id: ORDER, dispatched: false, reason: 'invalid_state' }],
+      error: null,
+    });
+
+    const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, CODE);
+    expect(res.success).toBe(false);
+    expect(res.error).toBe('Order is not ready to dispatch');
+  });
+
+  it('accepts an already_collected RPC race result as idempotent success', async () => {
+    installDb(
+      { rider_id: RIDER, order_status: 'ready', pickup_otp_verified_at: null },
+      { code_hash: hashPickupOtp(CODE, ORDER), closed_at: null, attempts: 0, locked_until: null },
+    );
+    mocks.rpc.mockResolvedValueOnce({
+      data: [{ order_id: ORDER, dispatched: true, reason: 'already_collected' }],
+      error: null,
+    });
+
+    const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, CODE);
+    expect(res.success).toBe(true);
+    expect(res.data?.orderIds).toEqual([ORDER]);
+    expect(mocks.rpc).toHaveBeenCalledWith('verify_order_pickup_code', {
       p_order_id: ORDER,
       p_rider_id: RIDER,
     });

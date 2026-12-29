@@ -231,7 +231,7 @@ export async function computeRiderStats(riderId: string): Promise<RiderDashboard
 }
 
 export const RIDER_ACTIVE_ORDER_COLUMNS =
-  'id, friendly_id, order_status, customer_name, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required';
+  'id, friendly_id, order_status, customer_name, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, pickup_otp_verified_at, rider_started_at, pickup_issue_at';
 
 const RIDER_ACTIVE_ORDER_KEYS = [
   'id',
@@ -249,6 +249,9 @@ const RIDER_ACTIVE_ORDER_KEYS = [
   'rider_accepted_at',
   'rider_id',
   'delivery_code_required',
+  'pickup_otp_verified_at',
+  'rider_started_at',
+  'pickup_issue_at',
 ] as const;
 
 export function sanitizeRiderActiveOrder(row: Record<string, unknown>): Record<string, unknown> {

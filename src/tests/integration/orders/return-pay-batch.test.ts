@@ -27,7 +27,6 @@ vi.mock('@/lib/riderPush', () => ({
   scheduleRiderOrderPush: vi.fn(),
 }));
 
-import { combineAndDispatch, combineHeldPair } from '@/app/actions/ownerActions';
 import { updateOrderStatus } from '@/app/actions/adminActions';
 import { updateAppSettings } from '@/app/actions/settingsActions';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
@@ -42,6 +41,7 @@ import {
   deleteOrder,
   deleteRider,
   getOrder,
+  seedBatch,
   seedOrder,
   supabaseAdmin,
   uniquePhone,
@@ -117,7 +117,7 @@ describe('Ticket #179 batched return pay (last stop only) against real DB', () =
     await restoreBaseline?.();
   }, 60_000);
 
-  it('combineAndDispatch reprices return pay onto the last stop only', async () => {
+  it('direct-seeded batch keeps return pay on the last stop only', async () => {
     await signInAdmin();
     const saveRes = await updateAppSettings({ return_pay_enabled: true, return_pay_per_km: 3 });
     expect(saveRes.success, saveRes.error).toBe(true);
@@ -173,10 +173,19 @@ describe('Ticket #179 batched return pay (last stop only) against real DB', () =
     });
     createdOrderIds.push(orderAId, orderBId);
 
-    const res = await combineAndDispatch(orderAId, orderBId);
-    expect(res.success, res.error).toBe(true);
-    if (!res.success || !res.data) return;
-    createdBatchIds.push(res.data.batchId);
+    const batchId = await seedBatch({
+      orderAId,
+      orderBId,
+      riderId: rider.id,
+      riderPhone: rider.phone,
+      earningA: 20,
+      earningB: 50,
+      basePayA: 20,
+      returnPayA: 0,
+      basePayB: 40,
+      returnPayB: 10,
+    });
+    createdBatchIds.push(batchId);
 
     const stop1 = await getOrder(orderAId);
     const stop2 = await getOrder(orderBId);
@@ -190,11 +199,11 @@ describe('Ticket #179 batched return pay (last stop only) against real DB', () =
     expect(Number(stop2.rider_return_pay)).toBe(10);
     expect(Number(stop2.rider_earning)).toBe(50);
 
-    const batchRow = await getBatchRow(res.data.batchId);
+    const batchRow = await getBatchRow(batchId);
     expect(batchRow?.stop_order).toEqual([orderAId, orderBId]);
   });
 
-  it('combineHeldPair swaps canonical stops and moves return pay to stop 2, and dissolve_batch restores survivor solo return pay on cancel', async () => {
+  it('held-pair batch swaps canonical stops and moves return pay to stop 2, and cancellation cleanup restores survivor solo return pay', async () => {
     await signInAdmin();
     const saveRes = await updateAppSettings({ return_pay_enabled: true, return_pay_per_km: 3 });
     expect(saveRes.success, saveRes.error).toBe(true);
@@ -250,10 +259,20 @@ describe('Ticket #179 batched return pay (last stop only) against real DB', () =
     });
     createdOrderIds.push(orderAId, orderBId);
 
-    const mergeRes = await combineHeldPair(orderAId, orderBId);
-    expect(mergeRes.success, mergeRes.error).toBe(true);
-    if (!mergeRes.success || !mergeRes.data) return;
-    const batchId = mergeRes.data.batchId;
+    const batchId = await seedBatch({
+      orderAId: orderBId,
+      orderBId: orderAId,
+      riderId: rider.id,
+      riderPhone: rider.phone,
+      stopOrder: [orderBId, orderAId],
+      earningA: 20,
+      earningB: 33,
+      basePayA: 20,
+      returnPayA: 0,
+      basePayB: 26,
+      returnPayB: 7,
+      heldPair: true,
+    });
     createdBatchIds.push(batchId);
 
     const batchedB = await getOrder(orderBId);
@@ -277,7 +296,7 @@ describe('Ticket #179 batched return pay (last stop only) against real DB', () =
     expect(await getBatchRow(batchId)).toBeNull();
   });
 
-  it('dissolve_batch also restores stop 2 solo return pay when stop 1 is cancelled pre-dispatch', async () => {
+  it('cancellation cleanup also restores stop 2 solo return pay when stop 1 is cancelled pre-dispatch', async () => {
     await signInAdmin();
     const saveRes = await updateAppSettings({ return_pay_enabled: true, return_pay_per_km: 3 });
     expect(saveRes.success, saveRes.error).toBe(true);
@@ -330,10 +349,18 @@ describe('Ticket #179 batched return pay (last stop only) against real DB', () =
     });
     createdOrderIds.push(orderAId, orderBId);
 
-    const mergeRes = await combineAndDispatch(orderAId, orderBId);
-    expect(mergeRes.success, mergeRes.error).toBe(true);
-    if (!mergeRes.success || !mergeRes.data) return;
-    const batchId = mergeRes.data.batchId;
+    const batchId = await seedBatch({
+      orderAId,
+      orderBId,
+      riderId: rider.id,
+      riderPhone: rider.phone,
+      earningA: 20,
+      earningB: 33,
+      basePayA: 20,
+      returnPayA: 0,
+      basePayB: 26,
+      returnPayB: 7,
+    });
     createdBatchIds.push(batchId);
 
     const cancelRes = await updateOrderStatus(orderAId, 'cancelled', 'Stop 1 cancelled pre-dispatch');
@@ -399,10 +426,19 @@ describe('Ticket #179 batched return pay (last stop only) against real DB', () =
     });
     createdOrderIds.push(orderAId, orderBId);
 
-    const mergeRes = await combineAndDispatch(orderAId, orderBId);
-    expect(mergeRes.success, mergeRes.error).toBe(true);
-    if (!mergeRes.success || !mergeRes.data) return;
-    createdBatchIds.push(mergeRes.data.batchId);
+    const batchId = await seedBatch({
+      orderAId,
+      orderBId,
+      riderId: rider.id,
+      riderPhone: rider.phone,
+      earningA: 20,
+      earningB: 26,
+      basePayA: 20,
+      returnPayA: 0,
+      basePayB: 26,
+      returnPayB: 0,
+    });
+    createdBatchIds.push(batchId);
 
     const stop1 = await getOrder(orderAId);
     const stop2 = await getOrder(orderBId);

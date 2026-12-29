@@ -4,8 +4,6 @@ import { NextRequest } from 'next/server';
 
 const hoisted = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
-  readBatchRecommendations: vi.fn(),
-  readLostBatchAlerts: vi.fn(),
   readPendingReturnOrderIds: vi.fn(),
   readOrderPickupCode: vi.fn(),
   readRiderInfoById: vi.fn(),
@@ -16,8 +14,6 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 vi.mock('@/lib/ownerAdvisoriesRead', () => ({
-  readBatchRecommendations: hoisted.readBatchRecommendations,
-  readLostBatchAlerts: hoisted.readLostBatchAlerts,
   readPendingReturnOrderIds: hoisted.readPendingReturnOrderIds,
 }));
 
@@ -26,8 +22,6 @@ vi.mock('@/lib/ownerOrderDetailsRead', () => ({
   readRiderInfoById: hoisted.readRiderInfoById,
 }));
 
-import { GET as getBatchRecommendationsRoute, dynamic as recDynamic } from '@/app/api/admin/batch-recommendations/route';
-import { GET as getLostBatchAlertsRoute, dynamic as alertsDynamic } from '@/app/api/admin/lost-batch-alerts/route';
 import { GET as getPendingReturnsRoute, dynamic as returnsDynamic } from '@/app/api/admin/pending-returns/route';
 import { GET as getPickupCodeRoute, dynamic as pickupDynamic } from '@/app/api/admin/orders/[orderId]/pickup-code/route';
 import { GET as getRiderInfoRoute, dynamic as riderDynamic } from '@/app/api/admin/riders/[riderId]/route';
@@ -43,83 +37,15 @@ describe('Admin advisories & panel GET route handlers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     hoisted.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
-    hoisted.readBatchRecommendations.mockResolvedValue({ success: true, data: [] });
-    hoisted.readLostBatchAlerts.mockResolvedValue({ success: true, data: [] });
     hoisted.readPendingReturnOrderIds.mockResolvedValue({ success: true, data: [] });
     hoisted.readOrderPickupCode.mockResolvedValue({ success: true, data: { code: null } });
     hoisted.readRiderInfoById.mockResolvedValue(null);
   });
 
-  it('marks all 5 route handlers force-dynamic', () => {
-    expect(recDynamic).toBe('force-dynamic');
-    expect(alertsDynamic).toBe('force-dynamic');
+  it('marks all 3 route handlers force-dynamic', () => {
     expect(returnsDynamic).toBe('force-dynamic');
     expect(pickupDynamic).toBe('force-dynamic');
     expect(riderDynamic).toBe('force-dynamic');
-  });
-
-  describe('GET /api/admin/batch-recommendations', () => {
-    it('returns 401 without querying when session is missing', async () => {
-      hoisted.verifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
-      const res = await getBatchRecommendationsRoute();
-      expect(res.status).toBe(401);
-      await expect(res.json()).resolves.toEqual({ success: false, error: 'Unauthorized' });
-      expect(hoisted.readBatchRecommendations).not.toHaveBeenCalled();
-    });
-
-    it('returns 200 payload on success', async () => {
-      const sample = [{ kind: 'combine', orderBId: 'b1', riderId: 'r1', riderName: 'A', orderAId: 'a1', tripKm: 2.5 }];
-      hoisted.readBatchRecommendations.mockResolvedValueOnce({ success: true, data: sample });
-      const res = await getBatchRecommendationsRoute();
-      expect(res.status).toBe(200);
-      await expect(res.json()).resolves.toEqual({ success: true, data: sample });
-    });
-
-    it('returns 500 without leaking DB error or thrown message', async () => {
-      hoisted.readBatchRecommendations.mockResolvedValueOnce({ success: false, error: 'relation "orders" secret' });
-      const res1 = await getBatchRecommendationsRoute();
-      expect(res1.status).toBe(500);
-      await expect(res1.json()).resolves.toEqual({
-        success: false,
-        error: 'Failed to load batch recommendations',
-      });
-
-      hoisted.readBatchRecommendations.mockRejectedValueOnce(new Error('secret stack'));
-      const res2 = await getBatchRecommendationsRoute();
-      expect(res2.status).toBe(500);
-      await expect(res2.json()).resolves.toEqual({
-        success: false,
-        error: 'Failed to load batch recommendations',
-      });
-    });
-  });
-
-  describe('GET /api/admin/lost-batch-alerts', () => {
-    it('returns 401 without querying when session is missing', async () => {
-      hoisted.verifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
-      const res = await getLostBatchAlertsRoute();
-      expect(res.status).toBe(401);
-      await expect(res.json()).resolves.toEqual({ success: false, error: 'Unauthorized' });
-      expect(hoisted.readLostBatchAlerts).not.toHaveBeenCalled();
-    });
-
-    it('returns 200 payload on success', async () => {
-      const sample = [{ kind: 'merge', riderId: 'r1', riderName: 'A', orderAId: 'a1', orderBId: 'b1', tripKm: 2, soloA: 20, soloB: 20, tripEarning: 32 }];
-      hoisted.readLostBatchAlerts.mockResolvedValueOnce({ success: true, data: sample });
-      const res = await getLostBatchAlertsRoute();
-      expect(res.status).toBe(200);
-      await expect(res.json()).resolves.toEqual({ success: true, data: sample });
-    });
-
-    it('returns 500 without leaking internal details', async () => {
-      hoisted.readLostBatchAlerts.mockRejectedValueOnce(new Error('pg password leaked'));
-      const res = await getLostBatchAlertsRoute();
-      expect(res.status).toBe(500);
-      await expect(res.json()).resolves.toEqual({
-        success: false,
-        error: 'Failed to load lost-batch alerts',
-      });
-    });
   });
 
   describe('GET /api/admin/pending-returns', () => {

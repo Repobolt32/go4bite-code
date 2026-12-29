@@ -3,8 +3,6 @@ import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   dispatchOrder,
-  getBatchRecommendations,
-  getLostBatchAlerts,
   getOrdersForOwner,
   getPendingReturnOrderIds,
 } from '@/app/actions/ownerActions';
@@ -43,11 +41,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   markDeliveredByOwner: vi.fn(),
   toggleOnlineStatus: vi.fn(),
   getOrdersForOwner: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  getBatchRecommendations: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  getLostBatchAlerts: vi.fn(() => Promise.resolve({ success: true, data: [] })),
   getPendingReturnOrderIds: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  combineAndDispatch: vi.fn(),
-  combineHeldPair: vi.fn(),
   bookForRapido: vi.fn(),
   unbookRapido: vi.fn(),
   getRiderInfoById: vi.fn(() => Promise.resolve(null)),
@@ -91,8 +85,6 @@ function emptyOk(overrides: Record<string, unknown> = {}) {
       success: true,
       data: {
         orders: [],
-        recommendations: [],
-        lostBatchAlerts: [],
         pendingReturnIds: [],
         usage: null,
         ...overrides,
@@ -147,13 +139,11 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     });
 
     expect(mocks.fetchMock.mock.calls.length).toBe(callsAfterMount);
-    expect(getBatchRecommendations).not.toHaveBeenCalled();
-    expect(getLostBatchAlerts).not.toHaveBeenCalled();
     expect(getPendingReturnOrderIds).not.toHaveBeenCalled();
     expect(getOrdersForOwner).not.toHaveBeenCalled();
   });
 
-  it('refreshes orders and all advisories via GET endpoints when the tab becomes visible again', async () => {
+  it('refreshes orders via the GET snapshot when the tab becomes visible again', async () => {
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
 
     render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
@@ -169,8 +159,6 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     });
 
     expect(callsFor('/api/admin/dashboard-snapshot').length).toBe(1);
-    expect(getBatchRecommendations).not.toHaveBeenCalled();
-    expect(getLostBatchAlerts).not.toHaveBeenCalled();
     expect(getPendingReturnOrderIds).not.toHaveBeenCalled();
   });
 
@@ -468,7 +456,7 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
       if (isSnapshotUrl(url)) {
         return emptyOk({
           pendingReturnIds: [staleOrderRow.id],
-          failed: { recommendations: 'Recommendations unavailable' },
+          failed: { usage: 'Usage unavailable' },
         });
       }
       return emptyOk();
@@ -548,4 +536,59 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     expect(screen.getByText('Dispatch')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Dispatch$/i })).not.toBeInTheDocument();
   });
+
+  it('optimistically dispatches only the selected batched parcel and leaves its sibling ready', async () => {
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    const parcelA = {
+      ...staleOrderRow,
+      id: '00000000-0000-0000-0000-000000000011',
+      friendly_id: '#2001',
+      customer_name: 'Batch Parcel A',
+      order_status: 'ready',
+      batch_id: 'batch-owner-1',
+      batch_index: 1,
+      manual_dispatch: false,
+      pickup_otp_verified_at: null,
+      rider_started_at: null,
+    } as unknown as OrderRow;
+    const parcelB = {
+      ...staleOrderRow,
+      id: '00000000-0000-0000-0000-000000000012',
+      friendly_id: '#2002',
+      customer_name: 'Batch Parcel B',
+      order_status: 'ready',
+      batch_id: 'batch-owner-1',
+      batch_index: 2,
+      manual_dispatch: false,
+      pickup_otp_verified_at: null,
+      rider_started_at: null,
+    } as unknown as OrderRow;
+    vi.mocked(dispatchOrder).mockResolvedValueOnce({
+      success: true,
+      dispatchedVia: 'rider',
+    } as never);
+
+    render(
+      <OwnerDashboardClient
+        initialOrders={[toOrderRecord(parcelA), toOrderRecord(parcelB)]}
+        initialOnlineStatus={true}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const dispatchButtons = screen.getAllByRole('button', { name: /^Dispatch$/i });
+    expect(dispatchButtons).toHaveLength(2);
+    await act(async () => {
+      fireEvent.click(dispatchButtons[0]);
+      await Promise.resolve();
+    });
+
+    expect(vi.mocked(dispatchOrder)).toHaveBeenCalledWith(parcelA.id);
+    const remainingDispatch = screen.getAllByRole('button', { name: /^Dispatch$/i });
+    expect(remainingDispatch).toHaveLength(1);
+    expect(screen.getByText('Batch Parcel B')).toBeInTheDocument();
+  });
+
 });

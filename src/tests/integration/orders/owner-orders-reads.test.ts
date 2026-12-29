@@ -65,8 +65,6 @@ async function seedPendingReturn(orderId: string, riderId: string): Promise<void
 function emptySnapshotOptions() {
   return {
     includeOrders: false,
-    includeRecommendations: false,
-    includeLostBatchAlerts: false,
     includePendingReturns: false,
     includeUsage: false,
   } as const;

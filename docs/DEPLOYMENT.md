@@ -62,7 +62,7 @@ rotating one requires a new build. Server secrets must never use the
 1. Create the project and note `<PROJECT-REF>` and the database password; keep the
    hosted Postgres major version aligned with `major_version = 17` in
    [`supabase/config.toml`](../supabase/config.toml).
-2. Run `npx supabase link --project-ref <PROJECT-REF>`, then `npx supabase db push`; migrations are canonical and forward-only, so never edit an applied one.
+2. Run `npx supabase link --project-ref <PROJECT-REF>`. Migrations are canonical and forward-only, so never edit an applied one. `supabase db push` orders by filename and would apply the Spec #208 destructive contract `20261228000006_retire_superseded_batch_rpcs.sql` before later additive migrations (`20261228120000`, `20261228130000`, `20261229000000`); for any target that includes that contract, apply additive migrations first with the repo runner (a default run skips the destructive entry) and apply the contract only via the destructive approval path below — do not use `supabase db push` for it.
 3. Seed generic categories/items from [`supabase/seed.sql`](../supabase/seed.sql) via `supabase db reset` locally, or manually in the hosted SQL editor.
 4. Apply per-clone data with [`docs/clone-config.sql`](clone-config.sql): coordinates
    (`app_settings.id = '1'`), delivery settings (`app_settings.id = 'global'`), the local
@@ -78,8 +78,29 @@ rotating one requires a new build. Server secrets must never use the
 7. Verify RLS and server-only key use; e.g.
    [`20261023000003_cron_heartbeats.sql`](../supabase/migrations/20261023000003_cron_heartbeats.sql)
    grants `cron_heartbeats` only to `service_role`.
-8. Prefer `supabase db push`. [`scripts/apply_migrations.mjs`](../scripts/apply_migrations.mjs)
-   is a legacy fixed-list path with a seeded coordinate row; it can miss newer migrations.
+8. Prefer `supabase db push` for additive migrations. Destructive contract
+   migrations must use the runner opt-in path below, never `supabase db push`.
+   [`scripts/apply_migrations.mjs`](../scripts/apply_migrations.mjs) is a
+   fixed-list path with a seeded coordinate row.
+
+### Destructive contract migrations
+
+Expand/contract changes ship additive migrations first, deploy all application
+instances, re-check live dependencies, and only then drop superseded database
+functions after a verified backup and explicit operator approval. Never run a
+destructive contract migration automatically or as part of an additive deploy.
+The Spec #208 batch RPC retirement
+(`20261228000006_retire_superseded_batch_rpcs.sql`) follows the documented
+order, dependency queries, approval gate, and post-drop smoke checks in
+[`docs/plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md`](plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md).
+Apply that contract only through the repository runner with
+`APPLY_DESTRUCTIVE_MIGRATIONS=1 node scripts/apply_migrations.mjs` after the
+runbook's backup and explicit approval. Do not use `supabase db push` or other
+version-ordered tooling for it: its filename `20261228000006` sorts before
+later additive migrations (`20261228120000`, `20261228130000`,
+`20261229000000`), so version ordering would drop legacy RPCs before the
+additive hardening. The runner honors its explicit allowlist order (contract
+last) and skips destructive entries on default runs.
 
 ## Vercel deploy
 

@@ -9,12 +9,10 @@ import {
   AlertTriangle,
   Bike,
   MapPin,
-  Zap,
   User,
   ChevronDown,
 } from 'lucide-react';
 import type { OrderRecord } from '@/types/orders';
-import type { BatchRecommendationResult, LostBatchAlert } from '@/app/actions/ownerActions';
 import PrepTimer from './PrepTimer';
 import RiderPanel from './RiderPanel';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
@@ -39,12 +37,7 @@ interface OrderCardProps {
   onBookRapido?: (orderId: string) => Promise<RapidoActionResult>;
   onUnbookRapido?: (orderId: string) => Promise<RapidoActionResult>;
   onCancelOrder?: (orderId: string, reason: string) => Promise<OwnerCancelResult>;
-  recommendation?: BatchRecommendationResult | null;
-  anchorFriendlyId?: string;
-  onCombine?: (orderAId: string, orderBId: string) => void;
-  combinedRiderName?: string | null;
-  mergeAlert?: LostBatchAlert | null;
-  onMerge?: (orderAId: string, orderBId: string) => void;
+  batchStopCount?: number;
   dispatchError?: string | null;
   onPrintBill?: (id: string) => void;
   onPrintKot?: (id: string) => void;
@@ -115,18 +108,11 @@ function OrderCardInner({
   onBookRapido,
   onUnbookRapido,
   onCancelOrder,
-  recommendation,
-  anchorFriendlyId,
-  onCombine,
-  combinedRiderName,
-  mergeAlert,
-  onMerge,
+  batchStopCount,
   dispatchError,
   onPrintBill,
   onPrintKot,
 }: OrderCardProps) {
-  const [recDismissed, setRecDismissed] = useState(false);
-  const [mergeDismissed, setMergeDismissed] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
@@ -165,22 +151,12 @@ function OrderCardInner({
     order.order_status === 'ready';
   const canCancel = !!onCancelOrder && statusAllowsCancel && !order.delivered_at;
 
-  const showRecommend =
-    order.order_status === 'ready' &&
-    !order.rider_id &&
-    !order.batch_id &&
-    recommendation &&
-    onCombine &&
-    !recDismissed;
   const showCombined =
     order.order_status === 'ready' &&
     order.batch_id &&
     order.rider_id;
-  const showMerge =
-    mergeAlert &&
-    onMerge &&
-    !mergeDismissed &&
-    !order.batch_id;
+  const batchStopIndex = order.batch_index ?? 1;
+  const batchStopTotal = batchStopCount ?? 2;
 
   const hasFooterActions =
     (order.order_status === 'confirmed' && (!!onAccept || !!onPrintKot)) ||
@@ -419,6 +395,17 @@ function OrderCardInner({
           </div>
         )}
 
+        {order.order_status === 'preparing' && order.pickup_issue_at && (
+          <div
+            data-testid="pickup-issue-label"
+            role="status"
+            className="rounded-lg border border-amber-200 bg-amber-50 p-3 flex items-center gap-2 text-xs font-semibold text-amber-800"
+          >
+            <AlertTriangle size={15} className="shrink-0" />
+            <span>Pickup issue — confirm readiness</span>
+          </div>
+        )}
+
         {/* Inline dispatch failure (replaces alert() — visible on a busy screen) */}
         {dispatchError && (
           <div className="rounded-xl border border-order-danger-border bg-order-pill-unassigned-bg/50 p-3">
@@ -426,70 +413,11 @@ function OrderCardInner({
           </div>
         )}
 
-        {/* Batch recommend block */}
-        {showRecommend && recommendation && onCombine && (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 space-y-2">
-            <p className="text-xs font-semibold text-amber-800 flex items-center gap-1.5">
-              <Zap size={13} className="shrink-0" />
-              <span>
-                RECOMMEND: Batch onto {recommendation.riderName || 'Rider'}&apos;s trip (Order A{' '}
-                {anchorFriendlyId
-                  ? formatFriendlyId(anchorFriendlyId, recommendation.orderAId)
-                  : formatFriendlyId(null, recommendation.orderAId)}
-                )
-              </span>
-            </p>
-            <p className="text-[11px] font-bold text-amber-700">1 rider · 1 trip · 2 stops</p>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => onCombine(recommendation.orderAId, recommendation.orderBId)}
-                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-semibold transition-colors"
-              >
-                <CheckCircle2 size={14} /> Combine with {recommendation.riderName || 'Rider'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setRecDismissed(true)}
-                className="px-3 py-2 bg-order-surface text-amber-700 rounded-xl border border-amber-200 hover:bg-amber-100 text-xs font-semibold transition-colors"
-              >
-                Assign solo
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Post-hoc merge banner */}
-        {showMerge && (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 space-y-2">
-            <p className="text-xs font-bold text-emerald-700">
-              {`Solo ₹${mergeAlert.soloA}+₹${mergeAlert.soloB} → Trip ₹${mergeAlert.tripEarning}`}
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => onMerge(mergeAlert.orderAId, mergeAlert.orderBId)}
-                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-semibold transition-colors"
-              >
-                <CheckCircle2 size={14} /> Merge into 1 trip
-              </button>
-              <button
-                type="button"
-                onClick={() => setMergeDismissed(true)}
-                className="px-3 py-2 bg-order-surface text-emerald-700 rounded-xl border border-emerald-200 hover:bg-emerald-100 text-xs font-semibold transition-colors"
-              >
-                Not now
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Just-combined banner */}
         {showCombined && (
           <div className="rounded-xl border border-blue-200 bg-blue-50 p-3">
             <p className="text-xs font-semibold text-blue-800">
-              Combined{combinedRiderName ? ` with ${combinedRiderName}` : ''} · Stop 2 of 2 — tap
-              Dispatch
+              {`Combined · Stop ${batchStopIndex} of ${batchStopTotal} — tap Dispatch`}
             </p>
           </div>
         )}

@@ -32,8 +32,6 @@ function trackDashboardRequests(page: Page) {
       recorded.snapshotGets.push(response.url());
     } else if (
       pathname === '/api/admin/orders' ||
-      pathname === '/api/admin/batch-recommendations' ||
-      pathname === '/api/admin/lost-batch-alerts' ||
       pathname === '/api/admin/pending-returns'
     ) {
       recorded.legacyAdvisoryGets.push(pathname);

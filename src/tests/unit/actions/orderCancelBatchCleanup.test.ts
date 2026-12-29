@@ -103,13 +103,14 @@ function orderSnapshot(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function updatedRow() {
+function updatedRow(overrides: Record<string, unknown> = {}) {
   return {
     id: ORDER_ID,
     order_status: 'cancelled',
     cancelled_by: 'customer',
     payment_status: 'pending',
     razorpay_payment_id: null,
+    ...overrides,
   };
 }
 
@@ -148,10 +149,33 @@ describe('cancelOrder batch dissolution contract (BF-01)', () => {
     expect(mocks.mockDissolve).not.toHaveBeenCalled();
   });
 
+  it('releases the batch attached by the guarded update when acceptance raced the cancel', async () => {
+    mocks.mockSingle
+      .mockResolvedValueOnce({ data: orderSnapshot({ batch_id: null }), error: null })
+      .mockResolvedValueOnce({ data: updatedRow({ batch_id: BATCH_ID }), error: null });
+
+    const result = await cancelOrder(ORDER_ID, 'Changed my mind');
+
+    expect(result.success).toBe(true);
+    expect(mocks.mockDissolve).toHaveBeenCalledTimes(1);
+    expect(mocks.mockDissolve).toHaveBeenCalledWith(ORDER_ID, BATCH_ID);
+  });
+
+  it('skips cleanup when the authoritative updated row already has no batch', async () => {
+    mocks.mockSingle
+      .mockResolvedValueOnce({ data: orderSnapshot(), error: null })
+      .mockResolvedValueOnce({ data: updatedRow({ batch_id: null }), error: null });
+
+    const result = await cancelOrder(ORDER_ID, 'Changed my mind');
+
+    expect(result.success).toBe(true);
+    expect(mocks.mockDissolve).not.toHaveBeenCalled();
+  });
+
   it('still cancels, with a human warning, when dissolution fails (never raw RPC text)', async () => {
     mocks.mockDissolve.mockResolvedValueOnce({
       success: false,
-      error: 'dissolve_batch: batch already dispatched',
+      error: 'cancel_order_batch_cleanup_v2: batch already dispatched',
     });
     mocks.mockSingle
       .mockResolvedValueOnce({ data: orderSnapshot(), error: null })
@@ -161,6 +185,6 @@ describe('cancelOrder batch dissolution contract (BF-01)', () => {
 
     expect(result.success).toBe(true);
     expect(result.warning).toBeTruthy();
-    expect(result.warning).not.toMatch(/dissolve_batch|rider [0-9a-f-]{36}/i);
+    expect(result.warning).not.toMatch(/cancel_order_batch_cleanup_v2|rider [0-9a-f-]{36}/i);
   });
 });
