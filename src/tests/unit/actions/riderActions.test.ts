@@ -282,6 +282,16 @@ describe('riderActions', () => {
     }),
   };
 
+  const firstStopQuery = (rows: unknown, error: unknown = null) => ({
+    select: () => ({
+      eq: () => ({
+        eq: () => ({
+          limit: () => Promise.resolve({ data: rows, error }),
+        }),
+      }),
+    }),
+  });
+
   const STALE_LOCATION_AGE_MS = 2 * 60 * 60 * 1000;
 
   const mockStaleRiderLocationQuery = {
@@ -1616,18 +1626,7 @@ describe('riderActions', () => {
       });
       mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
       // first stop not delivered
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            eq: () => ({
-              single: () => Promise.resolve({
-                data: { order_status: 'out_for_delivery' },
-                error: null,
-              }),
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(firstStopQuery([{ order_status: 'out_for_delivery' }]));
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
 
       const result = await markOrderAsDeliveredRider('valid_token', orderId2, VALID_RIDER_ID);
@@ -1651,18 +1650,7 @@ describe('riderActions', () => {
         }),
       });
       mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            eq: () => ({
-              single: () => Promise.resolve({
-                data: { order_status: 'delivered' },
-                error: null,
-              }),
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(firstStopQuery([{ order_status: 'delivered' }]));
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
 
       const result = await markOrderAsDeliveredRider('valid_token', orderId2, VALID_RIDER_ID);
@@ -1689,18 +1677,7 @@ describe('riderActions', () => {
         }),
       });
       mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            eq: () => ({
-              single: () => Promise.resolve({
-                data: { order_status: 'cancelled' },
-                error: null,
-              }),
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(firstStopQuery([{ order_status: 'cancelled' }]));
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
 
       const result = await markOrderAsDeliveredRider('valid_token', orderId2, VALID_RIDER_ID);
@@ -1727,18 +1704,7 @@ describe('riderActions', () => {
         }),
       });
       mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            eq: () => ({
-              single: () => Promise.resolve({
-                data: null,
-                error: { message: 'no rows', code: 'PGRST116' },
-              }),
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(firstStopQuery([]));
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
 
       const result = await markOrderAsDeliveredRider('valid_token', orderId2, VALID_RIDER_ID);
@@ -1765,18 +1731,33 @@ describe('riderActions', () => {
         }),
       });
       mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
+      mocks.mockFrom.mockReturnValueOnce(firstStopQuery(null, { message: 'timeout', code: '57014' }));
+
+      const result = await markOrderAsDeliveredRider('valid_token', orderId2, VALID_RIDER_ID);
+
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/could not verify batch delivery order/i);
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('refuses stop 2 delivery when duplicate stop 1 rows exist', async () => {
+      const orderId2 = '22222222-2222-3333-4444-555555555555';
+      const batchId = 'b1-aaaa-bbbb-cccc-dddddddddddd';
       mocks.mockFrom.mockReturnValueOnce({
         select: () => ({
           eq: () => ({
-            eq: () => ({
-              single: () => Promise.resolve({
-                data: null,
-                error: { message: 'timeout', code: '57014' },
-              }),
+            single: () => Promise.resolve({
+              data: { rider_id: VALID_RIDER_ID, order_status: 'out_for_delivery', rider_earning: 60, batch_id: batchId, batch_index: 2, lat: 24.79, lng: 85.01, pickup_otp_verified_at: '2026-10-19T10:00:00.000Z' },
+              error: null,
             }),
           }),
         }),
       });
+      mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
+      mocks.mockFrom.mockReturnValueOnce(firstStopQuery([
+        { order_status: 'delivered' },
+        { order_status: 'delivered' },
+      ]));
 
       const result = await markOrderAsDeliveredRider('valid_token', orderId2, VALID_RIDER_ID);
 

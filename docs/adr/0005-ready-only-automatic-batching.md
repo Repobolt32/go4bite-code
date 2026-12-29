@@ -202,8 +202,13 @@ The contract migration is
 expand/contract order, read-only dependency re-check, backup/approval gate, and
 post-drop smoke checks are documented in
 [`docs/plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md`](../plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md).
-The migration is prepared but not applied automatically or to production by
-the Spec #208 implementation work.
+Apply it only through the repository runner with
+`APPLY_DESTRUCTIVE_MIGRATIONS=1 node scripts/apply_migrations.mjs`, never
+`supabase db push` or other version-ordered tooling: its filename
+`20261228000006` sorts before later additive migrations (`20261228120000`,
+`20261228130000`, `20261229000000`), and the runner keeps it last and skips it
+on default runs. The migration is prepared but not applied automatically or to
+production by the Spec #208 implementation work.
 
 ## Consequences
 

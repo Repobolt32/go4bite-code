@@ -1,6 +1,6 @@
 # Spec #208 — Batch RPC expand/contract deployment runbook
 
-Date: 2026-12-28
+Date: 2026-12-28 (refreshed 2026-12-29 after final review hardening)
 Ticket: #216 (retire superseded batch RPCs)
 Contract migration: `supabase/migrations/20261228000006_retire_superseded_batch_rpcs.sql`
 Status: migration prepared and verified in a rolled-back transaction only;
@@ -20,16 +20,17 @@ confirmation for the target environment.
 ## Step 1 — Apply additive migrations
 
 Apply all Spec #208 additive migrations for the target environment (in order;
-they are already recorded on the hosted test DB as of 2026-12-28):
+they are already recorded on the hosted test DB as of 2026-12-29):
 
 1. `20261228000000_per_parcel_pickup_dispatch.sql`
 2. `20261228000001_automatic_batch_acceptance.sql`
 3. `20261228000002_pickup_issue_recovery.sql`
 4. `20261228000003_post_pickup_separation.sql`
 5. `20261228000004_batch_safe_cancellation.sql`
-6. `20261228000005_legacy_invalid_batch_normalization.sql`
-7. `20261228120000_automatic_batch_acceptance_hardening.sql`
+6. `20261228120000_automatic_batch_acceptance_hardening.sql`
+7. `20261228000005_legacy_invalid_batch_normalization.sql`
 8. `20261228130000_survivor_metrics_hardening.sql`
+9. `20261229000000_review_214_215_hardening.sql`
 
 Confirm the legacy functions still exist during this window (the new app and
 old app compatibility both depend on keeping them callable until Step 5):
@@ -44,8 +45,10 @@ old app compatibility both depend on keeping them callable until Step 5):
   `public.cancel_order_batch_cleanup`
 
 `scripts/apply_migrations.mjs` lists the additive files and the contract file
-after `20261228130000`; do not run that runner against a target until its
-destructive entry is approved.
+after `20261229000000`. A default runner invocation applies only additive
+migrations and skips the destructive entry with a warning; the destructive
+entry additionally requires `APPLY_DESTRUCTIVE_MIGRATIONS=1` and must not be
+run until Step 4 approval.
 
 ## Step 2 — Deploy all new application instances
 
@@ -152,26 +155,94 @@ WHERE n.nspname = 'public'
 ORDER BY p.proname;
 ```
 
-And re-run the repository/build reference grep (expected to show only
-historical migrations/tests or `DROP` cleanup statements, never callers):
+Also check `pg_depend` for any reverse dependencies recorded on the eight
+target functions (expected zero rows; CASCADE drops are not used):
+
+```sql
+WITH targets(name) AS (
+  VALUES
+    ('join_batch'), ('join_batch_held_pair'), ('verify_pickup_code'),
+    ('dispatch_pickup_order'), ('dissolve_batch'),
+    ('accept_second_order_batch'), ('report_pickup_issue'),
+    ('cancel_order_batch_cleanup')
+)
+SELECT t.name AS target_function,
+       p.oid::regprocedure::text AS target_signature,
+       d.deptype,
+       d.classid::regclass::text AS dependent_catalog,
+       CASE d.classid
+         WHEN 'pg_proc'::regclass THEN (
+           SELECT pn.nspname || '.' || dp.proname || '(' ||
+                  pg_get_function_identity_arguments(dp.oid) || ')'
+           FROM pg_proc dp
+           JOIN pg_namespace pn ON pn.oid = dp.pronamespace
+           WHERE dp.oid = d.objid
+         )
+         WHEN 'pg_class'::regclass THEN (
+           SELECT cn.nspname || '.' || dc.relname
+           FROM pg_class dc
+           JOIN pg_namespace cn ON cn.oid = dc.relnamespace
+           WHERE dc.oid = d.objid
+         )
+         WHEN 'pg_type'::regclass THEN (
+           SELECT tn.nspname || '.' || dt.typname
+           FROM pg_type dt
+           JOIN pg_namespace tn ON tn.oid = dt.typnamespace
+           WHERE dt.oid = d.objid
+         )
+         WHEN 'pg_trigger'::regclass THEN (
+           SELECT dtg.tgname FROM pg_trigger dtg WHERE dtg.oid = d.objid
+         )
+         WHEN 'pg_constraint'::regclass THEN (
+           SELECT dcon.conname FROM pg_constraint dcon WHERE dcon.oid = d.objid
+         )
+         WHEN 'pg_attrdef'::regclass THEN (
+           SELECT dcl.relname || '.' || dad.adnum::text
+           FROM pg_attrdef dad
+           JOIN pg_class dcl ON dcl.oid = dad.adrelid
+           WHERE dad.oid = d.objid
+         )
+         ELSE d.objid::text
+       END AS dependent_object
+FROM pg_depend d
+JOIN pg_proc p ON p.oid = d.refobjid
+JOIN pg_namespace n ON n.oid = p.pronamespace
+JOIN targets t ON t.name = p.proname
+WHERE d.refclassid = 'pg_proc'::regclass
+  AND n.nspname = 'public'
+ORDER BY 1, 2, 3, 4, 5;
+```
+
+And re-run the repository/build reference grep over active source only
+(`src` and `scripts`, excluding `*.sql` and the historical migration-source
+tests under `src/tests/unit/migrations`). Expected hits are only the negative
+route/delivery assertions in unit tests and the pre-existing 11-arg `DROP
+FUNCTION IF EXISTS` cleanup lines in `scripts/apply_migrations.mjs`:
 
 ```bash
-grep -rn --exclude-dir=node_modules --exclude-dir=.git --exclude='*.sql' \
-  -E '\b(join_batch|join_batch_held_pair|verify_pickup_code|dispatch_pickup_order|dissolve_batch)\b' \
-  src scripts docs
+grep -rnwE \
+  --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next \
+  --exclude-dir=migrations --exclude='*.sql' \
+  '(join_batch|join_batch_held_pair|verify_pickup_code|dispatch_pickup_order|dissolve_batch|accept_second_order_batch|report_pickup_issue|cancel_order_batch_cleanup)' \
+  src scripts
 ```
 
 Do not proceed if any live routine body (outside comments), trigger, view,
-policy, constraint, default, grant, or application/build caller still
-references a dropped function.
+policy, constraint, default, `pg_depend` dependency, grant, or application/build
+caller still references a dropped function.
 
-### Dependency-check evidence recorded 2026-12-28
+### Dependency-check evidence recorded 2026-12-28 (live ledger/functions/`pg_depend` re-checked 2026-12-29)
 
 Checked against the hosted test database via `SUPABASE_DB_URL` (read-only
 queries; no state changed):
 
 - All eight target functions existed with the exact live signatures listed in
-  the contract migration; `pg_depend` returned no reverse dependencies.
+  the contract migration; the `pg_depend` reverse-dependency query returned no
+  rows.
+- Hosted `supabase_migrations.schema_migrations` includes additive migrations
+  through `20261229000000_review_214_215_hardening.sql`; contract version
+  `20261228000006` is **not** recorded and all eight legacy functions still
+  exist.
 - Routine bodies (comment-stripped), triggers (only
   `orders.trg_reject_offline_batch_assign` -> `reject_offline_batch_assign`,
   which is retained), views/matviews, rules/policies, constraints, and column
@@ -179,13 +250,13 @@ queries; no state changed):
 - Function ACLs for all eight targets were only `postgres` and `service_role`.
 - Repository references cleaned: `src/types/database.types.ts` entries removed;
   test support helpers seed batch rows directly; integration tests adapted to
-  current RPCs; active docs/comments updated. Remaining matches are historical
-  migration SQL, migration-source unit tests, historical plan/research/spec
-  docs, and non-calling `DROP FUNCTION IF EXISTS` lines in
+  current RPCs; active docs/comments updated. Under the active-source grep
+  above, remaining matches are only negative unit-test assertions for retired
+  names and non-calling historical `DROP FUNCTION IF EXISTS` lines in
   `scripts/apply_migrations.mjs`.
-- Contract migration `20261228000006_retire_superseded_batch_rpcs.sql` was
-  executed inside a single `BEGIN; ... ROLLBACK;` transaction on the hosted
-  test DB: all eight functions were absent inside the transaction, all retained
+- On 2026-12-28, contract migration
+  `20261228000006_retire_superseded_batch_rpcs.sql` was executed inside a
+  single `BEGIN; ... ROLLBACK;` transaction on the hosted test DB: all eight functions were absent inside the transaction, all retained
   current functions were present, retained routine bodies (comment-stripped)
   and triggers/views/policies/constraints/defaults had zero references to the
   dropped names, and after `ROLLBACK` all eight functions were present again.
@@ -203,8 +274,27 @@ queries; no state changed):
 ## Step 5 — Apply the destructive contract migration
 
 Apply `supabase/migrations/20261228000006_retire_superseded_batch_rpcs.sql`
-through the normal migration path (Supabase CLI/`db push` or the repo runner)
-so `supabase_migrations.schema_migrations` records version `20261228000006`.
+**only** through the repository runner with the destructive opt-in enabled,
+after Step 4 backup and explicit approval:
+
+```bash
+APPLY_DESTRUCTIVE_MIGRATIONS=1 node scripts/apply_migrations.mjs
+```
+
+The runner applies its explicit allowlist order with the contract entry last
+(enforced by `src/tests/unit/migrations/runnerCoverage.test.ts`) and records
+version `20261228000006` in `supabase_migrations.schema_migrations`. A default
+`node scripts/apply_migrations.mjs` run skips the destructive entry with a
+warning.
+
+Do **not** apply this contract migration with `supabase db push` or any other
+version/filename-ordered migration tool: its filename `20261228000006` sorts
+before the later additive migrations (`20261228120000`, `20261228130000`,
+`20261229000000`), and on hosted its version is older than the latest recorded
+migration. Version-ordered tooling could apply the destructive drop before the
+additive hardening migrations or reject it as out of order, inverting the
+documented expand/contract order.
+
 It drops exactly these functions with `DROP FUNCTION IF EXISTS` and exact live
 argument types:
 
