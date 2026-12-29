@@ -414,14 +414,14 @@ describe('dissolveBatchForOrder', () => {
       member({ order_status: 'ready', distance_km: 2 }),
     ]);
     mocks.mockRpc.mockResolvedValue({
-      error: { message: 'cancel_order_batch_cleanup: connection reset' },
+      error: { message: 'cancel_order_batch_cleanup_v2: connection reset' },
     });
 
     const result = await dissolveBatchForOrder(ORDER_ID, BATCH_ID);
 
     expect(result.success).toBe(false);
     expect(result.error).toBeTruthy();
-    expect(result.error).not.toMatch(/cancel_order_batch_cleanup|connection reset/);
+    expect(result.error).not.toMatch(/cancel_order_batch_cleanup_v2|connection reset/);
   });
 
   it('maps a member-lookup failure to a human error', async () => {

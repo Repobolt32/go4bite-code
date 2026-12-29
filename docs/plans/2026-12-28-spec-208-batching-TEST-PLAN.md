@@ -41,7 +41,7 @@ Payout rules are read from existing pricing helpers/columns:
 3. **Per-ticket hosted-DB integration**: `npx vitest run --config vitest.integration.config.ts <target-files>`.
    - Pass: assertions on persisted rows (batch membership, stop order, pickup codes, `pickup_issue_at`, payouts, rejections, delivery credit) and refusal results match tickets.
 4. **Spec gate**: `npm run verify:spec` + targeted integration suites + `npm run test:e2e:smoke` where runtime UI changed (batch/dispatch/rider terminal flows).
-5. **#216 contract migration**: dependency re-check documented; destructive drop migration file created and documented, **not applied** to hosted DB/production without explicit user confirmation.
+5. **#216 contract migration**: dependency re-check documented; destructive drop migration file created and documented, **not applied** to hosted DB/production without explicit user confirmation. Deployment order and evidence: [`2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md`](2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md).
 
 ## Write risk
 

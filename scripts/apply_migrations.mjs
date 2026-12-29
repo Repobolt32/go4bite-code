@@ -147,6 +147,11 @@ async function main() {
   'supabase/migrations/20261228120000_automatic_batch_acceptance_hardening.sql',
   'supabase/migrations/20261228000005_legacy_invalid_batch_normalization.sql',
   'supabase/migrations/20261228130000_survivor_metrics_hardening.sql',
+  // Destructive contract migration (Spec #208 ticket #216): apply only after
+  // additive migrations, full app deploy, clean live dependency re-check,
+  // backup, and explicit user approval. See
+  // docs/plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md.
+  'supabase/migrations/20261228000006_retire_superseded_batch_rpcs.sql',
 ];
 
   // CREATE OR REPLACE cannot change a return type, so 20260919000009 needs the

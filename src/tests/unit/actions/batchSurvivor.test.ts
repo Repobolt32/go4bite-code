@@ -90,7 +90,7 @@ function softDeleteChain() {
   };
 }
 
-describe('HUNT-006 — batched order cancel/delete goes through dissolve_batch', () => {
+describe('HUNT-006 — batched order cancel/delete goes through batch cleanup', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true });
@@ -180,7 +180,7 @@ describe('HUNT-006 — batched order cancel/delete goes through dissolve_batch',
 
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/batch cleanup failed/i);
-    expect(result.error).not.toMatch(/dissolve_batch/);
+    expect(result.error).not.toMatch(/cancel_order_batch_cleanup_v2/);
   });
 
   it('deleteOrder: delegates the batched soft-deleted order to dissolveBatchForOrder', async () => {
