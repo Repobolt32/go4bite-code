@@ -13,6 +13,7 @@ import {
   deleteRider,
   getOrder,
   resolveRestaurantId,
+  seedBatch,
   seedOrder,
   supabaseAdmin,
   uniquePhone,
@@ -263,5 +264,55 @@ describe('rider pickup + delivery handover proof (real actions, RPCs and DB)', (
     const delivered = await markOrderAsDeliveredRider(token, id, rider.id, deliveryCode);
     expect(delivered.success, delivered.success ? '' : delivered.error).toBe(true);
     expect((await getOrder(id)).order_status).toBe('delivered');
+  });
+
+  it('refuses stop-2 delivery when duplicate stop-1 rows share the batch index', async () => {
+    const rider = await newRider({ lat: DELIVERY_LAT, lng: DELIVERY_LNG });
+    const token = await mintRiderToken(rider);
+    const stop1 = await newReadyOrder(rider.id, {
+      orderStatus: 'out_for_delivery',
+      pickupOtpVerifiedAt: new Date().toISOString(),
+    });
+    const stop2 = await newReadyOrder(rider.id, {
+      orderStatus: 'out_for_delivery',
+      pickupOtpVerifiedAt: new Date().toISOString(),
+    });
+    const duplicateStop1 = await newReadyOrder(rider.id, {
+      orderStatus: 'delivered',
+      deliveredAt: new Date().toISOString(),
+      pickupOtpVerifiedAt: new Date().toISOString(),
+    });
+    const batchId = await seedBatch({
+      orderAId: stop1.id,
+      orderBId: stop2.id,
+      riderId: rider.id,
+      riderPhone: rider.phone,
+      earningA: RIDER_EARNING,
+      earningB: RIDER_EARNING,
+    });
+    const { error: duplicateError } = await supabaseAdmin
+      .from('orders')
+      .update({ batch_id: batchId, batch_index: 1 })
+      .eq('id', duplicateStop1.id);
+    if (duplicateError) {
+      throw new Error(`[integration] attach duplicate stop 1: ${duplicateError.message}`);
+    }
+
+    const stop1Rows = await supabaseAdmin
+      .from('orders')
+      .select('id')
+      .eq('batch_id', batchId)
+      .eq('batch_index', 1);
+    expect(stop1Rows.error).toBeNull();
+    expect(stop1Rows.data ?? []).toHaveLength(2);
+
+    const result = await markOrderAsDeliveredRider(token, stop2.id, rider.id);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toMatch(/could not verify batch delivery order/i);
+    }
+    const after = await getOrder(stop2.id);
+    expect(after.order_status).toBe('out_for_delivery');
+    expect(after.delivered_at).toBeNull();
   });
 });

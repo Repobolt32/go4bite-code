@@ -1855,6 +1855,18 @@ describe('ownerActions', () => {
       return { select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue(eqChain) }) };
     }
 
+    function firstStopQuery(rows: unknown, err: unknown = null) {
+      return {
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              limit: async () => ({ data: rows, error: err }),
+            }),
+          }),
+        }),
+      } as unknown as ReturnType<typeof mocks.mockFrom>;
+    }
+
     it('requires an admin session', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
       const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
@@ -1941,7 +1953,7 @@ describe('ownerActions', () => {
     it('batch stop-2 cannot override before stop 1 is delivered', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
       mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, batch_id: 'b1', batch_index: 2 }));
-      mocks.mockFrom.mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: { order_status: 'out_for_delivery' }, error: null }) }) }) }) as unknown as ReturnType<typeof mocks.mockFrom> });
+      mocks.mockFrom.mockReturnValueOnce(firstStopQuery([{ order_status: 'out_for_delivery' }]));
       const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
       expect(result.success).toBe(false);
       expect(result.error).toBe('Batch: deliver stop 1 first');
@@ -1951,7 +1963,7 @@ describe('ownerActions', () => {
     it('batch stop-2 can override when stop 1 is cancelled', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
       mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, batch_id: 'b1', batch_index: 2 }));
-      mocks.mockFrom.mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: { order_status: 'cancelled' }, error: null }) }) }) }) as unknown as ReturnType<typeof mocks.mockFrom> });
+      mocks.mockFrom.mockReturnValueOnce(firstStopQuery([{ order_status: 'cancelled' }]));
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
       const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
       expect(result.success).toBe(true);
@@ -1961,7 +1973,7 @@ describe('ownerActions', () => {
     it('batch stop-2 can override when the stop 1 sibling is missing', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
       mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, batch_id: 'b1', batch_index: 2 }));
-      mocks.mockFrom.mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: null, error: { message: 'no rows', code: 'PGRST116' } }) }) }) }) as unknown as ReturnType<typeof mocks.mockFrom> });
+      mocks.mockFrom.mockReturnValueOnce(firstStopQuery([]));
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
       const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
       expect(result.success).toBe(true);
@@ -1971,7 +1983,20 @@ describe('ownerActions', () => {
     it('batch stop-2 refuses override when the stop 1 lookup errors', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
       mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, batch_id: 'b1', batch_index: 2 }));
-      mocks.mockFrom.mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: null, error: { message: 'timeout', code: '57014' } }) }) }) }) as unknown as ReturnType<typeof mocks.mockFrom> });
+      mocks.mockFrom.mockReturnValueOnce(firstStopQuery(null, { message: 'timeout', code: '57014' }));
+      const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/could not verify batch delivery order/i);
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('batch stop-2 refuses override when duplicate stop 1 rows exist', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
+      mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, batch_id: 'b1', batch_index: 2 }));
+      mocks.mockFrom.mockReturnValueOnce(firstStopQuery([
+        { order_status: 'delivered' },
+        { order_status: 'delivered' },
+      ]));
       const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/could not verify batch delivery order/i);

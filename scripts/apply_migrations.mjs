@@ -2,43 +2,31 @@ import pg from 'pg';
 import * as dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 
-dotenv.config();
+// Destructive contract migrations are never applied by a default run. They
+// require explicit opt-in after additive migrations, full app deploy, a clean
+// live dependency re-check, backup, and explicit user approval. See
+// docs/plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md.
+export const DESTRUCTIVE_MIGRATIONS = new Set([
+  'supabase/migrations/20261228000006_retire_superseded_batch_rpcs.sql',
+]);
 
-const rawUrl = process.env.SUPABASE_DB_URL;
-if (!rawUrl) {
-  console.error('SUPABASE_DB_URL is missing in .env');
-  process.exit(1);
+export function planMigrations(files, recordedVersions, { allowDestructive = false } = {}) {
+  return files.map((relPath) => {
+    const fileName = path.basename(relPath);
+    const version = fileName.split('_')[0];
+    if (recordedVersions.has(version)) {
+      return { relPath, version, action: 'skip-recorded' };
+    }
+    if (DESTRUCTIVE_MIGRATIONS.has(relPath) && !allowDestructive) {
+      return { relPath, version, action: 'skip-destructive' };
+    }
+    return { relPath, version, action: 'run' };
+  });
 }
 
-// 6543 pooler workaround per supabase/CONNECTION-ISSUE.md: 5432 TLS often hangs
-const dbUrl = rawUrl.includes(':5432') ? rawUrl.replace(':5432', ':6543') : rawUrl;
-if (dbUrl !== rawUrl) console.log('Note: rewrote SUPABASE_DB_URL port 5432 -> 6543 for pooler TLS workaround');
-
-const client = new pg.Client({
-  connectionString: dbUrl,
-  ssl: { rejectUnauthorized: false }
-});
-
-async function main() {
-  await client.connect();
-  console.log('Connected to PostgreSQL');
-
-  // Keep the same migration ledger shape the Supabase CLI uses, so
-  // `supabase migration list` / `db push` stay in sync.
-  await client.query('CREATE SCHEMA IF NOT EXISTS supabase_migrations');
-  await client.query(`
-    CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
-      version TEXT NOT NULL PRIMARY KEY,
-      name TEXT,
-      statements TEXT[]
-    )
-  `);
-  const recordedResult = await client.query('SELECT version FROM supabase_migrations.schema_migrations');
-  const recorded = new Set(recordedResult.rows.map((row) => row.version));
-  console.log(`${recorded.size} migration(s) already recorded; unrecorded files will run.`);
-
-  const files = [
+const files = [
   'supabase/migrations/20260914000000_batch_rpc_guards.sql',
   'supabase/migrations/20260915000000_rider_token_version.sql',
   'supabase/migrations/20260916000000_rider_active_cap.sql',
@@ -148,12 +136,46 @@ async function main() {
   'supabase/migrations/20261228000005_legacy_invalid_batch_normalization.sql',
   'supabase/migrations/20261228130000_survivor_metrics_hardening.sql',
   'supabase/migrations/20261229000000_review_214_215_hardening.sql',
-  // Destructive contract migration (Spec #208 ticket #216): apply only after
-  // additive migrations, full app deploy, clean live dependency re-check,
-  // backup, and explicit user approval. See
-  // docs/plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md.
+  // Destructive contract migration (Spec #208 ticket #216), always listed
+  // last. Requires APPLY_DESTRUCTIVE_MIGRATIONS=1 in addition to the runbook
+  // approval gates; skipped with a warning otherwise.
   'supabase/migrations/20261228000006_retire_superseded_batch_rpcs.sql',
 ];
+
+async function main() {
+  dotenv.config();
+
+  const rawUrl = process.env.SUPABASE_DB_URL;
+  if (!rawUrl) {
+    console.error('SUPABASE_DB_URL is missing in .env');
+    process.exit(1);
+  }
+
+  // 6543 pooler workaround per supabase/CONNECTION-ISSUE.md: 5432 TLS often hangs
+  const dbUrl = rawUrl.includes(':5432') ? rawUrl.replace(':5432', ':6543') : rawUrl;
+  if (dbUrl !== rawUrl) console.log('Note: rewrote SUPABASE_DB_URL port 5432 -> 6543 for pooler TLS workaround');
+
+  const client = new pg.Client({
+    connectionString: dbUrl,
+    ssl: { rejectUnauthorized: false }
+  });
+
+  await client.connect();
+  console.log('Connected to PostgreSQL');
+
+  // Keep the same migration ledger shape the Supabase CLI uses, so
+  // `supabase migration list` / `db push` stay in sync.
+  await client.query('CREATE SCHEMA IF NOT EXISTS supabase_migrations');
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
+      version TEXT NOT NULL PRIMARY KEY,
+      name TEXT,
+      statements TEXT[]
+    )
+  `);
+  const recordedResult = await client.query('SELECT version FROM supabase_migrations.schema_migrations');
+  const recorded = new Set(recordedResult.rows.map((row) => row.version));
+  console.log(`${recorded.size} migration(s) already recorded; unrecorded files will run.`);
 
   // CREATE OR REPLACE cannot change a return type, so 20260919000009 needs the
   // old signature dropped first. Only do that on the run that executes it —
@@ -162,16 +184,28 @@ async function main() {
     await client.query(`DROP FUNCTION IF EXISTS public.settle_rider_week(uuid,date,date,integer,numeric,numeric,numeric,text);`);
   }
 
-  for (const relPath of files) {
-    const fileName = path.basename(relPath);
-    const version = fileName.split('_')[0];
-    const name = fileName.replace(/^\d+_/, '').replace(/\.sql$/, '');
+  const allowDestructive = process.env.APPLY_DESTRUCTIVE_MIGRATIONS === '1';
+  const plan = planMigrations(files, recorded, { allowDestructive });
+  const skippedDestructive = [];
 
-    if (recorded.has(version)) {
+  for (const entry of plan) {
+    const { relPath, version, action } = entry;
+
+    if (action === 'skip-recorded') {
       console.log(`Skipping ${relPath} (already recorded)`);
       continue;
     }
+    if (action === 'skip-destructive') {
+      skippedDestructive.push(relPath);
+      console.warn(
+        `SKIPPED destructive migration ${relPath} (pending). ` +
+          'Set APPLY_DESTRUCTIVE_MIGRATIONS=1 only after backup and explicit approval.'
+      );
+      continue;
+    }
 
+    const fileName = path.basename(relPath);
+    const name = fileName.replace(/^\d+_/, '').replace(/\.sql$/, '');
     const fullPath = path.resolve(process.cwd(), relPath);
     console.log(`Executing ${relPath}...`);
     const sql = fs.readFileSync(fullPath, 'utf8');
@@ -194,6 +228,13 @@ async function main() {
     }
     recorded.add(version);
     console.log(`Successfully executed and recorded ${relPath}`);
+  }
+
+  if (skippedDestructive.length > 0) {
+    console.warn(
+      `Destructive migration(s) not applied: ${skippedDestructive.join(', ')}. ` +
+        'All additive migrations completed.'
+    );
   }
 
   // Gap 3 cleanup: drop old 11-arg batch overloads if they linger (pre-simplified rule)
@@ -223,7 +264,13 @@ async function main() {
   console.log('Done!');
 }
 
-main().catch(err => {
-  console.error('Migration error:', err);
-  process.exit(1);
-});
+const isDirectRun =
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectRun) {
+  main().catch(err => {
+    console.error('Migration error:', err);
+    process.exit(1);
+  });
+}

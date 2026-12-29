@@ -56,6 +56,7 @@ import {
   getRiderInfoById,
 } from '@/app/actions/ownerActions';
 import { buildOrderSearchOrClause } from '@/lib/orderSearch';
+import type { InvalidPrePickupBatchPayload } from '@/lib/batchDissolution';
 
 const ORDER_ID = '11111111-2222-3333-4444-555555555555';
 const RIDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -172,8 +173,7 @@ describe('dispatchOrder offline refusal', () => {
   });
 
   it('should dispatch an offline-rider orphan parcel when its stale pre-pickup batch is invalid', async () => {
-    batchDissolutionMocks.isInvalidPrePickupBatch.mockResolvedValue(true);
-    batchDissolutionMocks.soloMetricsForInvalidPrePickupBatch.mockResolvedValue({
+    const soloMetricsPayload = {
       payout: {
         base_flat_up_to_2_km: 20,
         base_per_km_above_2: 12,
@@ -186,10 +186,28 @@ describe('dispatchOrder offline refusal', () => {
       },
       survivors: [{
         order_id: ORDER_ID,
-        metrics: { rider_earning: 75, rider_base_pay: 75, rider_return_pay: 0, duration_seconds: 420, eta_minutes: 7 },
-        expected: { order_status: 'ready' },
+        earning: 75,
+        base_pay: 75,
+        return_pay: 0,
+        duration_seconds: 420,
+        eta_minutes: 7,
+        expected: {
+          status: 'ready',
+          distance_km: 3,
+          duration_seconds: 420,
+          lat: 24.79,
+          lng: 85.01,
+          prep_deadline: null,
+          eta_minutes: 7,
+          rider_earning: 75,
+          rider_base_pay: 75,
+          rider_return_pay: 0,
+          rider_peak_pay: 0,
+        },
       }],
-    });
+    } satisfies InvalidPrePickupBatchPayload;
+    batchDissolutionMocks.isInvalidPrePickupBatch.mockResolvedValue(true);
+    batchDissolutionMocks.soloMetricsForInvalidPrePickupBatch.mockResolvedValue(soloMetricsPayload);
     mockOrderAndRider(
       { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: BATCH_ID, restaurant_id: 'rest-1' },
       { name: 'Rider X', is_online: false, is_active: true },
@@ -212,7 +230,11 @@ describe('dispatchOrder offline refusal', () => {
     expect(batchDissolutionMocks.isInvalidPrePickupBatch).toHaveBeenCalledWith(BATCH_ID);
     const [rpcName, args] = mocks.mockRpc.mock.calls[0];
     expect(rpcName).toBe('dispatch_order_pickup_v2');
-    expect(args).toEqual(expect.objectContaining({ p_order_id: ORDER_ID, p_dispatched_by: 'owner' }));
+    expect(args).toEqual({
+      p_order_id: ORDER_ID,
+      p_dispatched_by: 'owner',
+      p_solo_metrics: soloMetricsPayload,
+    });
   });
 
   it('should refuse a batched pair with an offline rider when its batch is valid', async () => {

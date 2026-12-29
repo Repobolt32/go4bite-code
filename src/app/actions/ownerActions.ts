@@ -430,17 +430,24 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
   }
 
   if (order.batch_id && order.batch_index === 2) {
-    const { data: firstStop, error: firstStopError } = await supabaseAdmin
+    const { data: firstStopRows, error: firstStopError } = await supabaseAdmin
       .from('orders')
       .select('order_status')
       .eq('batch_id', order.batch_id)
       .eq('batch_index', 1)
-      .single();
-    const firstStopMissing = firstStopError?.code === 'PGRST116';
-    if ((firstStopError && !firstStopMissing) || (!firstStop && !firstStopMissing)) {
+      .limit(2);
+    if (firstStopError || !Array.isArray(firstStopRows)) {
       logger.error('Batch order guard lookup failed:', firstStopError);
       return { success: false, error: 'Could not verify batch delivery order. Please try again.' };
     }
+    if (firstStopRows.length > 1) {
+      logger.error('Batch order guard found duplicate stop 1 rows:', {
+        batchId: order.batch_id,
+        count: firstStopRows.length,
+      });
+      return { success: false, error: 'Could not verify batch delivery order. Please try again.' };
+    }
+    const firstStop = firstStopRows[0];
     if (
       firstStop &&
       firstStop.order_status !== 'delivered' &&

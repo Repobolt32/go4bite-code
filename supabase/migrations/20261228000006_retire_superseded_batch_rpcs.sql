@@ -5,11 +5,25 @@
 -- It is intentionally NOT applied automatically by the ticket implementation:
 -- do not apply until ALL of the following are true for the target environment
 -- (see docs/plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md):
---   1. Additive migrations 20261228000000..20261228130000 are applied.
+--   1. All Spec #208 additive migrations are applied (in this runner order):
+--      20261228000000_per_parcel_pickup_dispatch.sql,
+--      20261228000001_automatic_batch_acceptance.sql,
+--      20261228000002_pickup_issue_recovery.sql,
+--      20261228000003_post_pickup_separation.sql,
+--      20261228000004_batch_safe_cancellation.sql,
+--      20261228120000_automatic_batch_acceptance_hardening.sql,
+--      20261228000005_legacy_invalid_batch_normalization.sql,
+--      20261228130000_survivor_metrics_hardening.sql,
+--      20261229000000_review_214_215_hardening.sql.
 --   2. All application instances run the new per-parcel/automatic-batching code.
 --   3. Live dependency re-check shows no remaining routine/trigger/view/grant
 --      or application/build references to the functions dropped below.
 --   4. A backup/snapshot exists and the operator has explicit user approval.
+--
+-- Apply ONLY via `APPLY_DESTRUCTIVE_MIGRATIONS=1 node scripts/apply_migrations.mjs`
+-- (the runner keeps this file last despite its filename sorting before later
+-- additive migrations). Do NOT use `supabase db push` or other
+-- version-ordered tooling for this file.
 --
 -- Dropped (superseded legacy manual/batch-wide RPCs):
 --   public.join_batch              -> automatic accept_second_order_batch_v2/v3
