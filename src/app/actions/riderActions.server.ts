@@ -388,10 +388,12 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   }
 
   const computeSoloPayout = (km: number) => {
-    const rawPeak = Number(order.rider_peak_pay ?? 0);
+    const rawPeak = order.rider_peak_pay == null ? null : Number(order.rider_peak_pay);
     return calculateTripPayout(km, payoutConfig, {
       placedAt: order.created_at ?? undefined,
-      frozenPeakPay: Number.isFinite(rawPeak) && rawPeak >= 0 ? rawPeak : 0,
+      ...(rawPeak === null
+        ? {}
+        : { frozenPeakPay: Number.isFinite(rawPeak) && rawPeak >= 0 ? rawPeak : 0 }),
     });
   };
 
@@ -1485,9 +1487,12 @@ export async function getOffersForRider(
           if (!payoutConfig || !needsProjectedEarning(order)) {
             return projectOfferForRider(order);
           }
-          const rawPeak = Number(order.rider_peak_pay ?? 0);
+          const rawPeak = order.rider_peak_pay == null ? null : Number(order.rider_peak_pay);
           const projected = calculateTripPayout(Number(order.distance_km), payoutConfig, {
-            frozenPeakPay: Number.isFinite(rawPeak) && rawPeak >= 0 ? rawPeak : 0,
+            placedAt: typeof order.created_at === 'string' ? order.created_at : undefined,
+            ...(rawPeak === null
+              ? {}
+              : { frozenPeakPay: Number.isFinite(rawPeak) && rawPeak >= 0 ? rawPeak : 0 }),
           });
           return projectOfferForRider({ ...order, rider_earning: projected.total });
         }) as unknown as OrderRecord[],
