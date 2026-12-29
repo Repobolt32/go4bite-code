@@ -10,6 +10,14 @@ vi.mock('@/lib/riderPush', () => ({
   scheduleRiderOrderPush: vi.fn(),
 }));
 
+const razorpayMocks = vi.hoisted(() => ({
+  getRazorpayClient: vi.fn(),
+}));
+
+vi.mock('@/lib/razorpay', () => ({
+  getRazorpayClient: razorpayMocks.getRazorpayClient,
+}));
+
 vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn(async () => ({
     distanceKm: 2.2,
@@ -449,6 +457,7 @@ describe('Ticket #214 batch-safe cancellation and survivor recovery against real
     clearTripRouteCaches();
     clearBatchMatrixCaches();
     await setBaselinePayoutSettings().catch(() => undefined);
+    razorpayMocks.getRazorpayClient.mockReset();
 
     if (createdOrderIds.length > 0) {
       const { data: orderBatchRows } = await supabaseAdmin
@@ -801,6 +810,66 @@ describe('Ticket #214 batch-safe cancellation and survivor recovery against real
     expect(await getOrder(stop2Id)).toEqual(cancelled);
     expect(await getReturnRow(stop2Id)).toEqual(returnedRow);
     expect(await riderTotals(rider.id)).toEqual(totalsAfter);
+  });
+
+  it('admin stage-3 cancellation still refunds and creates the return + OTP when batch cleanup refuses', async () => {
+    const paymentId = `pay_H1_${uniqueSuffix()}`;
+    const provider = {
+      payments: {
+        fetch: vi.fn(async () => ({ amount: 24000, amount_refunded: 0, fee: 0 })),
+        refund: vi.fn(async (_id: string, opts: { amount?: number }) => ({
+          id: 'rfnd_h1',
+          status: 'processed',
+          amount: opts?.amount ?? 24000,
+        })),
+      },
+    };
+    razorpayMocks.getRazorpayClient.mockResolvedValue(provider as never);
+
+    const { rider, stop1Id, stop2Id, batchId } = await setupBatchedPair({
+      collectedIndex: 'both',
+      stop2Overrides: {
+        paymentMethod: 'online',
+        paymentStatus: 'paid',
+        razorpayPaymentId: paymentId,
+        razorpayOrderId: `order_H1_${uniqueSuffix()}`,
+        paidAt: pastIso(19),
+      },
+    });
+    // Missing survivor coordinates make solo metrics unavailable, so the
+    // cleanup RPC refuses while the cancellation update has already committed.
+    await patchOrder(stop1Id, { lat: null, lng: null });
+
+    await signInAdmin();
+    const cancel = await updateOrderStatus(stop2Id, 'cancelled', 'Customer unreachable at door');
+    expect(cancel.success, cancel.success ? '' : cancel.error).toBe(true);
+    expect(cancel.warning).toMatch(/could not be released/i);
+
+    const cancelled = await getOrder(stop2Id);
+    expect(cancelled.order_status).toBe('cancelled');
+    expect(cancelled.cancelled_by).toBe('admin');
+    expect(cancelled.cancellation_stage).toBe(3);
+    expect(cancelled.cancellation_refund_amount).toBeGreaterThan(0);
+    expect(cancelled.payment_status).toBe('refunded');
+    expect(cancelled.refund_status).toBe('refunded');
+    expect(Number(cancelled.refunded_amount)).toBe(Number(cancelled.cancellation_refund_amount));
+    expect(provider.payments.refund).toHaveBeenCalledTimes(1);
+    expect(provider.payments.refund.mock.calls[0][0]).toBe(paymentId);
+
+    const returnRow = await getReturnRow(stop2Id);
+    expect(returnRow).not.toBeNull();
+    expect(returnRow?.rider_id).toBe(rider.id);
+    expect(returnRow?.batch_id).toBe(batchId);
+    expect(returnRow?.status).toBe('pending');
+    expect(await getReturnOtpRow(stop2Id)).not.toBeNull();
+
+    // Cleanup refusal means membership is still present for manual follow-up.
+    expect(await getBatchRow(batchId)).not.toBeNull();
+    expect((await getOrder(stop1Id)).batch_id).toBe(batchId);
+
+    const replay = await updateOrderStatus(stop2Id, 'cancelled', 'Retry');
+    expect(replay.success).toBe(true);
+    expect(provider.payments.refund).toHaveBeenCalledTimes(1);
   });
 
   it('keeps unreachable-customer owner override on the first delivery working while the second delivery is pending, then credits the remaining delivery once', async () => {

@@ -233,6 +233,8 @@ export async function updateOrderStatus(
     void closePickupCode(orderId, 'cancelled', 'admin');
   }
 
+  const cancelWarnings: string[] = [];
+
   // Use the guarded update's returned batch_id so a concurrent automatic
   // acceptance that attached this order is still separated. Fallback keeps
   // older callers/test doubles that omit batch_id from the projection working.
@@ -244,12 +246,13 @@ export async function updateOrderStatus(
     const cleanup = await cleanupBatchSurvivors(updatedBatchId, orderId);
     if (!cleanup.success) {
       logger.error('[cancelOrder] batch cleanup failed:', cleanup.error);
-      return { success: false, error: `Order cancelled, but batch cleanup failed: ${cleanup.error}` };
+      cancelWarnings.push(
+        'Order cancelled, but the other stop in its batch could not be released — contact support if it stays stuck.',
+      );
     }
   }
 
   if (status === 'cancelled' && cancelStage !== null) {
-    const cancelWarnings: string[] = [];
     const paymentMethod = (order as { payment_method?: string | null }).payment_method;
     const hadCapturedMoney =
       paymentMethod !== 'cod' &&
@@ -311,12 +314,6 @@ export async function updateOrderStatus(
       }
     }
 
-    if (cancelWarnings.length > 0) {
-      revalidatePath('/admin/orders');
-      revalidatePath('/admin/reports');
-      revalidatePath('/admin/cancelled-orders');
-      return { success: true, warning: cancelWarnings.join(' ') };
-    }
   }
 
   if (status === 'preparing' || status === 'ready') {
@@ -325,6 +322,9 @@ export async function updateOrderStatus(
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
   revalidatePath('/admin/cancelled-orders');
+  if (cancelWarnings.length > 0) {
+    return { success: true, warning: cancelWarnings.join(' ') };
+  }
   return { success: true };
 }
 

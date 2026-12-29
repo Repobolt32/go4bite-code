@@ -26,7 +26,7 @@ import { scheduleRiderOrderPush } from '@/lib/riderPush';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { mintPickupCode } from '@/lib/pickupCode';
 import { calculateTripPayout } from '@/lib/riderPayout';
-import { soloMetricsForInvalidPrePickupBatch } from '@/lib/batchDissolution';
+import { isInvalidPrePickupBatch, soloMetricsForInvalidPrePickupBatch } from '@/lib/batchDissolution';
 import {
   readOwnerDashboardSnapshot,
   type OwnerDashboardSnapshotData,
@@ -258,12 +258,15 @@ export async function dispatchOrder(orderId: string) {
       .single();
 
     if (!rider || rider.is_online !== true || rider.is_active === false) {
-      return {
-        success: false,
-        error: 'Rider is offline or inactive — trip not dispatched',
-        code: 'RIDER_OFFLINE',
-        riderName: rider?.name || null,
-      };
+      const invalidPrePickupBatch = await isInvalidPrePickupBatch(order.batch_id);
+      if (!invalidPrePickupBatch) {
+        return {
+          success: false,
+          error: 'Rider is offline or inactive — trip not dispatched',
+          code: 'RIDER_OFFLINE',
+          riderName: rider?.name || null,
+        };
+      }
     }
   }
 
@@ -303,6 +306,13 @@ export async function dispatchOrder(orderId: string) {
   const rows = (data ?? []) as { order_id: string; dispatched: boolean; reason?: string }[];
   const missed = rows.filter((r) => !r.dispatched);
   if (rows.length === 0 || missed.length > 0) {
+    const refusalReason = missed[0]?.reason;
+    if (refusalReason === 'invalid_payout') {
+      return { success: false, error: 'Could not dispatch order — order details are incomplete. Please try again.' };
+    }
+    if (refusalReason === 'stale_offer' || refusalReason === 'conflict') {
+      return { success: false, error: 'Order state changed. Please try again.' };
+    }
     return { success: false, error: 'Order is not ready to dispatch' };
   }
 
@@ -420,12 +430,17 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
   }
 
   if (order.batch_id && order.batch_index === 2) {
-    const { data: firstStop } = await supabaseAdmin
+    const { data: firstStop, error: firstStopError } = await supabaseAdmin
       .from('orders')
       .select('order_status')
       .eq('batch_id', order.batch_id)
       .eq('batch_index', 1)
       .single();
+    const firstStopMissing = firstStopError?.code === 'PGRST116';
+    if ((firstStopError && !firstStopMissing) || (!firstStop && !firstStopMissing)) {
+      logger.error('Batch order guard lookup failed:', firstStopError);
+      return { success: false, error: 'Could not verify batch delivery order. Please try again.' };
+    }
     if (
       firstStop &&
       firstStop.order_status !== 'delivered' &&

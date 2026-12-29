@@ -82,11 +82,13 @@ vi.mock('@/lib/orderRoute', () => ({
 const batchDissolutionMocks = vi.hoisted(() => ({
   dissolveBatchForOrder: vi.fn(),
   soloMetricsForInvalidPrePickupBatch: vi.fn(async () => null),
+  isInvalidPrePickupBatch: vi.fn(async () => false),
 }));
 
 vi.mock('@/lib/batchDissolution', () => ({
   dissolveBatchForOrder: batchDissolutionMocks.dissolveBatchForOrder,
   soloMetricsForInvalidPrePickupBatch: batchDissolutionMocks.soloMetricsForInvalidPrePickupBatch,
+  isInvalidPrePickupBatch: batchDissolutionMocks.isInvalidPrePickupBatch,
 }));
 
 import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateAutoRejectMinutes, updateCancellationFee, updateMinOrderAmount, updateOperatingHours, recoverStuckRefunds, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
@@ -106,6 +108,8 @@ describe('ownerActions', () => {
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
     rzpFactory.getRazorpayClient.mockResolvedValue(razorpayMocks);
     batchDissolutionMocks.dissolveBatchForOrder.mockResolvedValue({ success: true });
+    batchDissolutionMocks.soloMetricsForInvalidPrePickupBatch.mockResolvedValue(null);
+    batchDissolutionMocks.isInvalidPrePickupBatch.mockResolvedValue(false);
 
     const chain = {
       select: mocks.mockSelect,
@@ -1957,11 +1961,21 @@ describe('ownerActions', () => {
     it('batch stop-2 can override when the stop 1 sibling is missing', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
       mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, batch_id: 'b1', batch_index: 2 }));
-      mocks.mockFrom.mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: null, error: { message: 'no rows' } }) }) }) }) as unknown as ReturnType<typeof mocks.mockFrom> });
+      mocks.mockFrom.mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: null, error: { message: 'no rows', code: 'PGRST116' } }) }) }) }) as unknown as ReturnType<typeof mocks.mockFrom> });
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
       const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
       expect(result.success).toBe(true);
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', expect.objectContaining({ p_order_id: ORDER_ID }));
+    });
+
+    it('batch stop-2 refuses override when the stop 1 lookup errors', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
+      mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, batch_id: 'b1', batch_index: 2 }));
+      mocks.mockFrom.mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: null, error: { message: 'timeout', code: '57014' } }) }) }) }) as unknown as ReturnType<typeof mocks.mockFrom> });
+      const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/could not verify batch delivery order/i);
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
     });
 
     it('no distance → no payable earning → actionable refusal, no credit', async () => {

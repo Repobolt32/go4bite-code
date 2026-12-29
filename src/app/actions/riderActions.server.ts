@@ -41,12 +41,13 @@ import {
 } from '@/lib/secondOrderOffer';
 import { isOrderStale } from '@/lib/orderStaleness';
 import {
+  isInvalidPrePickupBatch,
   payoutSnapshotArgs,
   soloMetrics,
   soloMetricsForInvalidPrePickupBatch,
   survivorSnapshotArgs,
   type BatchMember,
-  type SoloMetricsPayload,
+  type InvalidPrePickupBatchPayload,
 } from '@/lib/batchDissolution';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
 import { pickupOtpMatches } from '@/lib/pickupOtp';
@@ -901,6 +902,13 @@ export async function verifyRiderPickupCode(
 
     const rows = (dispatched ?? []) as { order_id: string; dispatched: boolean; reason?: string }[];
     if (rows.length === 0 || rows.some((row) => !row.dispatched)) {
+      const reason = rows.find((row) => !row.dispatched)?.reason;
+      if (reason === 'invalid_payout') {
+        return { success: false, error: 'Could not confirm pickup — order details are incomplete. Please try again.' };
+      }
+      if (reason === 'stale_offer' || reason === 'conflict') {
+        return { success: false, error: 'Order state changed. Please try again.' };
+      }
       return { success: false, error: 'Order is not ready to dispatch' };
     }
 
@@ -1008,12 +1016,17 @@ export async function markOrderAsDeliveredRider(
 
   if (order && order.batch_id && order.batch_index === 2) {
     try {
-      const { data: firstStop } = await supabaseAdmin
+      const { data: firstStop, error: firstStopError } = await supabaseAdmin
         .from('orders')
         .select('order_status')
         .eq('batch_id', order.batch_id)
         .eq('batch_index', 1)
         .single();
+      const firstStopMissing = firstStopError?.code === 'PGRST116';
+      if ((firstStopError && !firstStopMissing) || (!firstStop && !firstStopMissing)) {
+        logger.error('Batch order guard lookup failed:', firstStopError);
+        return { success: false, error: 'Could not verify batch delivery order. Please try again.' };
+      }
       if (
         firstStop &&
         firstStop.order_status !== 'delivered' &&
@@ -1023,7 +1036,7 @@ export async function markOrderAsDeliveredRider(
       }
     } catch (err) {
       logger.error('Batch order guard failed:', err);
-      return { success: false, error: 'Batch: deliver stop 1 first' };
+      return { success: false, error: 'Could not verify batch delivery order. Please try again.' };
     }
   }
 
@@ -1357,13 +1370,22 @@ export async function getOffersForRider(
     }
 
     let offerNowMs: number | null = null;
+    const invalidActiveBatchIds = new Set<string>();
     if (active.length === 1) {
       const activeRow = active[0];
       // Ready-only automatic batching: only a single ready, uncollected,
-      // unbatched, not-pickup-started active order can receive a second-order
-      // offer. Preparing/OFD/batched/pickup-started first orders get none.
-      if (!isActiveOrderEligibleForSecondOrder(activeRow, new Set())) {
+      // not-pickup-started active order can receive a second-order offer.
+      // Stale invalid pre-pickup batch metadata is classified read-only and
+      // allowed through to the acceptance self-check; valid or protected
+      // batches remain excluded.
+      if (!isActiveOrderEligibleForSecondOrder(activeRow, new Set(), { allowBatched: true })) {
         return { success: true, data: [], secondOrderOffer: null };
+      }
+      if (activeRow.batch_id) {
+        if (!(await isInvalidPrePickupBatch(activeRow.batch_id))) {
+          return { success: true, data: [], secondOrderOffer: null };
+        }
+        invalidActiveBatchIds.add(activeRow.batch_id);
       }
       const riderLocation = toRiderLocationSnapshot(
         riderRow?.current_location,
@@ -1468,10 +1490,36 @@ export async function getOffersForRider(
 
     const activeRow = active[0];
     const tripStartIso = activeTripStartIso(activeRow);
-    const candidateRows = candidates
+    const baseCandidateRows = candidates
       .map(c => c as unknown as SecondOrderOrderRow)
-      .filter(c => isCandidateOrderEligibleForSecondOrder(c, activeRow.restaurant_id, new Set()))
+      .filter(c =>
+        isCandidateOrderEligibleForSecondOrder(c, activeRow.restaurant_id, new Set(), {
+          allowBatched: true,
+        }),
+      )
       .filter(c => !isCandidateRejectedForCurrentTrip(rejections, c.id, tripStartIso));
+    if (baseCandidateRows.length === 0) {
+      return { success: true, data: [], secondOrderOffer: null };
+    }
+
+    const invalidBatchIds = new Set<string>(invalidActiveBatchIds);
+    const candidateBatchIds = [
+      ...new Set(
+        baseCandidateRows
+          .map((c) => c.batch_id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ),
+    ];
+    await Promise.all(
+      candidateBatchIds.map(async (id) => {
+        if (await isInvalidPrePickupBatch(id)) invalidBatchIds.add(id);
+      }),
+    );
+    const candidateRows = baseCandidateRows.filter((c) =>
+      isCandidateOrderEligibleForSecondOrder(c, activeRow.restaurant_id, new Set(), {
+        invalidPrePickupBatchIds: invalidBatchIds,
+      }),
+    );
     if (candidateRows.length === 0) {
       return { success: true, data: [], secondOrderOffer: null };
     }
@@ -1486,11 +1534,17 @@ export async function getOffersForRider(
       return { success: true, data: [], secondOrderOffer: null };
     }
     const closedCodes = closedPickupCodeIds(pickupRows as unknown as ClosedPickupCodeRow[] | null);
-    if (!isActiveOrderEligibleForSecondOrder(activeRow, closedCodes)) {
+    if (
+      !isActiveOrderEligibleForSecondOrder(activeRow, closedCodes, {
+        invalidPrePickupBatchIds: invalidBatchIds,
+      })
+    ) {
       return { success: true, data: [], secondOrderOffer: null };
     }
     const eligibleCandidates = candidateRows.filter((c) =>
-      isCandidateOrderEligibleForSecondOrder(c, activeRow.restaurant_id, closedCodes),
+      isCandidateOrderEligibleForSecondOrder(c, activeRow.restaurant_id, closedCodes, {
+        invalidPrePickupBatchIds: invalidBatchIds,
+      }),
     );
     if (eligibleCandidates.length === 0) {
       return { success: true, data: [], secondOrderOffer: null };
@@ -1643,6 +1697,14 @@ function mapRpcRefusal(reason: string | null | undefined): AcceptSecondOrderOffe
       };
     case 'invalid_stop_order':
       return staleOfferResult('The offer sequence changed. Refreshing the latest offer.');
+    case 'invalid_payout':
+      return {
+        success: false,
+        code: 'CONFLICT',
+        reason: 'invalid_payout',
+        refresh: true,
+        error: 'Could not accept this offer — order details need refreshing. Please try again.',
+      };
     default:
       return {
         success: false,
@@ -1845,8 +1907,8 @@ export async function acceptSecondOrderOffer(
 
     const activeBatchId = activeRow.batch_id ?? null;
     const candidateBatchId = candidateRow.batch_id ?? null;
-    let activeSoloMetrics: SoloMetricsPayload[] | null = null;
-    let candidateSoloMetrics: SoloMetricsPayload[] | null = null;
+    let activeSoloMetrics: InvalidPrePickupBatchPayload | null = null;
+    let candidateSoloMetrics: InvalidPrePickupBatchPayload | null = null;
     if (activeBatchId) {
       activeSoloMetrics = await soloMetricsForInvalidPrePickupBatch(activeBatchId);
     }

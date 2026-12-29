@@ -147,6 +147,7 @@ async function main() {
   'supabase/migrations/20261228120000_automatic_batch_acceptance_hardening.sql',
   'supabase/migrations/20261228000005_legacy_invalid_batch_normalization.sql',
   'supabase/migrations/20261228130000_survivor_metrics_hardening.sql',
+  'supabase/migrations/20261229000000_review_214_215_hardening.sql',
 ];
 
   // CREATE OR REPLACE cannot change a return type, so 20260919000009 needs the
