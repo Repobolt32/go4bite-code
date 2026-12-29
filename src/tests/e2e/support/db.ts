@@ -366,32 +366,58 @@ export interface SeedBatchInput {
   createdBy?: string;
 }
 
-/** Seed a combined trip directly through the SQL RPC (manual owner merge removed). */
+/** Seed a combined trip with explicit batch/order rows (manual owner merge removed). */
 export async function seedBatch(input: SeedBatchInput): Promise<string> {
   const batchId = randomUUID();
-  const { error } = await supabase.rpc(
-    input.heldPair ? 'join_batch_held_pair' : 'join_batch',
-    {
-      p_batch_id: batchId,
-      p_order_a_id: input.orderAId,
-      p_order_b_id: input.orderBId,
-      p_rider_id: input.riderId,
-      p_rider_phone: input.riderPhone,
-      p_stop_order: input.stopOrder ?? [input.orderAId, input.orderBId],
-      p_earning_a: input.earningA,
-      p_earning_b: input.earningB,
-      p_trip_km: input.tripKm ?? 2.8,
-      p_batched_eta_min_stop2: 8,
-      p_solo_eta_min_stop2: 10,
-      p_promise_min_stop2: 20,
-      p_trip_dead_miles: 0,
-      p_created_by: input.createdBy ?? 'e2e-test',
-      p_base_pay_a: input.basePayA ?? null,
-      p_return_pay_a: input.returnPayA ?? null,
-      p_base_pay_b: input.basePayB ?? null,
-      p_return_pay_b: input.returnPayB ?? null,
-    }
-  );
-  if (error) throw new Error(`[e2e] Failed to seed batch: ${error.message}`);
+  const stopOrder = input.stopOrder ?? [input.orderAId, input.orderBId];
+  const { error: batchError } = await supabase.from('batches').insert({
+    id: batchId,
+    rider_id: input.riderId,
+    order_ids: [input.orderAId, input.orderBId],
+    stop_order: stopOrder,
+    trip_distance_km: input.tripKm ?? 2.8,
+    trip_dead_miles: 0,
+    created_by: input.createdBy ?? 'e2e-test',
+  });
+  if (batchError) throw new Error(`[e2e] Failed to seed batch: ${batchError.message}`);
+
+  const applyMember = async (
+    orderId: string,
+    batchIndex: number,
+    earning: number,
+    basePay: number | undefined,
+    returnPay: number | undefined,
+    riderFields: { riderId?: string; riderPhone: string } | null,
+  ) => {
+    const patch: Record<string, unknown> = {
+      batch_id: batchId,
+      batch_index: batchIndex,
+      rider_earning: earning,
+    };
+    if (basePay != null) patch.rider_base_pay = basePay;
+    if (returnPay != null) patch.rider_return_pay = returnPay;
+    if (riderFields?.riderId !== undefined) patch.rider_id = riderFields.riderId;
+    if (riderFields) patch.rider_phone = riderFields.riderPhone;
+    const { error } = await supabase.from('orders').update(patch).eq('id', orderId);
+    if (error) throw new Error(`[e2e] Failed to attach order ${orderId} to batch: ${error.message}`);
+  };
+
+  try {
+    await applyMember(input.orderAId, 1, input.earningA, input.basePayA, input.returnPayA, null);
+    await applyMember(
+      input.orderBId,
+      2,
+      input.earningB,
+      input.basePayB,
+      input.returnPayB,
+      input.heldPair
+        ? { riderPhone: input.riderPhone }
+        : { riderId: input.riderId, riderPhone: input.riderPhone },
+    );
+  } catch (error) {
+    await supabase.from('orders').update({ batch_id: null, batch_index: null }).eq('batch_id', batchId);
+    await supabase.from('batches').delete().eq('id', batchId);
+    throw error;
+  }
   return batchId;
 }

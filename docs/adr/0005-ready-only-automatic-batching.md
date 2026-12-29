@@ -197,6 +197,14 @@ path remains, verify live dependencies, then remove the superseded RPCs in a
 separate destructive contract migration only after explicit confirmation.
 Old manual owner batching paths may not bypass route compatibility.
 
+The contract migration is
+`supabase/migrations/20261228000006_retire_superseded_batch_rpcs.sql`. Its exact
+expand/contract order, read-only dependency re-check, backup/approval gate, and
+post-drop smoke checks are documented in
+[`docs/plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md`](../plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md).
+The migration is prepared but not applied automatically or to production by
+the Spec #208 implementation work.
+
 ## Consequences
 
 **Easier.** Riders get a timely second-order offer without owner intervention;

@@ -63,7 +63,7 @@ export async function provisionRestaurant(
     const step2 = await db.from('app_settings')
       .upsert({ id: 'global', delivery_enabled: true, max_delivery_radius: input.radiusKm, updated_at: now });
     if (step2.error) return { success: false, error: `Failed to write app_settings: ${step2.error.message}` };
-    // 3. resto coordinates (join_batch RPC guard row)
+    // 3. resto coordinates (restaurant location used by distance/route guards)
     const step3 = await db.from('app_settings')
       .upsert({ id: '1', resto_lat: input.lat, resto_lng: input.lng, updated_at: now });
     if (step3.error) return { success: false, error: `Failed to write coordinates: ${step3.error.message}` };

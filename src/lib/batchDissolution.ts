@@ -281,7 +281,7 @@ interface CancelCleanupRpcRow {
 
 /**
  * Release a cancelled (or soft-deleted) stop and its surviving sibling from a
- * batch through the atomic `cancel_order_batch_cleanup` RPC.
+ * batch through the atomic `cancel_order_batch_cleanup_v2` RPC.
  *
  * Works pre-pickup and post-partial-pickup: a collected out_for_delivery
  * survivor keeps its status/pickup proof and gets solo payout/duration/ETA

@@ -81,6 +81,17 @@ rotating one requires a new build. Server secrets must never use the
 8. Prefer `supabase db push`. [`scripts/apply_migrations.mjs`](../scripts/apply_migrations.mjs)
    is a legacy fixed-list path with a seeded coordinate row; it can miss newer migrations.
 
+### Destructive contract migrations
+
+Expand/contract changes ship additive migrations first, deploy all application
+instances, re-check live dependencies, and only then drop superseded database
+functions after a verified backup and explicit operator approval. Never run a
+destructive contract migration automatically or as part of an additive deploy.
+The Spec #208 batch RPC retirement
+(`20261228000006_retire_superseded_batch_rpcs.sql`) follows the documented
+order, dependency queries, approval gate, and post-drop smoke checks in
+[`docs/plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md`](plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md).
+
 ## Vercel deploy
 
 1. Import the clone repository as a Next.js project. Build with `npm run build` on
