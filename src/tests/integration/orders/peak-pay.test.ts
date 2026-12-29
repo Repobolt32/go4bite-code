@@ -421,7 +421,7 @@ describe('Ticket #180 peak pay lifecycle against real DB', () => {
     expect(Number(adminReturnRow?.return_leg_earning)).toBe(40);
   });
 
-  it('batched join and dissolve_batch preserve per-order frozen peak pay', async () => {
+  it('direct-seeded batch and cancellation cleanup preserve per-order frozen peak pay', async () => {
     await signInAdmin();
     // Enable return pay, leave peak pay OFF so we prove batching preserves frozen rider_peak_pay
     const saveRes = await updateAppSettings({
@@ -523,7 +523,7 @@ describe('Ticket #180 peak pay lifecycle against real DB', () => {
     expect(Number(survivorA.rider_peak_pay)).toBe(15);
     expect(Number(survivorA.rider_earning)).toBe(40);
 
-    // Test a held-pair join too with a third held order C (2.2 km, frozen peak 0)
+    // Test a held-pair batch too with a third held order C (2.2 km, frozen peak 0)
     const phoneC = uniquePhone('77');
     phones.push(phoneC);
     const orderCId = await seedOrder({

@@ -175,7 +175,7 @@ describe('cancelOrder batch dissolution contract (BF-01)', () => {
   it('still cancels, with a human warning, when dissolution fails (never raw RPC text)', async () => {
     mocks.mockDissolve.mockResolvedValueOnce({
       success: false,
-      error: 'dissolve_batch: batch already dispatched',
+      error: 'cancel_order_batch_cleanup_v2: batch already dispatched',
     });
     mocks.mockSingle
       .mockResolvedValueOnce({ data: orderSnapshot(), error: null })
@@ -185,6 +185,6 @@ describe('cancelOrder batch dissolution contract (BF-01)', () => {
 
     expect(result.success).toBe(true);
     expect(result.warning).toBeTruthy();
-    expect(result.warning).not.toMatch(/dissolve_batch|rider [0-9a-f-]{36}/i);
+    expect(result.warning).not.toMatch(/cancel_order_batch_cleanup_v2|rider [0-9a-f-]{36}/i);
   });
 });

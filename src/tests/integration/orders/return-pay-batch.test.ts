@@ -117,7 +117,7 @@ describe('Ticket #179 batched return pay (last stop only) against real DB', () =
     await restoreBaseline?.();
   }, 60_000);
 
-  it('batched join reprices return pay onto the last stop only', async () => {
+  it('direct-seeded batch keeps return pay on the last stop only', async () => {
     await signInAdmin();
     const saveRes = await updateAppSettings({ return_pay_enabled: true, return_pay_per_km: 3 });
     expect(saveRes.success, saveRes.error).toBe(true);
@@ -203,7 +203,7 @@ describe('Ticket #179 batched return pay (last stop only) against real DB', () =
     expect(batchRow?.stop_order).toEqual([orderAId, orderBId]);
   });
 
-  it('held-pair join swaps canonical stops and moves return pay to stop 2, and dissolve_batch restores survivor solo return pay on cancel', async () => {
+  it('held-pair batch swaps canonical stops and moves return pay to stop 2, and cancellation cleanup restores survivor solo return pay', async () => {
     await signInAdmin();
     const saveRes = await updateAppSettings({ return_pay_enabled: true, return_pay_per_km: 3 });
     expect(saveRes.success, saveRes.error).toBe(true);
@@ -296,7 +296,7 @@ describe('Ticket #179 batched return pay (last stop only) against real DB', () =
     expect(await getBatchRow(batchId)).toBeNull();
   });
 
-  it('dissolve_batch also restores stop 2 solo return pay when stop 1 is cancelled pre-dispatch', async () => {
+  it('cancellation cleanup also restores stop 2 solo return pay when stop 1 is cancelled pre-dispatch', async () => {
     await signInAdmin();
     const saveRes = await updateAppSettings({ return_pay_enabled: true, return_pay_per_km: 3 });
     expect(saveRes.success, saveRes.error).toBe(true);

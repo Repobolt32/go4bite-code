@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createRider,
@@ -228,28 +227,10 @@ describe('RLS lockdown: anon client against real rows', () => {
   });
 
   it('denies anon execution of privileged RPCs', async () => {
-    const joinBatchArgs = {
-      p_batch_id: randomUUID(),
-      p_order_a_id: randomUUID(),
-      p_order_b_id: randomUUID(),
-      p_rider_id: riderId,
-      p_rider_phone: phones.rider,
-      p_stop_order: [],
-      p_earning_a: 40,
-      p_earning_b: 40,
-      p_trip_km: 5,
-      p_batched_eta_min_stop2: 10,
-      p_solo_eta_min_stop2: 5,
-      p_promise_min_stop2: 15,
-      p_trip_dead_miles: 1,
-      p_created_by: 'anon-probe',
-    };
     const probes: Array<[string, Record<string, unknown> | undefined]> = [
       ['create_order_with_items', { p_order: {}, p_items: [] }],
       ['deliver_order', { p_order_id: orderId, p_rider_id: riderId, p_rider_earning: 999 }],
       ['increment_rider_settlement', { p_rider_id: riderId, p_amount: 1 }],
-      ['join_batch', joinBatchArgs],
-      ['join_batch_held_pair', joinBatchArgs],
       [
         'settle_rider_week_with_penalties',
         {
@@ -263,9 +244,12 @@ describe('RLS lockdown: anon client against real rows', () => {
         },
       ],
       ['claim_webhook_event', { p_event_id: `evt_anon_${uniqueSuffix()}`, p_event_type: 'payment.captured', p_payload: null }],
-      ['verify_pickup_code', { p_order_id: orderId, p_rider_id: riderId }],
       ['verify_order_pickup_code', { p_order_id: orderId, p_rider_id: riderId }],
+      ['verify_order_pickup_code_v2', { p_order_id: orderId, p_rider_id: riderId }],
       ['dispatch_order_pickup', { p_order_id: orderId, p_dispatched_by: 'anon-probe' }],
+      ['dispatch_order_pickup_v2', { p_order_id: orderId, p_dispatched_by: 'anon-probe' }],
+      ['report_pickup_issue_v2', { p_order_id: orderId, p_rider_id: riderId }],
+      ['cancel_order_batch_cleanup_v2', { p_order_id: orderId }],
       ['purge_old_rider_locations', undefined],
     ];
 

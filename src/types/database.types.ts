@@ -1894,39 +1894,6 @@ export type Database = {
         }
         Returns: boolean
       }
-      dispatch_pickup_order: {
-        Args: {
-          p_dispatched_by?: string
-          p_order_ids: string[]
-        }
-        Returns: {
-          dispatched: boolean
-          order_id: string
-        }[]
-      }
-      accept_second_order_batch: {
-        Args: {
-          p_active_accepted_at: string | null
-          p_active_order_id: string
-          p_expected_rider_location_updated_at: string | null
-          p_candidate_order_id: string
-          p_first_base_pay: number
-          p_first_order_id: string
-          p_first_return_pay: number
-          p_rider_id: string
-          p_second_base_pay: number
-          p_second_order_id: string
-          p_second_return_pay: number
-          p_trip_distance_km?: number | null
-        }
-        Returns: {
-          accepted: boolean
-          batch_id: string | null
-          order_ids: string[] | null
-          stop_order: Json
-          reason: string
-        }[]
-      }
       accept_second_order_batch_v2: {
         Args: {
           p_rider_id: string
@@ -2064,22 +2031,6 @@ export type Database = {
           reason: string
         }[]
       }
-      cancel_order_batch_cleanup: {
-        Args: {
-          p_order_id: string
-          p_survivor_base_pay?: number | null
-          p_survivor_duration_seconds?: number | null
-          p_survivor_earning?: number | null
-          p_survivor_eta_minutes?: number | null
-          p_survivor_return_pay?: number | null
-        }
-        Returns: {
-          batch_deleted: boolean
-          ok: boolean
-          reason: string
-          survivor_order_id: string | null
-        }[]
-      }
       cancel_order_batch_cleanup_v2: {
         Args: {
           p_order_id: string
@@ -2136,24 +2087,6 @@ export type Database = {
           reason: string
         }[]
       }
-      report_pickup_issue: {
-        Args: {
-          p_order_id: string
-          p_rider_id: string
-          p_survivor_base_pay?: number | null
-          p_survivor_duration_seconds?: number | null
-          p_survivor_earning?: number | null
-          p_survivor_eta_minutes?: number | null
-          p_survivor_return_pay?: number | null
-        }
-        Returns: {
-          batch_deleted: boolean
-          ok: boolean
-          reason: string
-          released_order_id: string | null
-          survivor_order_id: string | null
-        }[]
-      }
       report_pickup_issue_v2: {
         Args: {
           p_order_id: string
@@ -2201,16 +2134,6 @@ export type Database = {
         Returns: {
           attempts: number
           locked_until: string | null
-        }[]
-      }
-      verify_pickup_code: {
-        Args: {
-          p_order_id: string
-          p_rider_id: string
-        }
-        Returns: {
-          dispatched: boolean
-          order_id: string
         }[]
       }
       verify_order_pickup_code: {
@@ -2295,57 +2218,6 @@ export type Database = {
           p_rider_id: string
           p_override_reason?: string | null
           p_override_by?: string | null
-        }
-        Returns: undefined
-      }
-      join_batch: {
-        Args: {
-          p_batch_id: string
-          p_created_by: string
-          p_earning_a: number
-          p_earning_b: number
-          p_order_a_id: string
-          p_order_b_id: string
-          p_rider_id: string
-          p_rider_phone: string
-          p_stop_order: Json
-          p_trip_dead_miles: number
-          p_trip_km: number
-          p_base_pay_a?: number | null
-          p_return_pay_a?: number | null
-          p_base_pay_b?: number | null
-          p_return_pay_b?: number | null
-        }
-        Returns: undefined
-      }
-      join_batch_held_pair: {
-        Args: {
-          p_batch_id: string
-          p_created_by: string
-          p_earning_a: number
-          p_earning_b: number
-          p_order_a_id: string
-          p_order_b_id: string
-          p_rider_id: string
-          p_rider_phone: string
-          p_stop_order: Json
-          p_trip_dead_miles: number
-          p_trip_km: number
-          p_base_pay_a?: number | null
-          p_return_pay_a?: number | null
-          p_base_pay_b?: number | null
-          p_return_pay_b?: number | null
-        }
-        Returns: undefined
-      }
-      dissolve_batch: {
-        Args: {
-          p_order_id: string
-          p_survivor_earning?: number | null
-          p_solo_duration_seconds?: number | null
-          p_solo_eta_minutes?: number | null
-          p_survivor_base_pay?: number | null
-          p_survivor_return_pay?: number | null
         }
         Returns: undefined
       }

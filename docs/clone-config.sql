@@ -3,7 +3,7 @@
 -- Replace every <PLACEHOLDER> then run as postgres / service_role in the
 -- Supabase SQL editor of the clone's project.
 --
--- 1. Restaurant coordinates (used by join_batch RPCs for distance guards).
+-- 1. Restaurant coordinates (restaurant location used by distance/route guards).
 --    Get these from Google Maps (right-click the shop -> coordinates).
 INSERT INTO public.app_settings (id, resto_lat, resto_lng, updated_at)
 VALUES ('1', <RESTO_LAT>, <RESTO_LNG>, now())

@@ -44,7 +44,7 @@ A successful refund request is not a completed refund: `executeRefund` may leave
 | Domain | File | Representative actions | Auth |
 |---|---|---|---|
 | Admin session | [authActions.ts](../src/app/actions/authActions.ts) | `login`, `logout`, `changePassword` | Public login; admin for the rest |
-| Owner order operations | [ownerActions.ts](../src/app/actions/ownerActions.ts) | `acceptOrder`, `markFoodReady`, `dispatchOrder`, `markDeliveredByOwner`, `ownerConfirmDelivery`, `initiateRefund`, `combineAndDispatch`, `confirmFoodReturn`, `forceCloseReturn` | Admin |
+| Owner order operations | [ownerActions.ts](../src/app/actions/ownerActions.ts) | `acceptOrder`, `markFoodReady`, `dispatchOrder`, `markDeliveredByOwner`, `ownerConfirmDelivery`, `initiateRefund`, `confirmFoodReturn`, `forceCloseReturn` | Admin |
 | Admin order/catalog | [adminActions.ts](../src/app/actions/adminActions.ts) | `updateOrderStatus`, `updatePaymentStatus`, `deleteOrder`, menu/category CRUD, `uploadDishImage`, `getAdminOrderById` | Admin |
 | Customer ordering | [orderActions.ts](../src/app/actions/orderActions.ts) | `quoteOrder`, `createOrder`, `generateRazorpayOrder`, `verifyPaymentSignature`, `cancelOrder`, `sendHelpMessage`, `updateRefundStatus` | Public create/quote; customer session for order mutations; admin for `updateRefundStatus` |
 | Menu reads / import | [menuActions.ts](../src/app/actions/menuActions.ts), [menuImportActions.ts](../src/app/actions/menuImportActions.ts) | `getMenuData`, `extractMenuDraft` | Public read; setup token for import |
@@ -74,7 +74,7 @@ Statuses are defined in [payment.ts](../src/types/payment.ts): `created`, `confi
 | `confirmed` | `cancelled` | `cancelOrder`, `updateOrderStatus` | Cancellation stage computed from age/rider/status |
 | `preparing` | `ready` | `markFoodReady`, `updateOrderStatus` | Prep status only; stamps `food_ready_at` |
 | `preparing` | `cancelled` | `cancelOrder`, `updateOrderStatus` | Pickup code closed |
-| `ready` | `out_for_delivery` | `verifyRiderPickupCode`, `dispatchOrder`, `updateOrderStatus` | Dispatch is `verifyRiderPickupCode` or the manual `dispatchOrder`. Batched sibling must also be `ready` and rider online. Admin override stamps delivery proof |
+| `ready` | `out_for_delivery` | `verifyRiderPickupCode`, `dispatchOrder`, `updateOrderStatus` | Per-parcel dispatch: `verifyRiderPickupCode` (`verify_order_pickup_code`/`_v2`) or manual `dispatchOrder` (`dispatch_order_pickup`/`_v2`). A batched sibling is dispatched independently and does not need to be `ready`. Admin override stamps delivery proof |
 | `ready` | `cancelled` | `cancelOrder`, `updateOrderStatus` | Pickup code closed |
 | `awaiting_pickup_otp` | `out_for_delivery` / `cancelled` | `updateOrderStatus` only | Accepted by the admin transition map; no current server action sets this status (reserved/legacy) |
 | `out_for_delivery` | `delivered` | `markOrderAsDeliveredRider`, `markDeliveredByOwner`, `ownerConfirmDelivery`, `updateOrderStatus`, `auto_complete_stuck_orders` | Rider path requires ownership, pickup proof, GPS proximity, batch stop order; owner path is riderless-only or an audited override; cron only closes riderless orders older than two hours |
@@ -105,9 +105,9 @@ Payment statuses are `pending`, `paid`, `failed`, `requires_refund`, `refund_pro
 
 Pickup code:
 - `acceptOrder` calls `mintPickupCode` in [pickupCode.ts](../src/lib/pickupCode.ts): a six-digit code, HMAC-hashed with the order ID, plus an AES-GCM encrypted copy for the owner panel. Active codes are unique per restaurant.
-- The owner panel displays the code; the rider app only accepts it. `verifyRiderPickupCode` compares the submitted code to the hash and calls the `verify_pickup_code` RPC, which sets `out_for_delivery`, stamps `pickup_otp_verified_at`, sets `manual_dispatch = false`, and closes the code in one transaction.
+- The owner panel displays the code; the rider app only accepts it. `verifyRiderPickupCode` compares the submitted code to the hash and calls the per-parcel `verify_order_pickup_code` RPC (or `verify_order_pickup_code_v2` when legacy batch metadata needs normalization), which sets only that parcel `out_for_delivery`, stamps `pickup_otp_verified_at`, sets `manual_dispatch = false`, and closes that parcel's code in one transaction.
 - Wrong codes increment `order_pickup_codes.attempts`; after `PICKUP_CODE_MAX_ATTEMPTS` the row locks for `PICKUP_CODE_LOCKOUT_SECONDS`.
-- `dispatchOrder` remains the audited manual fallback (`manual_dispatch = true`) for a rider who cannot enter the code. Cancellation closes the code via `closePickupCode`; the dispatch RPC closes it itself.
+- `dispatchOrder` remains the audited manual fallback (`manual_dispatch = true`) for a rider who cannot enter the code, calling the per-parcel `dispatch_order_pickup` RPC (or `dispatch_order_pickup_v2` when legacy batch metadata needs normalization). Cancellation closes the code via `closePickupCode`; the dispatch RPC closes it itself.
 - Delivery actions refuse rows without `pickup_otp_verified_at`; `ownerConfirmDelivery` also refuses without it.
 - The admin forced transition still stamps the same proof with an audit note.
 
@@ -126,6 +126,6 @@ Idempotency boundaries:
 | `verifyPaymentSignature` | `payment_status = paid` | Returns success with "Already processed" |
 | `cancelOrder` | Already `cancelled` | Returns success |
 | Rider delivery | `deliver_order` RPC status/proof guards | Repeat after success returns success |
-| Dispatch | `dispatch_pickup_order` updates only `ready` rows | Action rejects a non-ready order |
+| Dispatch | `dispatch_order_pickup` updates only the selected `ready` parcel | Action rejects a non-ready order |
 | Refund | Atomic `paid`/`requires_refund` to `refund_processing` claim | Concurrent callers get one winner |
 | Webhook | `x-razorpay-event-id` ledger claim | Duplicate events are acknowledged without reprocessing |

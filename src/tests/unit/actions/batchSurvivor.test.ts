@@ -102,7 +102,7 @@ function softDeleteChain() {
   };
 }
 
-describe('HUNT-006 — batched order cancel/delete goes through dissolve_batch', () => {
+describe('HUNT-006 — batched order cancel/delete goes through batch cleanup', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true });
