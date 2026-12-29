@@ -44,6 +44,7 @@ import {
   verifyRiderPickupCode,
 } from '@/app/actions/riderActions.server';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
+import { soloMetricsForInvalidPrePickupBatch } from '@/lib/batchDissolution';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 import { encryptPickupOtp, hashPickupOtp } from '@/lib/pickupOtp';
 import { resetRateLimits } from '@/lib/rateLimit';
@@ -216,21 +217,25 @@ async function setRiderAt(riderId: string, lat: number, lng: number): Promise<vo
   if (error) throw new Error(`[integration] set rider location: ${error.message}`);
 }
 
-async function setBaselinePayoutSettings(): Promise<void> {
+async function setPayoutSettings(patch: Record<string, unknown>): Promise<void> {
   const { error } = await supabaseAdmin
     .from('app_settings')
-    .update({
-      rider_base_flat_upto_2_km: 20,
-      rider_base_per_km_above_2: 12,
-      return_pay_enabled: false,
-      return_pay_per_km: 3,
-      peak_pay_enabled: false,
-      peak_pay_start: null,
-      peak_pay_end: null,
-      peak_pay_amount: 0,
-    })
+    .update(patch)
     .eq('id', 'global');
-  if (error) throw new Error(`[integration] baseline payout settings: ${error.message}`);
+  if (error) throw new Error(`[integration] update payout settings: ${error.message}`);
+}
+
+async function setBaselinePayoutSettings(): Promise<void> {
+  await setPayoutSettings({
+    rider_base_flat_upto_2_km: 20,
+    rider_base_per_km_above_2: 12,
+    return_pay_enabled: false,
+    return_pay_per_km: 3,
+    peak_pay_enabled: false,
+    peak_pay_start: null,
+    peak_pay_end: null,
+    peak_pay_amount: 0,
+  });
 }
 
 async function setupBatchedPair(options: {
@@ -352,6 +357,58 @@ describe('Ticket #215 legacy invalid-batch normalization on write paths (hosted 
     expect(row.eta_minutes).toBe(7);
     expect(await getBatchRow(staleBatchId)).toBeNull();
     expect((await getPickupCodeRow(order.id))?.closed_reason).toBe('dispatched');
+  });
+
+  it('owner dispatch normalizes an orphan stale batch for an offline rider instead of refusing RIDER_OFFLINE', async () => {
+    await signInAdmin();
+    const rider = await newRider();
+    const r = resto();
+    const order = await newOrder({
+      riderId: rider.id,
+      distanceKm: 5,
+      riderPeakPay: 15,
+      riderEarning: 35,
+      riderBasePay: 20,
+      riderReturnPay: 0,
+      lat: r.lat + 0.004,
+      lng: r.lng,
+    });
+    const staleBatchId = await createBatch(rider.id, [randomUUID()]);
+    await attachToBatch(order.id, staleBatchId, 1);
+    await seedPickupCode(order.id, STOP1_CODE);
+    const { error } = await supabaseAdmin.from('riders').update({ is_online: false }).eq('id', rider.id);
+    if (error) throw new Error(`[integration] mark rider offline: ${error.message}`);
+
+    const result = await dispatchOrder(order.id);
+    expect(result.success, result.success ? '' : result.error).toBe(true);
+
+    const row = await getOrder(order.id);
+    expect(row.order_status).toBe('out_for_delivery');
+    expect(row.batch_id).toBeNull();
+    expect(row.batch_index).toBeNull();
+    expect(row.rider_earning).toBe(75);
+    expect(row.duration_seconds).toBe(420);
+    expect(row.eta_minutes).toBe(7);
+    expect(await getBatchRow(staleBatchId)).toBeNull();
+  });
+
+  it('owner dispatch still refuses RIDER_OFFLINE for a valid batched pair with an offline rider', async () => {
+    await signInAdmin();
+    const { rider, stop1, stop2, batchId } = await setupBatchedPair();
+    const { error } = await supabaseAdmin.from('riders').update({ is_online: false }).eq('id', rider.id);
+    if (error) throw new Error(`[integration] mark rider offline: ${error.message}`);
+
+    const beforeStop1 = await getOrder(stop1.id);
+    const beforeStop2 = await getOrder(stop2.id);
+    const beforeBatch = await getBatchRow(batchId);
+
+    const result = await dispatchOrder(stop1.id);
+    expect(result.success).toBe(false);
+    expect((result as { code?: string }).code).toBe('RIDER_OFFLINE');
+
+    expect(await getOrder(stop1.id)).toEqual(beforeStop1);
+    expect(await getOrder(stop2.id)).toEqual(beforeStop2);
+    expect(await getBatchRow(batchId)).toEqual(beforeBatch);
   });
 
   it('rider pickup verification normalizes a stale cancelled sibling, leaves cancelled earnings untouched, and restores the ready survivor solo', async () => {
@@ -743,6 +800,223 @@ describe('Ticket #215 legacy invalid-batch normalization on write paths (hosted 
     expect(await getBatchRow(staleBatchId)).toBeNull();
     expect(activeAfter.batch_id).toBeTruthy();
     expect(activeAfter.batch_id).not.toBe(staleBatchId);
+    expect(activeAfter.batch_id).toBe(candidateAfter.batch_id);
+    expect(candidateAfter.rider_id).toBe(rider.id);
+    expect(new Set([activeAfter.batch_index, candidateAfter.batch_index])).toEqual(new Set([1, 2]));
+  });
+
+  it('refuses invalid-batch normalization with no mixed values when survivor solo metrics are incomplete', async () => {
+    await signInAdmin();
+    const rider = await newRider();
+    const order = await newOrder({
+      riderId: rider.id,
+      distanceKm: 5,
+      riderPeakPay: 15,
+      riderEarning: 35,
+      riderBasePay: 20,
+      riderReturnPay: 0,
+      durationSeconds: 900,
+      etaMinutes: 20,
+      lat: null,
+      lng: null,
+    });
+    const staleBatchId = await createBatch(rider.id, [randomUUID()]);
+    await attachToBatch(order.id, staleBatchId, 1);
+    await seedPickupCode(order.id, STOP1_CODE);
+    const before = await getOrder(order.id);
+
+    const result = await dispatchOrder(order.id);
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/incomplete/i);
+
+    expect(await getOrder(order.id)).toEqual(before);
+    expect(await getBatchRow(staleBatchId)).not.toBeNull();
+
+    const rider2 = await newRider();
+    const order2 = await newOrder({
+      riderId: rider2.id,
+      distanceKm: 3,
+      riderPeakPay: 10,
+      riderEarning: 40,
+      riderBasePay: 20,
+      riderReturnPay: 10,
+      durationSeconds: 900,
+      etaMinutes: 20,
+    });
+    const staleBatch2 = await createBatch(rider2.id, [randomUUID()]);
+    await attachToBatch(order2.id, staleBatch2, 1);
+    const payload = await soloMetricsForInvalidPrePickupBatch(staleBatch2);
+    expect(payload).not.toBeNull();
+    const survivor = { ...payload!.survivors[0] } as Partial<typeof payload.survivors[number]>;
+    delete survivor.duration_seconds;
+    const partialPayload = { ...payload!, survivors: [survivor] };
+    const before2 = await getOrder(order2.id);
+
+    const rpc = await supabaseAdmin.rpc('dispatch_order_pickup_v2', {
+      p_order_id: order2.id,
+      p_dispatched_by: 'owner',
+      p_solo_metrics: partialPayload,
+    });
+    expect(rpc.error).toBeNull();
+    const rows = (Array.isArray(rpc.data) ? rpc.data : [rpc.data]) as Array<Record<string, unknown>>;
+    expect(rows[0]).toMatchObject({ dispatched: false, reason: 'invalid_payout' });
+    expect(await getOrder(order2.id)).toEqual(before2);
+    expect(await getBatchRow(staleBatch2)).not.toBeNull();
+  });
+
+  it('refuses normalization with stale_offer and no writes when payout config or survivor fields drift', async () => {
+    const rider = await newRider();
+    const order = await newOrder({
+      riderId: rider.id,
+      distanceKm: 3,
+      riderPeakPay: 10,
+      riderEarning: 40,
+      riderBasePay: 20,
+      riderReturnPay: 10,
+      durationSeconds: 900,
+      etaMinutes: 20,
+    });
+    const staleBatchId = await createBatch(rider.id, [randomUUID()]);
+    await attachToBatch(order.id, staleBatchId, 1);
+    const payload = await soloMetricsForInvalidPrePickupBatch(staleBatchId);
+    expect(payload).not.toBeNull();
+    const before = await getOrder(order.id);
+
+    await setPayoutSettings({ return_pay_enabled: true, return_pay_per_km: 4 });
+    const configDrift = await supabaseAdmin.rpc('dispatch_order_pickup_v2', {
+      p_order_id: order.id,
+      p_dispatched_by: 'owner',
+      p_solo_metrics: payload,
+    });
+    expect(configDrift.error).toBeNull();
+    const configRows = (Array.isArray(configDrift.data) ? configDrift.data : [configDrift.data]) as Array<Record<string, unknown>>;
+    expect(configRows[0]).toMatchObject({ dispatched: false, reason: 'stale_offer' });
+    expect(await getOrder(order.id)).toEqual(before);
+    expect(await getBatchRow(staleBatchId)).not.toBeNull();
+
+    await setBaselinePayoutSettings();
+    const freshPayload = await soloMetricsForInvalidPrePickupBatch(staleBatchId);
+    expect(freshPayload).not.toBeNull();
+    await patchOrder(order.id, { eta_minutes: 33 });
+    const afterMutation = await getOrder(order.id);
+    const fieldDrift = await supabaseAdmin.rpc('dispatch_order_pickup_v2', {
+      p_order_id: order.id,
+      p_dispatched_by: 'owner',
+      p_solo_metrics: freshPayload,
+    });
+    expect(fieldDrift.error).toBeNull();
+    const fieldRows = (Array.isArray(fieldDrift.data) ? fieldDrift.data : [fieldDrift.data]) as Array<Record<string, unknown>>;
+    expect(fieldRows[0]).toMatchObject({ dispatched: false, reason: 'stale_offer' });
+    expect(await getOrder(order.id)).toEqual(afterMutation);
+    expect(await getBatchRow(staleBatchId)).not.toBeNull();
+  });
+
+  it('normalization restores complete solo earning/base/return/peak plus duration and ETA under return pay', async () => {
+    await signInAdmin();
+    await setPayoutSettings({ return_pay_enabled: true, return_pay_per_km: 3 });
+    const rider = await newRider();
+    const order = await newOrder({
+      riderId: rider.id,
+      distanceKm: 3,
+      riderPeakPay: 10,
+      riderEarning: 99,
+      riderBasePay: 50,
+      riderReturnPay: 20,
+      durationSeconds: 900,
+      etaMinutes: 20,
+    });
+    const staleBatchId = await createBatch(rider.id, [randomUUID()]);
+    await attachToBatch(order.id, staleBatchId, 1);
+    await seedPickupCode(order.id, STOP1_CODE);
+
+    const result = await dispatchOrder(order.id);
+    expect(result.success, result.success ? '' : result.error).toBe(true);
+
+    const row = await getOrder(order.id);
+    expect(row.order_status).toBe('out_for_delivery');
+    expect(row.batch_id).toBeNull();
+    expect(row.batch_index).toBeNull();
+    expect(row.rider_base_pay).toBe(36);
+    expect(row.rider_return_pay).toBe(9);
+    expect(row.rider_peak_pay).toBe(10);
+    expect(row.rider_earning).toBe(55);
+    expect(row.duration_seconds).toBe(420);
+    expect(row.eta_minutes).toBe(7);
+    expect(await getBatchRow(staleBatchId)).toBeNull();
+  });
+
+  it('generates a second-order offer with pre-existing stale invalid active and candidate batch metadata without mutating on read', async () => {
+    const rider = await newRider();
+    const r = resto();
+    const active = await newOrder({
+      riderId: rider.id,
+      lat: r.lat + 0.009,
+      lng: r.lng,
+      distanceKm: 1.2,
+      durationSeconds: 300,
+      riderPeakPay: 5,
+      riderBasePay: 20,
+      riderReturnPay: 0,
+      riderEarning: 25,
+      prepDeadline: futureIso(30),
+      etaMinutes: 35,
+      createdAt: pastIso(20),
+      acceptedAt: pastIso(18),
+      riderAcceptedAt: pastIso(18),
+      etaLastUpdated: pastIso(17),
+      foodReadyAt: pastIso(1),
+    });
+    const candidate = await newOrder({
+      riderId: null,
+      lat: r.lat + 0.004,
+      lng: r.lng,
+      distanceKm: 0.6,
+      durationSeconds: 180,
+      riderPeakPay: 7,
+      prepDeadline: futureIso(45),
+      etaMinutes: 40,
+      createdAt: pastIso(10),
+      foodReadyAt: pastIso(1),
+    });
+    const staleActiveBatchId = await createBatch(rider.id, [randomUUID()]);
+    await attachToBatch(active.id, staleActiveBatchId, 1);
+    // Candidate stale membership: the assignment trigger requires a rider on
+    // insert, so seed it assigned then clear the rider while batch metadata
+    // stays behind (the stale shape this guard is meant to recover from).
+    await patchOrder(candidate.id, { rider_id: rider.id });
+    const staleCandidateBatchId = await createBatch(rider.id, [candidate.id]);
+    await attachToBatch(candidate.id, staleCandidateBatchId, 1);
+    await patchOrder(candidate.id, { rider_id: null });
+    await setRiderAt(rider.id, r.lat, r.lng);
+    const token = await mintRiderToken(rider);
+
+    const beforeActive = await getOrder(active.id);
+    const beforeCandidate = await getOrder(candidate.id);
+    const beforeActiveBatch = await getBatchRow(staleActiveBatchId);
+    const beforeCandidateBatch = await getBatchRow(staleCandidateBatchId);
+
+    const offerRes = await getOffersForRider(token);
+    expect(offerRes.success, offerRes.success ? '' : offerRes.error).toBe(true);
+    const offer = offerRes.secondOrderOffer;
+    expect(offer).not.toBeNull();
+    expect(offer!.activeOrderId).toBe(active.id);
+    expect(offer!.candidateOrderId).toBe(candidate.id);
+
+    expect(await getOrder(active.id)).toEqual(beforeActive);
+    expect(await getOrder(candidate.id)).toEqual(beforeCandidate);
+    expect(await getBatchRow(staleActiveBatchId)).toEqual(beforeActiveBatch);
+    expect(await getBatchRow(staleCandidateBatchId)).toEqual(beforeCandidateBatch);
+
+    const accepted = await acceptSecondOrderOffer(token, rider.id, offer!);
+    expect(accepted.success, accepted.success ? '' : accepted.error).toBe(true);
+
+    const activeAfter = await getOrder(active.id);
+    const candidateAfter = await getOrder(candidate.id);
+    expect(await getBatchRow(staleActiveBatchId)).toBeNull();
+    expect(await getBatchRow(staleCandidateBatchId)).toBeNull();
+    expect(activeAfter.batch_id).toBeTruthy();
+    expect(activeAfter.batch_id).not.toBe(staleActiveBatchId);
+    expect(activeAfter.batch_id).not.toBe(staleCandidateBatchId);
     expect(activeAfter.batch_id).toBe(candidateAfter.batch_id);
     expect(candidateAfter.rider_id).toBe(rider.id);
     expect(new Set([activeAfter.batch_index, candidateAfter.batch_index])).toEqual(new Set([1, 2]));

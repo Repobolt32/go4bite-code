@@ -610,19 +610,22 @@ describe('Ticket #211 automatic ready-only batching and atomic second-order acce
       .update({ closed_at: null, closed_reason: null, closed_by: null })
       .eq('order_id', candidateId);
 
-    // Already batched active order.
+    // Active order attached to a protected (partial pickup) batch stays ineligible.
     const draftBatchId = randomUUID();
+    const siblingId = await newOrder({ orderStatus: 'delivered', riderId: rider.id });
     createdBatchIds.push(draftBatchId);
     await supabaseAdmin.from('batches').insert({
       id: draftBatchId,
       rider_id: rider.id,
-      order_ids: [],
-      stop_order: [],
+      order_ids: [activeId, siblingId],
+      stop_order: [activeId, siblingId],
       created_by: 'integration-test',
     });
-    await updateOrder(activeId, { batch_id: draftBatchId });
-    await expectNoOffer('active already batched');
-    await updateOrder(activeId, { batch_id: null });
+    await updateOrder(activeId, { batch_id: draftBatchId, batch_index: 1 });
+    await updateOrder(siblingId, { batch_id: draftBatchId, batch_index: 2 });
+    await expectNoOffer('active in protected batch');
+    await updateOrder(activeId, { batch_id: null, batch_index: null });
+    await updateOrder(siblingId, { batch_id: null, batch_index: null });
     await supabaseAdmin.from('batches').delete().eq('id', draftBatchId);
     createdBatchIds.splice(createdBatchIds.indexOf(draftBatchId), 1);
 

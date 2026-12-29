@@ -2067,6 +2067,26 @@ export type Database = {
           survivor_order_id: string | null
         }[]
       }
+      normalize_invalid_prepickup_batch: {
+        Args: {
+          p_batch_id: string
+          p_solo_metrics?: Json | null
+          p_apply?: boolean | null
+        }
+        Returns: boolean
+      }
+      normalize_invalid_prepickup_batch_v2: {
+        Args: {
+          p_batch_id: string
+          p_metrics?: Json | null
+          p_apply?: boolean | null
+        }
+        Returns: {
+          ok: boolean
+          normalized: boolean
+          reason: string
+        }[]
+      }
       report_pickup_issue_v2: {
         Args: {
           p_order_id: string

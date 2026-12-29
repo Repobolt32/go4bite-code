@@ -94,6 +94,18 @@ export function isPickupStarted(row: SecondOrderOrderRow): boolean {
 
 export interface SecondOrderEligibilityOptions {
   allowBatched?: boolean;
+  invalidPrePickupBatchIds?: ReadonlySet<string>;
+}
+
+function batchAllowsEligibility(
+  row: SecondOrderOrderRow,
+  options: SecondOrderEligibilityOptions,
+): boolean {
+  return (
+    row.batch_id == null ||
+    options.allowBatched === true ||
+    options.invalidPrePickupBatchIds?.has(row.batch_id) === true
+  );
 }
 
 export function isActiveOrderEligibleForSecondOrder(
@@ -103,7 +115,7 @@ export function isActiveOrderEligibleForSecondOrder(
 ): boolean {
   return (
     row.order_status === 'ready' &&
-    (options.allowBatched || row.batch_id == null) &&
+    batchAllowsEligibility(row, options) &&
     row.restaurant_id != null &&
     row.restaurant_id.trim() !== '' &&
     !isPickupStarted(row) &&
@@ -122,7 +134,7 @@ export function isCandidateOrderEligibleForSecondOrder(
     row.order_status === 'ready' &&
     row.rider_id == null &&
     row.rapido_booked_at == null &&
-    (options.allowBatched || row.batch_id == null) &&
+    batchAllowsEligibility(row, options) &&
     row.restaurant_id != null &&
     activeRestaurantId != null &&
     row.restaurant_id === activeRestaurantId &&

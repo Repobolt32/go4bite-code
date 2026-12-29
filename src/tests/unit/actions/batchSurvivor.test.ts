@@ -14,8 +14,20 @@ const ownerMocks = vi.hoisted(() => ({
   mockInitiateRefund: vi.fn().mockResolvedValue({ success: true }),
 }));
 
+const otpMocks = vi.hoisted(() => ({
+  mockEnsureReturnOtp: vi.fn().mockResolvedValue({ success: true }),
+}));
+
 vi.mock('@/app/actions/ownerActions', () => ({
   initiateRefund: ownerMocks.mockInitiateRefund,
+}));
+
+vi.mock('@/lib/otpIssuer', () => ({
+  ensureReturnOtp: otpMocks.mockEnsureReturnOtp,
+}));
+
+vi.mock('@/lib/riderPayoutConfig', () => ({
+  getRiderPayoutConfig: vi.fn().mockResolvedValue({ flatUpTo2Km: 20, perKmAbove2: 12 }),
 }));
 
 vi.mock('@/lib/pickupCode', () => ({
@@ -163,7 +175,7 @@ describe('HUNT-006 — batched order cancel/delete goes through batch cleanup', 
     expect(mocks.mockDissolveBatchForOrder).toHaveBeenCalledWith(VALID_ORDER, BATCH_ID);
   });
 
-  it('cancel: reports a failed dissolution without hiding the cancel', async () => {
+  it('cancel: reports a failed dissolution as a warning without hiding the cancel', async () => {
     arrangeCancel({
       order_status: 'ready',
       payment_status: 'pending',
@@ -178,9 +190,158 @@ describe('HUNT-006 — batched order cancel/delete goes through batch cleanup', 
 
     const result = await updateOrderStatus(VALID_ORDER, 'cancelled');
 
-    expect(result.success).toBe(false);
-    expect(result.error).toMatch(/batch cleanup failed/i);
-    expect(result.error).not.toMatch(/cancel_order_batch_cleanup_v2/);
+    expect(result.success).toBe(true);
+    expect(result.warning).toMatch(/other stop in its batch could not be released/i);
+    expect(result.warning).not.toMatch(/dissolve_batch|Could not release the other stop/);
+  });
+
+  it('cancel: still flags and initiates a refund when batch cleanup refuses', async () => {
+    const updates: Array<{ payload: unknown; filters: unknown[] }> = [];
+    let ordersCall = 0;
+    mocks.mockFrom.mockImplementation((table: string) => {
+      if (table === 'restaurant_profile') return profileStub;
+      if (table === 'restaurant_settings') return settingsStub;
+      if (table === 'orders') {
+        ordersCall++;
+        if (ordersCall === 1) {
+          return fetchOrderChain({
+            order_status: 'ready',
+            payment_status: 'paid',
+            payment_method: 'online',
+            batch_id: BATCH_ID,
+            rider_id: null,
+            total_amount: 240,
+            items: [{ price: 200, quantity: 1 }],
+            delivery_fee: 40,
+            discount_amount: 0,
+            restaurant_id: 'r1',
+            created_at: '2026-01-01T00:00:00.000Z',
+          });
+        }
+        if (ordersCall === 2) {
+          return guardedUpdateChain({ id: VALID_ORDER, payment_status: 'paid', batch_id: BATCH_ID });
+        }
+        return {
+          update: (payload: unknown) => {
+            const record = { payload, filters: [] as unknown[] };
+            updates.push(record);
+            return {
+              eq: (column: string, value: unknown) => {
+                record.filters.push([column, value]);
+                return {
+                  eq: (column2: string, value2: unknown) => {
+                    record.filters.push([column2, value2]);
+                    return Promise.resolve({ error: null });
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      throw new Error(`unexpected table ${table}`);
+    });
+    mocks.mockDissolveBatchForOrder.mockResolvedValueOnce({
+      success: false,
+      error: 'stale_offer',
+    });
+
+    const result = await updateOrderStatus(VALID_ORDER, 'cancelled');
+
+    expect(result.success).toBe(true);
+    expect(result.warning).toMatch(/other stop in its batch could not be released/i);
+    expect(updates).toContainEqual({
+      payload: { payment_status: 'requires_refund' },
+      filters: [['id', VALID_ORDER], ['payment_status', 'paid']],
+    });
+    expect(ownerMocks.mockInitiateRefund).toHaveBeenCalledWith(VALID_ORDER, expect.any(Number));
+  });
+
+  it('cancel: still creates the stage-3 return record and OTP when batch cleanup refuses', async () => {
+    let inserted: Record<string, unknown> | null = null;
+    let ordersCall = 0;
+    mocks.mockFrom.mockImplementation((table: string) => {
+      if (table === 'restaurant_profile') return profileStub;
+      if (table === 'restaurant_settings') return settingsStub;
+      if (table === 'orders') {
+        ordersCall++;
+        if (ordersCall === 1) {
+          return fetchOrderChain({
+            order_status: 'out_for_delivery',
+            payment_status: 'paid',
+            payment_method: 'online',
+            batch_id: BATCH_ID,
+            rider_id: 'r1',
+            total_amount: 240,
+            items: [{ price: 200, quantity: 1 }],
+            delivery_fee: 40,
+            discount_amount: 0,
+            restaurant_id: 'rest1',
+            distance_km: 3,
+            created_at: '2026-01-01T00:00:00.000Z',
+          });
+        }
+        if (ordersCall === 2) {
+          return guardedUpdateChain({ id: VALID_ORDER, payment_status: 'paid', batch_id: BATCH_ID });
+        }
+        return {
+          update: () => ({
+            eq: () => ({ eq: () => Promise.resolve({ error: null }) }),
+          }),
+        };
+      }
+      if (table === 'order_returns') {
+        return {
+          insert: (payload: Record<string, unknown>) => {
+            inserted = payload;
+            return Promise.resolve({ error: null });
+          },
+        };
+      }
+      throw new Error(`unexpected table ${table}`);
+    });
+    mocks.mockDissolveBatchForOrder.mockResolvedValueOnce({
+      success: false,
+      error: 'invalid_payout',
+    });
+
+    const result = await updateOrderStatus(VALID_ORDER, 'cancelled');
+
+    expect(result.success).toBe(true);
+    expect(result.warning).toMatch(/other stop in its batch could not be released/i);
+    expect(inserted).toEqual(expect.objectContaining({
+      order_id: VALID_ORDER,
+      rider_id: 'r1',
+      batch_id: BATCH_ID,
+      status: 'pending',
+      restaurant_id: 'rest1',
+    }));
+    expect(ownerMocks.mockInitiateRefund).toHaveBeenCalledWith(VALID_ORDER, expect.any(Number));
+    expect(otpMocks.mockEnsureReturnOtp).toHaveBeenCalledWith(VALID_ORDER);
+  });
+
+  it('cancel retry: already cancelled order does not rerun batch cleanup, refund, or return creation', async () => {
+    mocks.mockFrom.mockImplementation((table: string) => {
+      if (table === 'orders') {
+        return fetchOrderChain({
+          order_status: 'cancelled',
+          payment_status: 'paid',
+          payment_method: 'online',
+          batch_id: BATCH_ID,
+          rider_id: 'r1',
+          total_amount: 240,
+        });
+      }
+      throw new Error(`unexpected table ${table}`);
+    });
+
+    const result = await updateOrderStatus(VALID_ORDER, 'cancelled');
+
+    expect(result).toEqual({ success: true });
+    expect(mocks.mockDissolveBatchForOrder).not.toHaveBeenCalled();
+    expect(ownerMocks.mockInitiateRefund).not.toHaveBeenCalled();
+    expect(mocks.mockFrom).not.toHaveBeenCalledWith('order_returns');
+    expect(otpMocks.mockEnsureReturnOtp).not.toHaveBeenCalled();
   });
 
   it('deleteOrder: delegates the batched soft-deleted order to dissolveBatchForOrder', async () => {
