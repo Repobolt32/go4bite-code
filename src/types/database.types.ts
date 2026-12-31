@@ -1501,6 +1501,60 @@ export type Database = {
         }
         Relationships: []
       }
+      rider_debt_movements: {
+        Row: {
+          amount: number
+          balance_after: number
+          client_request_id: string | null
+          created_at: string
+          id: string
+          movement_type: string
+          original_entry_id: string | null
+          reason: string | null
+          recorded_at: string
+          recorded_by_role: string
+          reference: string | null
+          reference_id: string | null
+          reference_kind: string | null
+          rider_id: string
+          settlement_id: string | null
+        }
+        Insert: {
+          amount: number
+          balance_after: number
+          client_request_id?: string | null
+          created_at?: string
+          id?: string
+          movement_type: string
+          original_entry_id?: string | null
+          reason?: string | null
+          recorded_at?: string
+          recorded_by_role?: string
+          reference?: string | null
+          reference_id?: string | null
+          reference_kind?: string | null
+          rider_id: string
+          settlement_id?: string | null
+        }
+        Update: {
+          amount?: number
+          balance_after?: number
+          client_request_id?: string | null
+          created_at?: string
+          id?: string
+          movement_type?: string
+          original_entry_id?: string | null
+          reason?: string | null
+          recorded_at?: string
+          recorded_by_role?: string
+          reference?: string | null
+          reference_id?: string | null
+          reference_kind?: string | null
+          rider_id?: string
+          settlement_id?: string | null
+        }
+        Relationships: []
+      }
       rider_earnings: {
         Row: {
           amount: number | null
@@ -1655,6 +1709,7 @@ export type Database = {
           debt_in: number
           debt_out: number
           debt_recovered: number
+          debt_reserved: number | null
           earnings_total: number
           id: string
           legacy_settlement_id: string | null
@@ -1675,6 +1730,7 @@ export type Database = {
           debt_in?: number
           debt_out?: number
           debt_recovered?: number
+          debt_reserved?: number | null
           earnings_total?: number
           id?: string
           legacy_settlement_id?: string | null
@@ -1695,6 +1751,7 @@ export type Database = {
           debt_in?: number
           debt_out?: number
           debt_recovered?: number
+          debt_reserved?: number | null
           earnings_total?: number
           id?: string
           legacy_settlement_id?: string | null
@@ -2439,6 +2496,10 @@ export type Database = {
         Args: { p_confirmed_by?: string | null; p_notes?: string | null; p_settlement_id: string }
         Returns: Json
       }
+      get_rider_debt_history: {
+        Args: { p_limit?: number; p_offset?: number; p_rider_id: string }
+        Returns: Json
+      }
       get_rider_earning_activity_summary: {
         Args: { p_end: string; p_rider_id: string; p_start: string }
         Returns: Json
@@ -2510,6 +2571,20 @@ export type Database = {
           last_payment_at: string | null
           period_confirmed_cash: number
         }[]
+      }
+      record_rider_debt_adjustment: {
+        Args: {
+          p_amount: number
+          p_client_request_id?: string | null
+          p_movement_type: string
+          p_recorded_by_role?: string | null
+          p_reason?: string | null
+          p_reference?: string | null
+          p_reference_id?: string | null
+          p_reference_kind?: string | null
+          p_rider_id: string
+        }
+        Returns: Json
       }
       reserve_rider_settlement: {
         Args: { p_notes?: string | null; p_rider_id: string }

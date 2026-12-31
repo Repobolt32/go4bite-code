@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   reserveRiderSettlement: vi.fn(),
   confirmRiderSettlement: vi.fn(),
   cancelRiderSettlement: vi.fn(),
+  getRiderDebtHistory: vi.fn(),
+  recordDebtRepayment: vi.fn(),
+  recordDebtWaiver: vi.fn(),
 }));
 
 vi.mock('@/app/actions/settlementActions', () => ({
@@ -15,6 +18,12 @@ vi.mock('@/app/actions/settlementActions', () => ({
   reserveRiderSettlement: mocks.reserveRiderSettlement,
   confirmRiderSettlement: mocks.confirmRiderSettlement,
   cancelRiderSettlement: mocks.cancelRiderSettlement,
+}));
+
+vi.mock('@/app/actions/debtAdjustmentActions', () => ({
+  getRiderDebtHistory: mocks.getRiderDebtHistory,
+  recordDebtRepayment: mocks.recordDebtRepayment,
+  recordDebtWaiver: mocks.recordDebtWaiver,
 }));
 
 const baseRow = (overrides: Partial<OwnerSettlementRow> = {}): OwnerSettlementRow => ({
@@ -75,9 +84,82 @@ const pendingSnapshot = (overrides: Partial<SettlementRequestSnapshot> = {}): Se
   ...overrides,
 });
 
+const debtHistory = (overrides: Partial<import('@/lib/debtAdjustments').RiderDebtHistory> = {}) => ({
+  rider_id: 'rider-1',
+  balance: 328,
+  debt_outstanding: 328,
+  debt_reserved: 0,
+  debt_adjustable: 328,
+  total: 3,
+  movements: [
+    {
+      id: 'm1',
+      rider_id: 'rider-1',
+      movement_type: 'waiver' as const,
+      amount: 228,
+      signed_amount: -228,
+      debt_delta: -228,
+      reason: 'Goodwill',
+      reference: null,
+      reference_kind: null,
+      reference_id: null,
+      settlement_id: null,
+      original_entry_id: null,
+      recorded_by_role: 'owner',
+      recorded_at: '2026-12-31T10:00:00.000Z',
+      client_request_id: null,
+      balance_after: 0,
+      running_balance: 0,
+    },
+    {
+      id: 'm2',
+      rider_id: 'rider-1',
+      movement_type: 'repayment' as const,
+      amount: 100,
+      signed_amount: -100,
+      debt_delta: -100,
+      reason: 'Cash received',
+      reference: 'RCPT-1',
+      reference_kind: null,
+      reference_id: null,
+      settlement_id: null,
+      original_entry_id: null,
+      recorded_by_role: 'owner',
+      recorded_at: '2026-12-31T09:00:00.000Z',
+      client_request_id: null,
+      balance_after: 100,
+      running_balance: 100,
+    },
+    {
+      id: 'm3',
+      rider_id: 'rider-1',
+      movement_type: 'settlement_earnings_deduction' as const,
+      amount: 600,
+      signed_amount: -600,
+      debt_delta: -600,
+      reason: 'Settlement earnings deduction',
+      reference: null,
+      reference_kind: null,
+      reference_id: null,
+      settlement_id: 'settlement-1',
+      original_entry_id: null,
+      recorded_by_role: 'owner',
+      recorded_at: '2026-12-30T09:00:00.000Z',
+      client_request_id: null,
+      balance_after: 328,
+      running_balance: 328,
+    },
+  ],
+  references: [],
+  ...overrides,
+});
+
 describe('RiderPayoutsPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getRiderDebtHistory.mockResolvedValue({ success: true, data: debtHistory() });
+    mocks.recordDebtRepayment.mockResolvedValue({ success: true, data: { id: 'm-new' } });
+    mocks.recordDebtWaiver.mockResolvedValue({ success: true, data: { id: 'm-new' } });
     mocks.reserveRiderSettlement.mockResolvedValue({ success: true });
     mocks.confirmRiderSettlement.mockResolvedValue({ success: true });
     mocks.cancelRiderSettlement.mockResolvedValue({ success: true });
@@ -465,5 +547,118 @@ describe('RiderPayoutsPanel', () => {
     expect(screen.getByText('Test Rider')).toBeInTheDocument();
     expect(screen.getByTestId('payouts-error')).toHaveTextContent('Could not load rider payouts');
     vi.useRealTimers();
+  });
+
+  it('opens debt management with authoritative balance, reserved/ adjustable amounts, and movement history with running balance', async () => {
+    mocks.getRiderSettlementOverview.mockResolvedValue({
+      success: true,
+      data: [baseRow({ debt_outstanding: 328, debt_reserved: 100, debt_adjustable: 228 })],
+    });
+    mocks.getRiderDebtHistory.mockResolvedValue({
+      success: true,
+      data: debtHistory({ debt_outstanding: 328, debt_reserved: 100, debt_adjustable: 228 }),
+    });
+
+    await act(async () => {
+      render(<RiderPayoutsPanel />);
+    });
+    expect(screen.getByTestId('debt-adjustable-rider-1')).toHaveTextContent('₹228 adjustable');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('manage-debt-rider-1'));
+    });
+
+    expect(mocks.getRiderDebtHistory).toHaveBeenCalledWith({ riderId: 'rider-1' });
+    const panel = screen.getByTestId('debt-panel');
+    expect(within(panel).getByTestId('debt-balance')).toHaveTextContent('₹328.00');
+    expect(within(panel).getByTestId('debt-reserved')).toHaveTextContent('₹100.00');
+    expect(within(panel).getByTestId('debt-adjustable')).toHaveTextContent('₹228.00');
+    expect(within(panel).getByTestId('debt-movement-waiver')).toHaveTextContent('Goodwill');
+    expect(within(panel).getByTestId('debt-movement-waiver')).toHaveTextContent('Balance ₹0.00');
+    expect(within(panel).getByTestId('debt-movement-repayment')).toHaveTextContent('Balance ₹100.00');
+    expect(within(panel).getByTestId('debt-movement-settlement_earnings_deduction')).toHaveTextContent(
+      'Balance ₹328.00',
+    );
+    expect(within(panel).getByTestId('debt-movement-settlement_earnings_deduction')).toHaveTextContent(
+      'Confirmed settlement',
+    );
+  });
+
+  it('records a repayment with a stable request id across retries and refreshes owner data', async () => {
+    mocks.getRiderSettlementOverview.mockResolvedValue({
+      success: true,
+      data: [baseRow({ debt_outstanding: 328, debt_adjustable: 328 })],
+    });
+    mocks.recordDebtRepayment
+      .mockResolvedValueOnce({ success: false, error: 'Temporary failure' })
+      .mockResolvedValueOnce({ success: true, data: { id: 'm-new', duplicate: false } });
+
+    await act(async () => {
+      render(<RiderPayoutsPanel />);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('manage-debt-rider-1'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('debt-action-repayment'));
+    });
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('debt-amount'), { target: { value: '100' } });
+      fireEvent.change(screen.getByTestId('debt-note'), { target: { value: 'Cash received' } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('debt-submit'));
+    });
+
+    expect(screen.getByTestId('debt-error')).toHaveTextContent('Temporary failure');
+    const firstPayload = mocks.recordDebtRepayment.mock.calls[0][0];
+    expect(firstPayload).toMatchObject({ riderId: 'rider-1', amount: '100', note: 'Cash received' });
+    expect(firstPayload.requestId).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('debt-submit'));
+    });
+    expect(mocks.recordDebtRepayment).toHaveBeenCalledTimes(2);
+    expect(mocks.recordDebtRepayment.mock.calls[1][0].requestId).toBe(firstPayload.requestId);
+    expect(mocks.getRiderDebtHistory.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(mocks.getRiderSettlementOverview.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByTestId('debt-form')).not.toBeInTheDocument();
+  });
+
+  it('requires a waiver reason and posts waivers with reason and reference', async () => {
+    mocks.getRiderSettlementOverview.mockResolvedValue({
+      success: true,
+      data: [baseRow({ debt_outstanding: 228, debt_adjustable: 228 })],
+    });
+
+    await act(async () => {
+      render(<RiderPayoutsPanel />);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('manage-debt-rider-1'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('debt-action-waiver'));
+    });
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('debt-amount'), { target: { value: '228' } });
+      fireEvent.click(screen.getByTestId('debt-submit'));
+    });
+    expect(mocks.recordDebtWaiver).not.toHaveBeenCalled();
+    expect(screen.getByTestId('debt-error')).toHaveTextContent('reason is required');
+
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('debt-reason'), { target: { value: 'Owner goodwill' } });
+      fireEvent.change(screen.getByTestId('debt-reference'), { target: { value: 'NOTE-7' } });
+      fireEvent.click(screen.getByTestId('debt-submit'));
+    });
+    expect(mocks.recordDebtWaiver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        riderId: 'rider-1',
+        amount: '228',
+        reason: 'Owner goodwill',
+        reference: 'NOTE-7',
+        requestId: expect.any(String),
+      }),
+    );
   });
 });
