@@ -73,6 +73,40 @@ function buildContent(order: {
   return { orderId: order.id, title: 'New order available', body };
 }
 
+/**
+ * Spec #225A ticket #235: targeted second-order hold offer push. Sends only to
+ * the named rider's registered subscriptions (never a broadcast) and carries
+ * no assignment; the app revalidates on tap/poll.
+ */
+export async function notifyRiderOfHoldOffer(
+  riderId: string,
+  offer: { candidateOrderId: string; combinedPayout: number; additionalEarning: number; kitchenWaitMinutes?: number },
+): Promise<boolean> {
+  try {
+    const { data: subs, error } = await supabaseAdmin
+      .from('push_subscriptions')
+      .select('*')
+      .eq('rider_id', riderId);
+    if (error) {
+      logger.error('[riderPush] hold offer subscriptions select failed:', error);
+      return false;
+    }
+    const rows = (subs ?? []) as PushSubscriptionRow[];
+    if (rows.length === 0) return false;
+    const waitText = (offer.kitchenWaitMinutes ?? 0) > 0 ? ' · up to 5 min kitchen wait' : '';
+    const content: OrderPushContent = {
+      orderId: offer.candidateOrderId,
+      title: 'Second order hold offer',
+      body: `Add ₹${offer.additionalEarning} · combined trip ₹${offer.combinedPayout}${waitText}`,
+    };
+    await Promise.all(rows.map((sub) => deliverToSubscription(sub, content)));
+    return true;
+  } catch (err) {
+    logger.error('[riderPush] notifyRiderOfHoldOffer failed:', err);
+    return false;
+  }
+}
+
 export function scheduleRiderOrderPush(
   orderId: string,
   notify: (orderId: string) => Promise<void> = notifyRidersOfOrder,

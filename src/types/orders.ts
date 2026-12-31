@@ -17,10 +17,21 @@ export interface OrderItem {
   [key: string]: Json | undefined;
 }
 
+export interface OrderBatchHoldSummary {
+  id: string;
+  batch_id: string;
+  active_order_id: string;
+  candidate_order_id: string;
+  started_at: string;
+  expires_at: string;
+}
+
 export interface OrderRecord extends Omit<OrderRow, 'items'> {
   items: OrderItem[];
   /** R-9: provider lifetime refunded amount (rupees) — see 20261026000000_order_refunded_amount.sql */
   refunded_amount?: number | null;
+  /** Live restaurant batch hold attached to this order (spec #225A). */
+  batch_hold?: OrderBatchHoldSummary | null;
 }
 
 export interface OrderSummary extends Omit<OrderSummaryRow, 'items'> {

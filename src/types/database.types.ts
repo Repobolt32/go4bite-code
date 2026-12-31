@@ -367,6 +367,84 @@ export type Database = {
         }
         Relationships: []
       }
+      batch_hold_offer_alerts: {
+        Row: {
+          alerted_at: string
+          candidate_order_id: string
+          active_order_id: string
+          rider_id: string
+        }
+        Insert: {
+          alerted_at?: string
+          candidate_order_id: string
+          active_order_id: string
+          rider_id: string
+        }
+        Update: {
+          alerted_at?: string
+          candidate_order_id?: string
+          active_order_id?: string
+          rider_id?: string
+        }
+        Relationships: []
+      }
+      batch_holds: {
+        Row: {
+          id: string
+          batch_id: string
+          rider_id: string
+          active_order_id: string
+          candidate_order_id: string
+          first_order_id: string
+          second_order_id: string
+          started_at: string
+          expires_at: string
+          resolved_at: string | null
+          outcome: string | null
+          cancelled_order_id: string | null
+          active_snapshot: Json
+          candidate_snapshot: Json
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          batch_id: string
+          rider_id: string
+          active_order_id: string
+          candidate_order_id: string
+          first_order_id: string
+          second_order_id: string
+          started_at?: string
+          expires_at: string
+          resolved_at?: string | null
+          outcome?: string | null
+          cancelled_order_id?: string | null
+          active_snapshot: Json
+          candidate_snapshot: Json
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          batch_id?: string
+          rider_id?: string
+          active_order_id?: string
+          candidate_order_id?: string
+          first_order_id?: string
+          second_order_id?: string
+          started_at?: string
+          expires_at?: string
+          resolved_at?: string | null
+          outcome?: string | null
+          cancelled_order_id?: string | null
+          active_snapshot?: Json
+          candidate_snapshot?: Json
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       categories: {
         Row: {
           created_at: string | null
@@ -958,6 +1036,10 @@ export type Database = {
           customer_arrival_at: string | null
           customer_arrival_lat: number | null
           customer_arrival_lng: number | null
+          restaurant_arrived_at: string | null
+          restaurant_arrival_lat: number | null
+          restaurant_arrival_lng: number | null
+          batching_suppressed_at: string | null
         }
         Insert: {
           accepted_at?: string | null
@@ -1041,6 +1123,10 @@ export type Database = {
           customer_arrival_at?: string | null
           customer_arrival_lat?: number | null
           customer_arrival_lng?: number | null
+          restaurant_arrived_at?: string | null
+          restaurant_arrival_lat?: number | null
+          restaurant_arrival_lng?: number | null
+          batching_suppressed_at?: string | null
         }
         Update: {
           accepted_at?: string | null
@@ -1124,6 +1210,10 @@ export type Database = {
           customer_arrival_at?: string | null
           customer_arrival_lat?: number | null
           customer_arrival_lng?: number | null
+          restaurant_arrived_at?: string | null
+          restaurant_arrival_lat?: number | null
+          restaurant_arrival_lng?: number | null
+          batching_suppressed_at?: string | null
         }
         Relationships: [
           {
@@ -2184,6 +2274,38 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      accept_second_order_batch_hold: {
+        Args: Record<string, unknown>
+        Returns: {
+          accepted: boolean
+          batch_id: string | null
+          order_ids: string[] | null
+          stop_order: Json
+          reason: string | null
+          hold_id: string | null
+          hold_expires_at: string | null
+          hold_outcome: string | null
+        }[]
+      }
+      record_restaurant_arrival: {
+        Args: {
+          p_order_id: string
+          p_rider_id: string
+        }
+        Returns: {
+          result: string
+          reason: string | null
+          arrived_at: string | null
+          arrival_lat: number | null
+          arrival_lng: number | null
+        }[]
+      }
+      resolve_expired_batch_holds: {
+        Args: {
+          p_limit?: number
+        }
+        Returns: number
+      }
       allocate_order_invoice_number: {
         Args: {
           p_order_id: string

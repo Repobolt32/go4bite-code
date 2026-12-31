@@ -109,6 +109,10 @@ export interface OrderRow {
   delivery_override_by: string | null;
   idempotency_key: string | null;
   cancel_reason: string | null;
+  restaurant_arrived_at?: string | null;
+  restaurant_arrival_lat?: number | null;
+  restaurant_arrival_lng?: number | null;
+  batching_suppressed_at?: string | null;
 }
 
 const ORDER_COLUMNS = [
@@ -145,6 +149,10 @@ const ORDER_COLUMNS = [
   'delivery_override_by',
   'idempotency_key',
   'cancel_reason',
+  'restaurant_arrived_at',
+  'restaurant_arrival_lat',
+  'restaurant_arrival_lng',
+  'batching_suppressed_at',
 ].join(', ');
 
 export async function getOrder(orderId: string): Promise<OrderRow> {

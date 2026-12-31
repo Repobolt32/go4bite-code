@@ -9,6 +9,20 @@ import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } fr
 import { logger } from '@/lib/logger';
 import { useToast } from '@/components/ui/ToastProvider';
 import { RIDER_OFFER_REFRESH_EVENT } from '@/hooks/usePushRegistration';
+import { BATCH_HOLD_WAIT_NOTICE } from '@/lib/restaurantBatchHolds';
+
+function formatDeadlineClock(ms: number): string {
+  if (!Number.isFinite(ms)) return '—';
+  try {
+    return new Date(ms).toLocaleTimeString('en-IN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    return new Date(ms).toISOString();
+  }
+}
 
 interface BroadcastOrder {
   id: string;
@@ -291,6 +305,26 @@ export default function OrderBroadcast({
           <p className="text-xs text-[#9C9C9C] mb-3">
             Additional earnings: ₹{secondOrderOffer.additionalEarning} vs current assignment ₹{secondOrderOffer.currentEarning}
           </p>
+          {secondOrderOffer.holdMode && (
+            <div
+              data-testid="second-order-hold-details"
+              className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] text-amber-200 space-y-1"
+            >
+              <p data-testid="second-order-hold-label" className="font-semibold uppercase tracking-wider">
+                Restaurant hold · pick up both orders before delivery
+              </p>
+              <p data-testid="second-order-ready-by">
+                Ready by {formatDeadlineClock(secondOrderOffer.deadlines.firstOrder.deadlineAtMs)} /{' '}
+                {formatDeadlineClock(secondOrderOffer.deadlines.secondOrder.deadlineAtMs)}
+              </p>
+              <p data-testid="second-order-stop-order">
+                Stop 1 → Stop 2 follows the shown stop order
+              </p>
+              {(secondOrderOffer.kitchenWaitMinutes ?? 0) > 0 && (
+                <p data-testid="second-order-kitchen-wait">{BATCH_HOLD_WAIT_NOTICE}</p>
+              )}
+            </div>
+          )}
           <div className="flex gap-3">
             <button
               data-testid="second-order-accept-btn"

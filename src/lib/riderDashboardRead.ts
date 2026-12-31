@@ -190,7 +190,7 @@ export async function computeRiderStats(riderId: string): Promise<RiderDashboard
 }
 
 export const RIDER_ACTIVE_ORDER_COLUMNS =
-  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, pickup_otp_verified_at, rider_started_at, pickup_issue_at, customer_arrival_at, customer_arrival_lat, customer_arrival_lng';
+  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, pickup_otp_verified_at, rider_started_at, pickup_issue_at, customer_arrival_at, customer_arrival_lat, customer_arrival_lng, restaurant_arrived_at';
 
 const RIDER_ACTIVE_ORDER_KEYS = [
   'id',
@@ -215,6 +215,7 @@ const RIDER_ACTIVE_ORDER_KEYS = [
   'customer_arrival_at',
   'customer_arrival_lat',
   'customer_arrival_lng',
+  'restaurant_arrived_at',
 ] as const;
 
 export function sanitizeRiderActiveOrder(row: Record<string, unknown>): Record<string, unknown> {
@@ -370,6 +371,63 @@ async function attachCustomerUnavailableContext(
   });
 }
 
+
+interface BatchHoldRow {
+  id?: unknown;
+  batch_id?: unknown;
+  active_order_id?: unknown;
+  candidate_order_id?: unknown;
+  started_at?: unknown;
+  expires_at?: unknown;
+  outcome?: unknown;
+}
+
+async function attachBatchHoldContext(
+  rows: Record<string, unknown>[],
+): Promise<Record<string, unknown>[]> {
+  const orderIds = rows
+    .map((row) => row.id)
+    .filter((id): id is string => typeof id === 'string');
+  if (orderIds.length === 0) return rows;
+
+  const holdsRes = await Promise.resolve()
+    .then(() =>
+      supabaseAdmin
+        .from('batch_holds')
+        .select('id, batch_id, active_order_id, candidate_order_id, started_at, expires_at, outcome')
+        .in('active_order_id', orderIds)
+        .is('outcome', null),
+    )
+    .catch((err) => ({ data: null, error: err }));
+
+  const holdRows = Array.isArray(holdsRes?.data)
+    ? (holdsRes.data as unknown as BatchHoldRow[])
+    : [];
+  const holdByOrder = new Map<string, BatchHoldRow>();
+  for (const hold of holdRows) {
+    if (typeof hold.active_order_id === 'string' && hold.outcome == null) {
+      holdByOrder.set(hold.active_order_id, hold);
+    }
+  }
+
+  return rows.map((row) => {
+    const id = typeof row.id === 'string' ? row.id : '';
+    const hold = holdByOrder.get(id);
+    if (!hold) return row;
+    return {
+      ...row,
+      batch_hold: {
+        id: String(hold.id ?? ''),
+        batch_id: String(hold.batch_id ?? ''),
+        active_order_id: String(hold.active_order_id ?? ''),
+        candidate_order_id: String(hold.candidate_order_id ?? ''),
+        started_at: String(hold.started_at ?? ''),
+        expires_at: String(hold.expires_at ?? ''),
+      },
+    };
+  });
+}
+
 export async function fetchActiveOrders(riderId: string): Promise<Record<string, unknown>[]> {
   const { data, error } = await supabaseAdmin
     .from('orders')
@@ -386,11 +444,17 @@ export async function fetchActiveOrders(riderId: string): Promise<Record<string,
   const sanitized = ((data || []) as unknown as Record<string, unknown>[]).map(
     sanitizeRiderActiveOrder,
   );
+  let withContext = sanitized;
   try {
-    return await attachCustomerUnavailableContext(sanitized);
+    withContext = await attachCustomerUnavailableContext(withContext);
   } catch (err) {
     logger.warn('[riderDashboardRead] customer-unavailable context unavailable:', err);
-    return sanitized;
+  }
+  try {
+    return await attachBatchHoldContext(withContext);
+  } catch (err) {
+    logger.warn('[riderDashboardRead] batch-hold context unavailable:', err);
+    return withContext;
   }
 }
 
@@ -503,8 +567,9 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
       return summary?.status === 'active';
     }),
   );
+  const hasBatchHold = Boolean(activeOrders?.some((o) => o.batch_hold != null));
   let serverNow: string | undefined;
-  if (hasActiveCustomerWait) {
+  if (hasActiveCustomerWait || hasBatchHold) {
     try {
       serverNow = await withTimeout(readDbNowIso(), RIDER_DB_TIMEOUT_MS, 'rider db clock');
     } catch {

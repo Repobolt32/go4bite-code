@@ -14,6 +14,7 @@ export const AUTOMATIC_BATCH_MAX_ADDED_DELAY_MINUTES = 5;
 export const AUTOMATIC_BATCH_FIRST_STOP_HANDOVER_MINUTES = 2;
 export const AUTOMATIC_BATCH_DEADLINE_BUFFER_MINUTES = 5;
 export const AUTOMATIC_BATCH_LOCATION_MAX_AGE_MS = 60_000;
+export const AUTOMATIC_BATCH_KITCHEN_WAIT_MINUTES = 5;
 
 export interface AutomaticBatchLeg {
   distanceKm: number;
@@ -90,6 +91,9 @@ export interface SecondOrderOffer {
     secondOrder: AutomaticBatchDeadlineSnapshot;
   };
   version: string;
+  /** Present on restaurant-arrival hold offers (spec #225A). */
+  holdMode?: boolean;
+  kitchenWaitMinutes?: number;
 }
 
 export interface SequenceEvaluation {
@@ -139,6 +143,7 @@ export interface AutomaticBatchEvaluationInput {
   nowMs: number;
   payoutConfig: RiderPayoutConfig;
   resolveLeg?: AutomaticBatchLegResolver;
+  holdMode?: boolean;
 }
 
 export interface AutomaticBatchSelectionInput {
@@ -149,6 +154,7 @@ export interface AutomaticBatchSelectionInput {
   nowMs: number;
   payoutConfig: RiderPayoutConfig;
   resolveLeg?: AutomaticBatchLegResolver;
+  holdMode?: boolean;
 }
 
 function isValidCoordinate(
@@ -385,6 +391,7 @@ function buildVersion(input: {
   stopOrder: [string, string];
   route: SecondOrderOfferRoute;
   deadlines: { firstOrder: AutomaticBatchDeadlineSnapshot; secondOrder: AutomaticBatchDeadlineSnapshot };
+  holdMode?: boolean;
 }): string {
   return fingerprint({
     activeOrder: orderSnapshotForVersion(input.activeOrder),
@@ -392,6 +399,7 @@ function buildVersion(input: {
     stopOrder: input.stopOrder,
     route: input.route,
     deadlines: input.deadlines,
+    holdMode: input.holdMode === true,
   });
 }
 
@@ -405,6 +413,8 @@ function evaluateSequence(params: {
   riderToRestaurant: AutomaticBatchLeg;
   nowMs: number;
   resolver: AutomaticBatchLegResolver;
+  kitchenWaitMs?: number;
+  excludeKitchenWaitFromDelay?: boolean;
 }): { evaluation: SequenceEvaluation; crossLeg: AutomaticBatchLeg | null } {
   const {
     first,
@@ -416,6 +426,8 @@ function evaluateSequence(params: {
     riderToRestaurant,
     nowMs,
     resolver,
+    kitchenWaitMs = 0,
+    excludeKitchenWaitFromDelay = false,
   } = params;
   const firstPoint = { lat: first.lat, lng: first.lng };
   const secondPoint = { lat: second.lat, lng: second.lng };
@@ -445,10 +457,19 @@ function evaluateSequence(params: {
   const handoverMs = AUTOMATIC_BATCH_FIRST_STOP_HANDOVER_MINUTES * 60_000;
   const soloFirstArrivalMs = nowMs + riderToRestaurantMs + firstSolo.durationSeconds * 1000;
   const soloSecondArrivalMs = nowMs + riderToRestaurantMs + secondSolo.durationSeconds * 1000;
-  const batchedFirstArrivalMs = soloFirstArrivalMs;
+  // Kitchen wait (hold mode only) is applied before leaving the restaurant;
+  // route delay is measured against solo arrival excluding that wait.
+  const batchedFirstArrivalMs =
+    soloFirstArrivalMs + kitchenWaitMs;
   const batchedSecondArrivalMs = batchedFirstArrivalMs + handoverMs + crossLeg.durationSeconds * 1000;
-  const addedDelayFirstMs = batchedFirstArrivalMs - soloFirstArrivalMs;
-  const addedDelaySecondMs = batchedSecondArrivalMs - soloSecondArrivalMs;
+  const delayBaseFirstMs = excludeKitchenWaitFromDelay
+    ? batchedFirstArrivalMs - kitchenWaitMs
+    : batchedFirstArrivalMs;
+  const delayBaseSecondMs = excludeKitchenWaitFromDelay
+    ? batchedSecondArrivalMs - kitchenWaitMs
+    : batchedSecondArrivalMs;
+  const addedDelayFirstMs = delayBaseFirstMs - soloFirstArrivalMs;
+  const addedDelaySecondMs = delayBaseSecondMs - soloSecondArrivalMs;
   const totalAddedDelayMs = addedDelayFirstMs + addedDelaySecondMs;
   const maxAddedDelayMs = Math.max(addedDelayFirstMs, addedDelaySecondMs);
   const firstSlackMs = firstDeadline.deadlineAtMs - batchedFirstArrivalMs;
@@ -539,10 +560,17 @@ export function evaluateAutomaticBatch(
     return { compatible: false, reason: 'stale_rider_location', evaluations: [], offer: null };
   }
 
-  const riderToRestaurant = normalizeLeg(resolver(riderPoint, restaurant));
+  const holdMode = input.holdMode === true;
+  const riderToRestaurant = holdMode
+    ? { distanceKm: 0, durationSeconds: 0 }
+    : normalizeLeg(resolver(riderPoint, restaurant));
   if (!riderToRestaurant) {
     return { compatible: false, reason: 'unresolved_route', evaluations: [], offer: null };
   }
+  const bothReady =
+    activeOrder.orderStatus === 'ready' && candidateOrder.orderStatus === 'ready';
+  const kitchenWaitMs =
+    holdMode && !bothReady ? AUTOMATIC_BATCH_KITCHEN_WAIT_MINUTES * 60_000 : 0;
 
   const activeSolo = resolveSoloLeg(activeOrder, restaurant, resolver);
   const candidateSolo = resolveSoloLeg(candidateOrder, restaurant, resolver);
@@ -566,6 +594,8 @@ export function evaluateAutomaticBatch(
     riderToRestaurant,
     nowMs: input.nowMs,
     resolver,
+    kitchenWaitMs,
+    excludeKitchenWaitFromDelay: holdMode,
   });
   const candidateFirst = evaluateSequence({
     first: candidateOrder,
@@ -577,6 +607,8 @@ export function evaluateAutomaticBatch(
     riderToRestaurant,
     nowMs: input.nowMs,
     resolver,
+    kitchenWaitMs,
+    excludeKitchenWaitFromDelay: holdMode,
   });
   const evaluations: [SequenceEvaluation, SequenceEvaluation] = [
     activeFirst.evaluation,
@@ -648,6 +680,7 @@ export function evaluateAutomaticBatch(
     stopOrder,
     route,
     deadlines: deadlineSnapshots,
+    holdMode,
   });
 
   const offer: SecondOrderOffer = {
@@ -664,6 +697,12 @@ export function evaluateAutomaticBatch(
     route,
     deadlines: deadlineSnapshots,
     version,
+    ...(holdMode
+      ? {
+          holdMode: true,
+          kitchenWaitMinutes: kitchenWaitMs > 0 ? AUTOMATIC_BATCH_KITCHEN_WAIT_MINUTES : 0,
+        }
+      : {}),
   };
 
   return { compatible: true, evaluations, chosen, offer };
@@ -683,6 +722,7 @@ export function selectBestSecondOrderOffer(
       nowMs: input.nowMs,
       payoutConfig: input.payoutConfig,
       resolveLeg: input.resolveLeg,
+      holdMode: input.holdMode,
     });
     if (result.compatible) {
       candidates.push({ offer: result.offer, chosen: result.chosen });
