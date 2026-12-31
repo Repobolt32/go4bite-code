@@ -56,6 +56,11 @@ async function newDeliveredOrder(riderId: string, overrides: Partial<SeedOrderIn
   return id;
 }
 
+async function clearEarningFacts(riderId: string): Promise<void> {
+  const { error } = await supabaseAdmin.from('rider_earnings').delete().eq('rider_id', riderId);
+  if (error) throw new Error(`[integration] clear earning facts failed: ${error.message}`);
+}
+
 async function riderTotals(riderId: string) {
   const { data, error } = await supabaseAdmin
     .from('riders')
@@ -98,6 +103,7 @@ describe('settleWeeklyPayout against the real settlement RPC', () => {
     const rider = await newRider();
     await newDeliveredOrder(rider.id, { riderEarning: 30 });
     await newDeliveredOrder(rider.id, { riderEarning: 45 });
+    await clearEarningFacts(rider.id);
     await signInAdmin();
 
     const before = await riderTotals(rider.id);
@@ -192,6 +198,7 @@ describe('settleWeeklyPayout against the real settlement RPC', () => {
     if (!badDate.success) expect(badDate.error).toMatch(/Monday/i);
 
     await newDeliveredOrder(rider.id, { riderEarning: 40 });
+    await clearEarningFacts(rider.id);
     const first = await settleWeeklyPayout({
       riderId: rider.id,
       weekStart: WEEK_START,
@@ -262,6 +269,7 @@ describe('settleWeeklyPayout against the real settlement RPC', () => {
       pickupOtpVerifiedAt: new Date().toISOString(),
     });
     expect(activeId).toBeTruthy();
+    await clearEarningFacts(rider.id);
     await signInAdmin();
 
     const result = await settleWeeklyPayout({

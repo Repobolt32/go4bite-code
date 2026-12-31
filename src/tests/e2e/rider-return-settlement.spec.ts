@@ -113,6 +113,23 @@ async function cancelThroughTracker(
     .toBe('cancelled');
 }
 
+async function openRiderEarnings(page: Page): Promise<void> {
+  await page.goto('/rider/dashboard');
+  await expect(page.getByText('Terminal', { exact: true })).toBeVisible();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const reject = page.locator('[data-testid="broadcast-reject-btn"]');
+    if (await reject.isVisible().catch(() => false)) {
+      await reject.click();
+    } else {
+      break;
+    }
+  }
+  await page.getByRole('button', { name: 'Earnings', exact: true }).click();
+  await expect(page.locator('[data-testid="tab-payout"]')).toBeVisible({ timeout: 20_000 });
+  await page.locator('[data-testid="tab-payout"]').click();
+  await expect(page.locator('[data-testid="payout-card"]')).toBeVisible({ timeout: 20_000 });
+}
+
 /**
  * Post-pickup cancellation and rider settlement:
  * - Stage-3 cancel creates a pending return with an expected return-leg payout
@@ -239,12 +256,21 @@ test.describe('Rider return handback and weekly settlement @smoke', () => {
 
       await otpInput.fill(otp);
       await otpSubmit.click();
-      await expect(
-        riderPage.locator(`[data-testid="return-otp-done-${orderId}"]`)
-      ).toBeVisible({ timeout: 15_000 });
       await expect
         .poll(async () => (await getReturnRow(orderId)).status, { timeout: 15_000 })
         .toBe('returned');
+      // The success refresh can unmount the whole return card before the
+      // transient done marker is observed; accept either the marker or the
+      // card disappearing, while rejecting a lingering error/input state.
+      const doneMarker = riderPage.locator(`[data-testid="return-otp-done-${orderId}"]`);
+      await expect
+        .poll(
+          async () =>
+            (await doneMarker.isVisible().catch(() => false)) ||
+            (await otpInput.count()) === 0,
+          { timeout: 15_000 }
+        )
+        .toBe(true);
 
       const returned = await getReturnRow(orderId);
       expect(returned.confirmed_by).toBe('rider');
@@ -281,11 +307,11 @@ test.describe('Rider return handback and weekly settlement @smoke', () => {
     }
   });
 
-  test('weekly settlement pays a returned leg once and marks the week settled', async ({
+  test('reserve shows pending to both roles, confirm records one payment and settles the week', async ({
     browser,
     resources,
   }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(240_000);
     const suffix = uniqueSuffix();
     const nowIso = new Date().toISOString();
     const restaurantId = await resolveRestaurantId();
@@ -332,6 +358,10 @@ test.describe('Rider return handback and weekly settlement @smoke', () => {
 
     const ownerContext = await newAdminContext(browser);
     const ownerPage = await ownerContext.newPage();
+    const observerContext = await newAdminContext(browser);
+    const observerPage = await observerContext.newPage();
+    const riderContext = await newRiderContext(browser, rider);
+    const riderPage = await riderContext.newPage();
     try {
       await ownerPage.goto('/admin/settlements');
       await expect(
@@ -347,50 +377,110 @@ test.describe('Rider return handback and weekly settlement @smoke', () => {
       await expect(paid).toHaveText('—');
       await expect(debt).toContainText('₹0');
 
-      let dialogMessage = '';
+      await openRiderEarnings(riderPage);
+      await expect(riderPage.locator('[data-testid="payout-status"]')).toContainText(
+        'Unsettled · ₹40 payable'
+      );
+      await expect(riderPage.locator('[data-testid="payout-cash-paid"]')).toHaveCount(0);
+
+      let reserveDialog = '';
       ownerPage.once('dialog', (dialog) => {
-        dialogMessage = dialog.message();
+        reserveDialog = dialog.message();
         dialog.accept().catch(() => {});
       });
-      await row.getByRole('button', { name: /Settle/i }).click();
+      await row.locator(`[data-testid="settle-${rider.id}"]`).click();
+
+      await expect(row.locator(`[data-testid="pending-confirm-${rider.id}"]`)).toBeVisible({
+        timeout: 20_000,
+      });
+      expect(reserveDialog).toContain(rider.name);
+      expect(reserveDialog).toContain('Start settlement');
+      expect(reserveDialog).toContain('₹40');
 
       await expect
         .poll(
           async () => {
             const { data } = await supabase
-              .from('rider_settlements')
-              .select('total_deliveries, total_earnings, total_amount, settled_at')
+              .from('rider_settlement_requests')
+              .select('status, earnings_total, cash_amount')
               .eq('rider_id', rider.id)
               .maybeSingle();
             if (!data) return '';
-            return `${data.total_deliveries}|${Number(data.total_earnings)}|${Number(
-              data.total_amount
-            )}|${data.settled_at ? 'settled' : 'open'}`;
+            return `${data.status}|${Number(data.earnings_total)}|${Number(data.cash_amount)}`;
           },
           { timeout: 20_000 }
         )
-        .toBe('0|40|40|settled');
+        .toBe('pending|40|40');
+      const { count: paymentCountBefore } = await supabase
+        .from('rider_payments')
+        .select('id', { count: 'exact', head: true })
+        .eq('rider_id', rider.id);
+      expect(paymentCountBefore ?? 0).toBe(0);
 
-      expect(dialogMessage).toContain(rider.name);
-      expect(dialogMessage).toContain('₹40');
+      // A second owner view sees the same pending reservation without a payment.
+      await observerPage.goto('/admin/settlements');
+      await expect(
+        observerPage.getByRole('heading', { name: 'Rider Settlements' })
+      ).toBeVisible();
+      const observerRow = observerPage.locator('tr', { hasText: rider.name });
+      await expect(observerRow).toBeVisible({ timeout: 20_000 });
+      await expect(observerRow.locator(`[data-testid="pending-${rider.id}"]`)).toContainText(
+        'Pending ₹40'
+      );
+      await expect(
+        observerRow.locator(`[data-testid="pending-confirm-${rider.id}"]`)
+      ).toBeVisible();
 
-      const { data: settlement, error: settlementError } = await supabase
+      // Rider view shows the pending reservation, not a paid record.
+      await openRiderEarnings(riderPage);
+      await expect(riderPage.locator('[data-testid="payout-status"]')).toContainText(
+        'Pending settlement ₹40 — awaiting owner confirmation'
+      );
+      await expect(riderPage.locator('[data-testid="payout-pending-cash"]')).toContainText('₹40');
+      await expect(riderPage.locator('[data-testid="payout-cash-paid"]')).toHaveCount(0);
+
+      let confirmDialog = '';
+      ownerPage.once('dialog', (dialog) => {
+        confirmDialog = dialog.message();
+        dialog.accept().catch(() => {});
+      });
+      await row.locator(`[data-testid="pending-confirm-${rider.id}"]`).click();
+
+      await expect
+        .poll(
+          async () => {
+            const { data: request } = await supabase
+              .from('rider_settlement_requests')
+              .select('status, cash_amount')
+              .eq('rider_id', rider.id)
+              .maybeSingle();
+            const { data: payment } = await supabase
+              .from('rider_payments')
+              .select('amount')
+              .eq('rider_id', rider.id)
+              .maybeSingle();
+            if (!request) return '';
+            return `${request.status}|${Number(request.cash_amount)}|${
+              payment ? Number(payment.amount) : 'none'
+            }`;
+          },
+          { timeout: 20_000 }
+        )
+        .toBe('confirmed|40|40');
+      expect(confirmDialog).toContain(rider.name);
+      expect(confirmDialog).toContain('Confirm you paid ₹40');
+
+      const { count: legacyCount } = await supabase
         .from('rider_settlements')
-        .select('week_start, total_deliveries, total_earnings, total_amount, settled_at')
-        .eq('rider_id', rider.id)
-        .single();
-      if (settlementError || !settlement) {
-        throw new Error(
-          `[e2e] Failed to read rider_settlements row: ${
-            settlementError?.message ?? 'no row'
-          }`
-        );
-      }
-      expect(settlement.week_start).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-      expect(settlement.total_deliveries).toBe(0);
-      expect(Number(settlement.total_earnings)).toBeCloseTo(40, 2);
-      expect(Number(settlement.total_amount)).toBeCloseTo(40, 2);
-      expect(settlement.settled_at).toBeTruthy();
+        .select('id', { count: 'exact', head: true })
+        .eq('rider_id', rider.id);
+      expect(legacyCount ?? 0).toBe(0);
+
+      await expect(paid).toContainText('₹40', { timeout: 20_000 });
+      await expect(balance).toContainText('₹0');
+      await expect(row.locator(`[data-testid="settle-${rider.id}"]`)).toBeDisabled();
+      await expect(row.locator(`[data-testid="outstanding-${rider.id}"]`)).toContainText('₹0');
+      await expect(debt).toContainText('₹0');
 
       const { data: riderRow, error: riderError } = await supabase
         .from('riders')
@@ -405,12 +495,14 @@ test.describe('Rider return handback and weekly settlement @smoke', () => {
       expect(Number(riderRow.total_settled)).toBeCloseTo(40, 2);
       expect(Number(riderRow.outstanding_penalty_debt)).toBe(0);
 
-      await expect(row.getByText('Settled', { exact: true })).toBeVisible({
-        timeout: 20_000,
-      });
-      await expect(paid).toContainText('₹40');
-      await expect(balance).toContainText('₹0');
+      await openRiderEarnings(riderPage);
+      await expect(riderPage.locator('[data-testid="payout-status"]')).toContainText('Settled');
+      await expect(riderPage.locator('[data-testid="payout-cash-paid"]')).toContainText('₹40');
+      await expect(riderPage.locator('[data-testid="final-payable"]')).toContainText('₹0');
+      await expect(riderPage.locator('[data-testid="payment-history"]')).toContainText('₹40');
     } finally {
+      await riderContext.close();
+      await observerContext.close();
       await ownerContext.close();
     }
   });

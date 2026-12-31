@@ -61,9 +61,9 @@ function expectedBasePay(
  * 2. Customer places a COD order inside the IST peak window.
  * 3. Owner accepts; online rider sees the combined trip payout as one price on
  *    the offer popup (no return/peak/bonus breakdown labels) and accepts it.
- * 4. Rider completes pickup & delivery handover; owner settles the week and
- *    verifies Base pay, Return pay, Peak pay, and Final payable in both the
- *    weekly payouts table and Settlement History.
+ * 4. Rider completes pickup & delivery handover; owner reserves and confirms
+ *    the settlement and verifies Base pay, Return pay, Peak pay, and Final
+ *    payable in both the payouts table and Settlement History.
  */
 test.describe('Rider trip payout — return pay and peak pay acceptance', () => {
   test('owner configures return + peak pay, rider sees single price on offer, and settlement snapshots components', async ({
@@ -319,35 +319,77 @@ test.describe('Rider trip payout — return pay and peak pay acceptance', () => 
         `₹${expectedTotal}`,
       );
 
+      let reserveDialog = '';
       ownerPage.once('dialog', (dlg) => {
+        reserveDialog = dlg.message();
         dlg.accept().catch(() => {});
       });
-      await payoutsRow.getByRole('button', { name: /Settle/i }).click();
+      await payoutsRow.locator(`[data-testid="settle-${rider.id}"]`).click();
 
-      await expect(payoutsRow.getByText('Settled', { exact: true })).toBeVisible({
-        timeout: 20_000,
+      await expect(
+        payoutsRow.locator(`[data-testid="pending-confirm-${rider.id}"]`)
+      ).toBeVisible({ timeout: 20_000 });
+      expect(reserveDialog).toContain(`₹${expectedTotal}`);
+      await expect(payoutsRow.locator(`[data-testid="paid-${rider.id}"]`)).toHaveText('—');
+
+      let confirmDialog = '';
+      ownerPage.once('dialog', (dlg) => {
+        confirmDialog = dlg.message();
+        dlg.accept().catch(() => {});
       });
+      await payoutsRow.locator(`[data-testid="pending-confirm-${rider.id}"]`).click();
+      await expect
+        .poll(
+          async () => {
+            const { data } = await supabase
+              .from('rider_settlement_requests')
+              .select('status')
+              .eq('rider_id', rider.id)
+              .maybeSingle();
+            return data?.status ?? '';
+          },
+          { timeout: 20_000 }
+        )
+        .toBe('confirmed');
+      expect(confirmDialog).toContain(`₹${expectedTotal}`);
+
       await expect(payoutsRow.locator(`[data-testid="paid-${rider.id}"]`)).toContainText(
         `₹${expectedTotal}`,
       );
       await expect(payoutsRow.locator(`[data-testid="balance-${rider.id}"]`)).toContainText('₹0');
 
-      const { data: settlementRow, error: settErr } = await supabase
-        .from('rider_settlements')
-        .select('id, delivered_base_pay, delivered_return_pay, delivered_peak_pay, total_amount')
+      const { data: requestRow, error: requestErr } = await supabase
+        .from('rider_settlement_requests')
+        .select('id, earnings_total, cash_amount')
         .eq('rider_id', rider.id)
+        .eq('status', 'confirmed')
         .single();
-      if (settErr || !settlementRow) {
-        throw new Error(`[e2e] Failed to read settlement row: ${settErr?.message ?? 'no row'}`);
+      if (requestErr || !requestRow) {
+        throw new Error(`[e2e] Failed to read settlement request: ${requestErr?.message ?? 'no row'}`);
       }
-      expect(Number(settlementRow.delivered_base_pay)).toBe(basePay);
-      expect(Number(settlementRow.delivered_return_pay)).toBe(returnPay);
-      expect(Number(settlementRow.delivered_peak_pay)).toBe(peakPay);
-      expect(Number(settlementRow.total_amount)).toBe(expectedTotal);
+      expect(Number(requestRow.earnings_total)).toBe(expectedTotal);
+      expect(Number(requestRow.cash_amount)).toBe(expectedTotal);
+
+      const { data: paymentRow, error: paymentErr } = await supabase
+        .from('rider_payments')
+        .select('amount, confirmed_by')
+        .eq('settlement_id', requestRow.id)
+        .single();
+      if (paymentErr || !paymentRow) {
+        throw new Error(`[e2e] Failed to read rider payment: ${paymentErr?.message ?? 'no row'}`);
+      }
+      expect(Number(paymentRow.amount)).toBe(expectedTotal);
+      expect(paymentRow.confirmed_by).toBe('owner');
+
+      const { count: legacyCount } = await supabase
+        .from('rider_settlements')
+        .select('id', { count: 'exact', head: true })
+        .eq('rider_id', rider.id);
+      expect(legacyCount ?? 0).toBe(0);
 
       await ownerPage.reload();
       await ownerPage.getByPlaceholder('Search rider...').fill(rider.name);
-      const historyId = settlementRow.id as string;
+      const historyId = requestRow.id as string;
       await expect(
         ownerPage.locator(`[data-testid="settlement-base-pay-${historyId}"]`),
       ).toContainText(`₹${basePay}`);

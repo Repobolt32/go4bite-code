@@ -35,6 +35,7 @@ import { computeSettlementBreakdown } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import {
   getRiderSettlementHistory,
+  getRiderSettlementOverview,
   getSettlementHistory,
   settleWeeklyPayout,
 } from '@/app/actions/settlementActions';
@@ -1107,33 +1108,46 @@ describe('getSettlementHistory', () => {
         id: 'settlement-2', rider_id: VALID_RIDER_ID, week_start: '2026-01-12',
         week_end: '2026-01-18', total_deliveries: 2, total_earnings: 200,
         total_bonus: 0, total_amount: 55, settled_at: '2026-01-18T10:00:00.000Z',
+        delivered_base_pay: 0, delivered_return_pay: 0, delivered_peak_pay: 0,
         notes: null, riders: { name: 'Rider One', phone: '1' },
       },
       {
         id: 'settlement-1', rider_id: VALID_RIDER_ID, week_start: '2026-01-05',
         week_end: '2026-01-11', total_deliveries: 1, total_earnings: 265,
         total_bonus: 0, total_amount: 0, settled_at: '2026-01-11T10:00:00.000Z',
+        delivered_base_pay: 0, delivered_return_pay: 0, delivered_peak_pay: 0,
         notes: null, riders: { name: 'Rider One', phone: '1' },
       },
     ];
 
     const settlementsChain = {
       select: () => settlementsChain,
-      order: () => Promise.resolve({ data: settlements, error: null }),
+      order: () => settlementsChain,
+      range: () => Promise.resolve({ data: settlements, error: null }),
     };
     const penaltiesChain = {
       select: () => penaltiesChain,
-      in: () => Promise.resolve({
+      in: () => penaltiesChain,
+      order: () => penaltiesChain,
+      range: () => Promise.resolve({
         data: [
-          { penalty_applied_settlement_id: 'settlement-1', penalty_amount: 410 },
+          { id: 'penalty-1', penalty_applied_settlement_id: 'settlement-1', penalty_amount: 410 },
         ],
         error: null,
       }),
     };
+    const requestsChain = {
+      select: () => requestsChain,
+      eq: () => requestsChain,
+      order: () => requestsChain,
+      range: () => Promise.resolve({ data: [], error: null }),
+    };
 
-    supabaseMocks.mockFrom.mockImplementation((table: string) =>
-      table === 'rider_settlements' ? settlementsChain : penaltiesChain,
-    );
+    supabaseMocks.mockFrom.mockImplementation((table: string) => {
+      if (table === 'rider_settlements') return settlementsChain;
+      if (table === 'rider_settlement_requests') return requestsChain;
+      return penaltiesChain;
+    });
 
     const result = await getSettlementHistory();
     expect(result.success).toBe(true);
@@ -1245,14 +1259,17 @@ describe('getSettlementHistory', () => {
   it('fails closed when the applied-penalty read fails', async () => {
     const settlementsChain = {
       select: () => settlementsChain,
-      order: () => Promise.resolve({
+      order: () => settlementsChain,
+      range: () => Promise.resolve({
         data: [{ id: 'settlement-1', rider_id: VALID_RIDER_ID, week_start: '2026-01-05', total_earnings: 0, total_amount: 0 }],
         error: null,
       }),
     };
     const penaltiesChain = {
       select: () => penaltiesChain,
-      in: () => Promise.resolve({ data: null, error: { message: 'boom' } }),
+      in: () => penaltiesChain,
+      order: () => penaltiesChain,
+      range: () => Promise.resolve({ data: null, error: { message: 'boom' } }),
     };
 
     supabaseSettlementsMock(settlementsChain, penaltiesChain);
@@ -1266,9 +1283,262 @@ describe('getSettlementHistory', () => {
   function supabaseSettlementsMock(
     settlementsChain: Record<string, unknown>,
     penaltiesChain: Record<string, unknown>,
+    requests: unknown[] = [],
   ) {
-    supabaseMocks.mockFrom.mockImplementation((table: string) =>
-      table === 'rider_settlements' ? settlementsChain : penaltiesChain,
-    );
+    const requestsChain = {
+      select: () => requestsChain,
+      eq: () => requestsChain,
+      order: () => requestsChain,
+      range: () => Promise.resolve({ data: requests, error: null }),
+    };
+    supabaseMocks.mockFrom.mockImplementation((table: string) => {
+      if (table === 'rider_settlements') return settlementsChain;
+      if (table === 'rider_settlement_requests') return requestsChain;
+      return penaltiesChain;
+    });
   }
+
+  it('merges confirmed ledger settlements with legacy rows and skips mirrored legacy rows', async () => {
+    let settlementQuery: 'list' | 'detail' = 'list';
+    const settlementsChain = {
+      select: () => settlementsChain,
+      order: () => settlementsChain,
+      in: () => {
+        settlementQuery = 'detail';
+        return settlementsChain;
+      },
+      range: () => Promise.resolve({
+        data: settlementQuery === 'detail'
+          ? [{
+              id: 'legacy-mirrored',
+              week_start: '2026-01-05',
+              week_end: '2026-01-11',
+              total_deliveries: 3,
+              delivered_base_pay: 90,
+              delivered_return_pay: 6,
+              delivered_peak_pay: 4,
+            }]
+          : [
+              {
+                id: 'legacy-mirrored', rider_id: VALID_RIDER_ID, week_start: '2026-01-05',
+                week_end: '2026-01-11', total_deliveries: 1, total_earnings: 100,
+                total_bonus: 0, total_amount: 50, settled_at: '2026-01-11T10:00:00.000Z',
+                notes: null, riders: { name: 'Rider One', phone: '1' },
+              },
+              {
+                id: 'legacy-only', rider_id: VALID_RIDER_ID, week_start: '2025-12-29',
+                week_end: '2026-01-04', total_deliveries: 2, total_earnings: 200,
+                total_bonus: 0, total_amount: 150, settled_at: '2026-01-04T10:00:00.000Z',
+                notes: null, riders: { name: 'Rider One', phone: '1' },
+              },
+            ],
+        error: null,
+      }),
+    };
+    const allocationsChain = {
+      select: () => allocationsChain,
+      in: () => allocationsChain,
+      eq: () => allocationsChain,
+      order: () => allocationsChain,
+      range: () => Promise.resolve({
+        data: [
+          { settlement_id: 'req-1', rider_earnings: { earned_at: '2026-01-06T10:00:00.000Z' } },
+          { settlement_id: 'req-1', rider_earnings: { earned_at: '2026-01-10T10:00:00.000Z' } },
+        ],
+        error: null,
+      }),
+    };
+    const penaltiesChain = {
+      select: () => penaltiesChain,
+      in: () => penaltiesChain,
+      order: () => penaltiesChain,
+      range: () => Promise.resolve({ data: [], error: null }),
+    };
+    supabaseSettlementsMock(settlementsChain, penaltiesChain, [{
+      id: 'req-1',
+      rider_id: VALID_RIDER_ID,
+      origin: 'legacy_cutover',
+      legacy_settlement_id: 'legacy-mirrored',
+      earnings_total: 100,
+      penalties_total: 20,
+      debt_in: 0,
+      debt_recovered: 0,
+      debt_out: 0,
+      cash_amount: 80,
+      notes: 'mirrored',
+      confirmed_at: '2026-01-11T10:00:00.000Z',
+      riders: { name: 'Rider One', phone: '1' },
+    }]);
+    const baseImpl = supabaseMocks.mockFrom.getMockImplementation()!;
+    supabaseMocks.mockFrom.mockImplementation((table: string) => {
+      if (table === 'rider_settlement_allocations') return allocationsChain;
+      return baseImpl(table);
+    });
+
+    const result = await getSettlementHistory();
+    expect(result.success).toBe(true);
+    const entries = result.data as Array<Record<string, unknown>>;
+    expect(entries.some((row) => row.id === 'legacy-mirrored')).toBe(false);
+    expect(entries.some((row) => row.id === 'legacy-only')).toBe(true);
+    const ledger = entries.find((row) => row.id === 'req-1')!;
+    expect(ledger).toMatchObject({
+      rider_id: VALID_RIDER_ID,
+      week_start: '2026-01-05',
+      week_end: '2026-01-11',
+      total_deliveries: 3,
+      delivered_base_pay: 90,
+      delivered_return_pay: 6,
+      delivered_peak_pay: 4,
+      cash_paid: 80,
+      penalties_applied: 20,
+      debt_carried: 0,
+      total_amount: 80,
+      origin: 'legacy_cutover',
+    });
+  });
+
+  it('derives live entry periods and component totals from covered earning facts', async () => {
+    const settlementsChain = {
+      select: () => settlementsChain,
+      order: () => settlementsChain,
+      range: () => Promise.resolve({ data: [], error: null }),
+    };
+    const penaltiesChain = {
+      select: () => penaltiesChain,
+      in: () => penaltiesChain,
+      order: () => penaltiesChain,
+      range: () => Promise.resolve({ data: [], error: null }),
+    };
+    const allocationsChain = {
+      select: () => allocationsChain,
+      in: () => allocationsChain,
+      eq: () => allocationsChain,
+      order: () => allocationsChain,
+      range: () => Promise.resolve({
+        data: [
+          {
+            settlement_id: 'req-live',
+            amount: 100,
+            rider_earnings: {
+              earned_at: '2026-01-06T10:00:00.000Z',
+              source_kind: 'delivery',
+              base_pay: 80,
+              return_pay: 10,
+              peak_pay: 10,
+            },
+          },
+          {
+            settlement_id: 'req-live',
+            amount: 50,
+            rider_earnings: {
+              earned_at: '2026-01-13T10:00:00.000Z',
+              source_kind: 'delivery',
+              base_pay: 50,
+              return_pay: 0,
+              peak_pay: 0,
+            },
+          },
+          {
+            settlement_id: 'req-live',
+            amount: 25,
+            rider_earnings: {
+              earned_at: '2026-01-14T10:00:00.000Z',
+              source_kind: 'return_leg',
+              base_pay: null,
+              return_pay: 25,
+              peak_pay: null,
+            },
+          },
+        ],
+        error: null,
+      }),
+    };
+    supabaseSettlementsMock(settlementsChain, penaltiesChain, [{
+      id: 'req-live',
+      rider_id: VALID_RIDER_ID,
+      origin: 'live',
+      legacy_settlement_id: null,
+      earnings_total: 175,
+      penalties_total: 20,
+      debt_in: 0,
+      debt_recovered: 0,
+      debt_out: 0,
+      cash_amount: 155,
+      notes: 'live multi-period',
+      confirmed_at: '2026-01-14T12:00:00.000Z',
+      riders: { name: 'Rider One', phone: '1' },
+    }]);
+    const baseImpl = supabaseMocks.mockFrom.getMockImplementation()!;
+    supabaseMocks.mockFrom.mockImplementation((table: string) => {
+      if (table === 'rider_settlement_allocations') return allocationsChain;
+      return baseImpl(table);
+    });
+
+    const result = await getSettlementHistory();
+    expect(result.success).toBe(true);
+    const entries = result.data as Array<Record<string, unknown>>;
+    const live = entries.find((row) => row.id === 'req-live')!;
+    expect(live).toMatchObject({
+      week_start: '2026-01-05',
+      week_end: '2026-01-18',
+      total_deliveries: 2,
+      delivered_base_pay: 130,
+      delivered_return_pay: 10,
+      delivered_peak_pay: 10,
+      total_earnings: 175,
+      cash_paid: 155,
+      penalties_applied: 20,
+      origin: 'live',
+      periods: [
+        { week_start: '2026-01-05', week_end: '2026-01-11', amount: 100 },
+        { week_start: '2026-01-12', week_end: '2026-01-18', amount: 75 },
+      ],
+    });
+  });
+});
+
+describe('getRiderSettlementOverview', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+  });
+
+  const row = {
+    rider_id: VALID_RIDER_ID,
+    rider_name: 'Rider One',
+    rider_phone: '1',
+    pending_settlement_id: 'req-1',
+  };
+
+  it('fails closed when a pending snapshot cannot be read', async () => {
+    supabaseMocks.mockRpc.mockImplementation(async (fn: string) => {
+      if (fn === 'list_rider_settlement_positions') return { data: [row], error: null };
+      return { data: null, error: { message: 'snapshot read failed' } };
+    });
+    const result = await getRiderSettlementOverview();
+    expect(result).toEqual({ success: false, error: 'Could not load pending settlement details' });
+  });
+
+  it('fails closed when a pending snapshot is missing', async () => {
+    supabaseMocks.mockRpc.mockImplementation(async (fn: string) => {
+      if (fn === 'list_rider_settlement_positions') return { data: [row], error: null };
+      return { data: null, error: null };
+    });
+    const result = await getRiderSettlementOverview();
+    expect(result).toEqual({ success: false, error: 'Could not load pending settlement details' });
+  });
+
+  it('attaches the pending snapshot to its owner row', async () => {
+    const snapshot = { id: 'req-1', cash_amount: 40, periods: [] };
+    supabaseMocks.mockRpc.mockImplementation(async (fn: string) => {
+      if (fn === 'list_rider_settlement_positions') return { data: [row], error: null };
+      if (fn === 'get_rider_settlement_request_snapshot') return { data: snapshot, error: null };
+      return { data: null, error: null };
+    });
+    const result = await getRiderSettlementOverview();
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const data = result.data as Array<Record<string, unknown>>;
+    expect(data[0].pending).toEqual(snapshot);
+  });
 });

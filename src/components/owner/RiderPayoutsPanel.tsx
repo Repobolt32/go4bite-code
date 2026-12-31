@@ -1,45 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Bike, Check, Clock, AlertCircle } from 'lucide-react';
-import { getWeeklyRiderPayouts } from '@/app/actions/ownerActions';
-import { settleWeeklyPayout } from '@/app/actions/settlementActions';
-import { getCurrentWeekRange } from '@/lib/weekRange';
-
-interface RiderPayout {
-  riderId: string;
-  riderName: string;
-  riderPhone: string;
-  isOnline?: boolean | null;
-  weekDeliveries: number;
-  weekDeliveryFees: number;
-  /** Earnings components: delivered + cancelled-after-pickup legs + return legs. */
-  deliveredEarnings?: number;
-  deliveredBasePay?: number;
-  deliveredReturnPay?: number;
-  deliveredPeakPay?: number;
-  cancelledLegEarnings?: number;
-  returnLegEarnings?: number;
-  weekTotalDue: number;
-  grossEarnings?: number;
-  penaltyTotal: number;
-  /** Penalties actually deducted by this week's settlement. */
-  penaltiesApplied?: number;
-  /** Carried debt absorbed by this week's settlement; negative = new debt carried. */
-  debtAbsorbed?: number;
-  /** Rider-wide penalties the next settlement will deduct. */
-  unappliedPenaltyTotal?: number;
-  /** riders.outstanding_penalty_debt — positive means the rider owes the owner. */
-  outstandingPenaltyDebt?: number;
-  isSettled?: boolean;
-  settledAmount?: number;
-  /** Cash actually handed over for this week (never negative). */
-  cashPaid?: number;
-  hasSettlement?: boolean;
-  settledAt?: string | null;
-  balance: number;
-  hasPayableActivity: boolean;
-}
+import { Bike, Check, Clock, AlertCircle, X } from 'lucide-react';
+import {
+  cancelRiderSettlement,
+  confirmRiderSettlement,
+  getRiderSettlementOverview,
+  reserveRiderSettlement,
+  type OwnerSettlementRow,
+} from '@/app/actions/settlementActions';
 
 function formatCurrency(amount: number): string {
   return new Intl.NumberFormat('en-IN', {
@@ -49,86 +18,37 @@ function formatCurrency(amount: number): string {
   }).format(amount);
 }
 
-function weekBalance(payout: RiderPayout): number {
-  return payout.balance ?? (payout.weekTotalDue - (payout.settledAmount ?? 0));
+function formatMaybeCurrency(amount: number | null | undefined): string {
+  return amount == null ? '—' : formatCurrency(Number(amount));
 }
 
-/**
- * What the next settlement still deducts before paying cash: carried debt plus
- * every unapplied penalty. Penalties already inside weekTotalDue (confirmed
- * this week) are excluded so they are not counted twice.
- */
-function pendingDeductions(payout: RiderPayout): number {
-  const debt = Math.max(0, payout.outstandingPenaltyDebt ?? 0);
-  const unapplied = Math.max(0, payout.unappliedPenaltyTotal ?? 0);
-  const alreadyCounted = Math.max(0, payout.penaltyTotal ?? 0);
-  return debt + Math.max(0, unapplied - alreadyCounted);
+function addKnownTotal(acc: number | null, value: number | null | undefined): number | null {
+  return acc == null || value == null ? null : acc + Number(value);
 }
 
-/** Cash this settle action will hand over. A negative week balance is a deficit. */
-function cashDue(payout: RiderPayout): number {
-  const balance = weekBalance(payout);
-  return balance < 0 ? balance : Math.max(0, balance - pendingDeductions(payout));
-}
-
-/** The displayed Balance column: a settled week always has nothing remaining. */
-function displayedBalance(payout: RiderPayout): number {
-  return payout.isSettled ? 0 : cashDue(payout);
-}
-
-/**
- * The settlement's deduction columns. Once a settlement exists they show what
- * it actually applied (including penalties confirmed in an earlier week);
- * before that they show what the next settlement will deduct.
- */
-function penaltiesForRow(payout: RiderPayout): number {
-  return payout.hasSettlement
-    ? Math.max(0, payout.penaltiesApplied ?? 0)
-    : Math.max(0, payout.unappliedPenaltyTotal ?? 0);
-}
-
-function debtForRow(payout: RiderPayout): number {
-  return payout.hasSettlement
-    ? payout.debtAbsorbed ?? 0
-    : Math.max(0, payout.outstandingPenaltyDebt ?? 0);
-}
-
-function earningsComponents(payout: RiderPayout): {
-  basePay: number;
-  returnPay: number;
-  peakPay: number;
-  cancelled: number;
-  returns: number;
-} {
-  return {
-    basePay: payout.deliveredBasePay ?? payout.deliveredEarnings ?? payout.weekDeliveryFees ?? 0,
-    returnPay: payout.deliveredReturnPay ?? 0,
-    peakPay: payout.deliveredPeakPay ?? 0,
-    cancelled: payout.cancelledLegEarnings ?? 0,
-    returns: payout.returnLegEarnings ?? 0,
-  };
+function formatPeriods(row: OwnerSettlementRow): string {
+  const periods = row.pending?.periods ?? [];
+  if (periods.length === 0) return '';
+  return periods
+    .map((p) => `${p.week_start} – ${p.week_end}`)
+    .join(', ');
 }
 
 export default function RiderPayoutsPanel() {
-  const [payouts, setPayouts] = useState<RiderPayout[]>([]);
+  const [payouts, setPayouts] = useState<OwnerSettlementRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [settlingId, setSettlingId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
-  const [weekRange, setWeekRange] = useState<{ weekStart: string; weekEnd: string } | null>(null);
-
-  useEffect(() => {
-    setWeekRange(getCurrentWeekRange());
-  }, []);
 
   const loadPayouts = useCallback(async () => {
-    const res = await getWeeklyRiderPayouts();
+    const res = await getRiderSettlementOverview();
     if (!res || !res.success) {
       setError(res?.error ?? 'Could not load rider payouts');
       setLoading(false);
       return;
     }
-    setPayouts(res.data ?? []);
+    setPayouts((res.data ?? []) as OwnerSettlementRow[]);
     setError(null);
     setLoading(false);
   }, []);
@@ -148,48 +68,63 @@ export default function RiderPayoutsPanel() {
     };
   }, [loadPayouts]);
 
-  const handleSettle = async (payout: RiderPayout) => {
-    const { weekStart: activeWeekStart, weekEnd: activeWeekEnd } =
-      weekRange ?? getCurrentWeekRange();
-    const balance = weekBalance(payout);
-    const deductions = pendingDeductions(payout);
-    const cash = Math.max(0, balance - deductions);
-    const weekPenalties = Math.max(0, payout.penaltyTotal ?? 0);
-    // A penalty-only or owed week pays ₹0 cash but must still be settleable so
-    // the penalties are applied and the shortfall is recorded as carried debt.
-    if (!payout.hasPayableActivity || payout.isSettled) {
-      setError('Already settled for this window');
+  const handleReserve = async (row: OwnerSettlementRow) => {
+    if (!row.can_reserve || row.pending_settlement_id) {
+      setError(row.pending_settlement_id ? 'A pending settlement already exists' : 'No payable activity');
       return;
     }
-    const message = deductions > 0
-      ? cash > 0
-        ? `Settle ${payout.riderName} — ${formatCurrency(deductions)} in penalties and carried debt will be deducted, leaving ${formatCurrency(cash)} due this week?`
-        : `Settle ${payout.riderName} — ${formatCurrency(deductions)} in penalties and carried debt will be deducted; no cash will be paid?`
-      : cash > 0
-        ? `Settle ${payout.riderName} — remaining ${formatCurrency(cash)} due this week?`
-        : weekPenalties > 0
-          ? `Settle ${payout.riderName} — ${formatCurrency(weekPenalties)} in penalties will be deducted and no cash will be paid?`
-          : `Settle ${payout.riderName} — this week's net is ${formatCurrency(balance)}; settle will apply earnings against carried debt?`;
-    if (!confirm(message)) {
-      return;
-    }
+    const message =
+      `Start settlement for ${row.rider_name} — ${formatCurrency(row.outstanding_earnings)} earnings, ` +
+      `${formatCurrency(row.unapplied_penalties)} penalties and ${formatCurrency(row.debt_outstanding)} debt ` +
+      `reserved; pay ${formatCurrency(row.cash_payable)} outside Go4Bite, then confirm here.`;
+    if (!confirm(message)) return;
 
-    setSettlingId(payout.riderId);
+    setBusyId(row.rider_id);
     setError(null);
-
-    const result = await settleWeeklyPayout({
-      riderId: payout.riderId,
-      weekStart: activeWeekStart,
-      weekEnd: activeWeekEnd,
-      notes: notes[payout.riderId] || undefined,
+    const result = await reserveRiderSettlement({
+      riderId: row.rider_id,
+      notes: notes[row.rider_id] || undefined,
     });
-
     if (!result.success) {
-      setError(result.error || 'Failed to settle');
+      setError(result.error || 'Failed to reserve settlement');
     } else {
       await loadPayouts();
     }
-    setSettlingId(null);
+    setBusyId(null);
+  };
+
+  const handleConfirm = async (row: OwnerSettlementRow) => {
+    const pending = row.pending;
+    if (!pending) return;
+    if (!confirm(`Confirm you paid ${formatCurrency(pending.cash_amount)} to ${row.rider_name} outside Go4Bite?`)) {
+      return;
+    }
+    setBusyId(row.rider_id);
+    setError(null);
+    const result = await confirmRiderSettlement({ settlementId: pending.id });
+    if (!result.success) {
+      setError(result.error || 'Failed to confirm settlement');
+    } else {
+      await loadPayouts();
+    }
+    setBusyId(null);
+  };
+
+  const handleCancel = async (row: OwnerSettlementRow) => {
+    const pending = row.pending;
+    if (!pending) return;
+    if (!confirm(`Cancel the pending settlement for ${row.rider_name}? Only do this if no money was sent — reserved earnings and penalties will be released.`)) {
+      return;
+    }
+    setBusyId(row.rider_id);
+    setError(null);
+    const result = await cancelRiderSettlement({ settlementId: pending.id });
+    if (!result.success) {
+      setError(result.error || 'Failed to cancel settlement');
+    } else {
+      await loadPayouts();
+    }
+    setBusyId(null);
   };
 
   if (loading) {
@@ -215,38 +150,50 @@ export default function RiderPayoutsPanel() {
         <Bike size={32} className="mx-auto text-slate-300 mb-3" />
         <p className="text-sm font-bold text-slate-400">No rider payouts this week</p>
         <p className="text-xs text-slate-300 mt-1 max-w-md mx-auto leading-relaxed">
-          The table lists only orders delivered by an assigned rider this week (Mon–Sun IST).
-          Self-dispatched and Rapido orders have no rider payout and never appear here.
+          Riders appear here when they have unpaid earnings, penalties, debt, or settlement activity.
         </p>
       </section>
     );
   }
 
-  const totals = payouts.reduce(
-    (acc, p) => {
-      const earnings = earningsComponents(p);
-      return {
-        deliveries: acc.deliveries + p.weekDeliveries,
-        basePay: acc.basePay + earnings.basePay,
-        returnPay: acc.returnPay + earnings.returnPay,
-        peakPay: acc.peakPay + earnings.peakPay,
-        cancelled: acc.cancelled + earnings.cancelled,
-        returns: acc.returns + earnings.returns,
-        penalties: acc.penalties + penaltiesForRow(p),
-        debt: acc.debt + debtForRow(p),
-        paid: acc.paid + (p.cashPaid ?? p.settledAmount ?? 0),
-        balance: acc.balance + displayedBalance(p),
-      };
-    },
-    { deliveries: 0, basePay: 0, returnPay: 0, peakPay: 0, cancelled: 0, returns: 0, penalties: 0, debt: 0, paid: 0, balance: 0 }
+  const totals = payouts.reduce<{
+    deliveries: number;
+    basePay: number | null;
+    returnPay: number | null;
+    peakPay: number | null;
+    cancelled: number;
+    returns: number;
+    outstanding: number;
+    penalties: number;
+    debt: number;
+    payable: number;
+    paid: number;
+  }>(
+    (acc, p) => ({
+      deliveries: acc.deliveries + Number(p.period_deliveries ?? 0),
+      basePay: addKnownTotal(acc.basePay, p.period_base_pay),
+      returnPay: addKnownTotal(acc.returnPay, p.period_return_pay),
+      peakPay: addKnownTotal(acc.peakPay, p.period_peak_pay),
+      cancelled: acc.cancelled + Number(p.period_cancelled_earnings ?? 0),
+      returns: acc.returns + Number(p.period_return_leg_earnings ?? 0),
+      outstanding: acc.outstanding + Number(p.outstanding_earnings ?? 0),
+      penalties: acc.penalties + Number(p.unapplied_penalties ?? 0),
+      debt: acc.debt + Number(p.debt_outstanding ?? 0),
+      payable: acc.payable + Number(p.pending ? p.pending_cash ?? 0 : p.cash_payable ?? 0),
+      paid: acc.paid + Number(p.period_confirmed_cash ?? 0),
+    }),
+    { deliveries: 0, basePay: 0, returnPay: 0, peakPay: 0, cancelled: 0, returns: 0, outstanding: 0, penalties: 0, debt: 0, payable: 0, paid: 0 },
   );
 
   return (
     <section className="glass-card overflow-hidden">
       <div className="p-6 border-b border-slate-100">
         <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-[0.08em] flex items-center gap-3">
-          <Bike size={16} /> Rider Payouts (This Week)
+          <Bike size={16} /> Rider Settlements
         </h3>
+        <p className="mt-1 text-[11px] text-slate-400">
+          Balances cover all unpaid periods. Opening Settle reserves the exact amount; confirm only after paying the rider outside Go4Bite.
+        </p>
       </div>
 
       {error && (
@@ -269,121 +216,122 @@ export default function RiderPayoutsPanel() {
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Peak pay</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Cancelled</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Returns</th>
+              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Outstanding</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Penalty</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Debt</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Final payable</th>
-              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Cash paid</th>
+              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Paid this week</th>
               <th className="text-center px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Action</th>
             </tr>
           </thead>
           <tbody>
             {payouts.map((p, idx) => {
-              const isSettled = p.isSettled || false;
-              const earnings = earningsComponents(p);
-              const penalties = penaltiesForRow(p);
-              const debt = debtForRow(p);
+              const pending = p.pending ?? null;
+              const isBusy = busyId === p.rider_id;
+              const payable = pending ? Number(pending.cash_amount ?? 0) : Number(p.cash_payable ?? 0);
               return (
-                <tr key={p.riderId} className={`border-b border-slate-50 last:border-0 ${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/50'}`}>
+                <tr key={p.rider_id} className={`border-b border-slate-50 last:border-0 ${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/50'}`}>
                   <td className="px-6 py-3">
                     <p className="text-sm font-bold text-slate-800">
-                      {p.riderName}{' '}
-                      {p.isOnline === false && (
+                      {p.rider_name}{' '}
+                      {p.is_online === false && (
                         <span className="inline-flex items-center text-[9px] font-semibold uppercase tracking-wide text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full align-middle">
                           Offline
                         </span>
                       )}
                     </p>
-                    <p className="text-[10px] text-slate-400 font-bold">{p.riderPhone}</p>
+                    <p className="text-[10px] text-slate-400 font-bold">{p.rider_phone}</p>
+                    {Number(p.held_earnings ?? 0) > 0 && (
+                      <p data-testid={`held-${p.rider_id}`} className="text-[10px] text-amber-600 font-bold">
+                        {formatCurrency(Number(p.held_earnings))} held for review
+                      </p>
+                    )}
                   </td>
-                  <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">{p.weekDeliveries}</td>
-                  <td
-                    data-testid={`base-pay-${p.riderId}`}
-                    className="text-right px-4 py-3 text-sm font-bold text-slate-600"
-                  >
-                    {formatCurrency(earnings.basePay)}
+                  <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">{p.period_deliveries}</td>
+                  <td data-testid={`base-pay-${p.rider_id}`} className="text-right px-4 py-3 text-sm font-bold text-slate-600">
+                    {formatMaybeCurrency(p.period_base_pay)}
                   </td>
-                  <td
-                    data-testid={`return-pay-${p.riderId}`}
-                    className="text-right px-4 py-3 text-sm font-bold text-slate-600"
-                  >
-                    {formatCurrency(earnings.returnPay)}
+                  <td data-testid={`return-pay-${p.rider_id}`} className="text-right px-4 py-3 text-sm font-bold text-slate-600">
+                    {formatMaybeCurrency(p.period_return_pay)}
                   </td>
-                  <td
-                    data-testid={`peak-pay-${p.riderId}`}
-                    className="text-right px-4 py-3 text-sm font-bold text-slate-600"
-                  >
-                    {formatCurrency(earnings.peakPay)}
+                  <td data-testid={`peak-pay-${p.rider_id}`} className="text-right px-4 py-3 text-sm font-bold text-slate-600">
+                    {formatMaybeCurrency(p.period_peak_pay)}
                   </td>
-                  <td
-                    data-testid={`cancelled-${p.riderId}`}
-                    className="text-right px-4 py-3 text-sm font-bold text-slate-600"
-                  >
-                    {formatCurrency(earnings.cancelled)}
+                  <td data-testid={`cancelled-${p.rider_id}`} className="text-right px-4 py-3 text-sm font-bold text-slate-600">
+                    {formatCurrency(Number(p.period_cancelled_earnings ?? 0))}
                   </td>
-                  <td
-                    data-testid={`returns-${p.riderId}`}
-                    className="text-right px-4 py-3 text-sm font-bold text-slate-600"
-                  >
-                    {formatCurrency(earnings.returns)}
+                  <td data-testid={`returns-${p.rider_id}`} className="text-right px-4 py-3 text-sm font-bold text-slate-600">
+                    {formatCurrency(Number(p.period_return_leg_earnings ?? 0))}
+                  </td>
+                  <td data-testid={`outstanding-${p.rider_id}`} className="text-right px-4 py-3 text-sm font-bold text-slate-800">
+                    {formatCurrency(Number(p.outstanding_earnings ?? 0))}
+                  </td>
+                  <td data-testid={`penalty-${p.rider_id}`} className="text-right px-4 py-3 text-sm font-bold text-slate-600">
+                    {formatCurrency(Number(p.unapplied_penalties ?? 0))}
                   </td>
                   <td
-                    data-testid={`penalty-${p.riderId}`}
-                    title={p.hasSettlement
-                      ? 'Penalties applied in this settlement'
-                      : 'Penalties the next settlement will apply'}
-                    className="text-right px-4 py-3 text-sm font-bold text-slate-600"
+                    data-testid={`debt-${p.rider_id}`}
+                    className={`text-right px-4 py-3 text-sm font-bold ${Number(p.debt_outstanding ?? 0) !== 0 ? 'text-amber-600' : 'text-slate-600'}`}
                   >
-                    {formatCurrency(penalties)}
+                    {formatCurrency(Number(p.debt_outstanding ?? 0))}
                   </td>
-                  <td
-                    data-testid={`debt-${p.riderId}`}
-                    title={p.hasSettlement
-                      ? 'Carried debt absorbed by this settlement (negative means new debt carried forward)'
-                      : 'Outstanding debt the next settlement will deduct'}
-                    className={`text-right px-4 py-3 text-sm font-bold ${
-                      debt !== 0 ? 'text-amber-600' : 'text-slate-600'
-                    }`}
-                  >
-                    {formatCurrency(debt)}
+                  <td data-testid={`balance-${p.rider_id}`} className="text-right px-4 py-3 text-sm font-semibold text-slate-900">
+                    {formatCurrency(payable)}
                   </td>
-                  <td
-                    data-testid={`balance-${p.riderId}`}
-                    className="text-right px-4 py-3 text-sm font-semibold text-slate-900"
-                  >
-                    {formatCurrency(displayedBalance(p))}
-                  </td>
-                  <td
-                    data-testid={`paid-${p.riderId}`}
-                    className="text-right px-4 py-3 text-sm font-bold text-slate-600"
-                  >
-                    {p.hasSettlement ? formatCurrency(p.cashPaid ?? p.settledAmount ?? 0) : '—'}
+                  <td data-testid={`paid-${p.rider_id}`} className="text-right px-4 py-3 text-sm font-bold text-slate-600">
+                    {Number(p.period_confirmed_cash ?? 0) > 0 ? formatCurrency(Number(p.period_confirmed_cash)) : '—'}
                   </td>
                   <td className="text-center px-4 py-3">
-                    {isSettled ? (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-full">
-                        <Check size={12} /> Settled
-                      </span>
+                    {pending ? (
+                      <div data-testid={`pending-${p.rider_id}`} className="flex flex-col items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded-full">
+                          <Clock size={12} /> Pending {formatCurrency(Number(pending.cash_amount ?? 0))}
+                        </span>
+                        {formatPeriods(p) && (
+                          <span className="text-[9px] text-slate-400 font-semibold">{formatPeriods(p)}</span>
+                        )}
+                        <div className="flex items-center gap-1">
+                          <button
+                            data-testid={`pending-confirm-${p.rider_id}`}
+                            onClick={() => handleConfirm(p)}
+                            disabled={isBusy}
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-white bg-primary hover:bg-primary/90 px-2.5 py-1.5 rounded-full disabled:opacity-50"
+                          >
+                            <Check size={11} /> Confirm paid
+                          </button>
+                          <button
+                            data-testid={`pending-cancel-${p.rider_id}`}
+                            onClick={() => handleCancel(p)}
+                            disabled={isBusy}
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-slate-600 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-full disabled:opacity-50"
+                          >
+                            <X size={11} /> Cancel
+                          </button>
+                        </div>
+                      </div>
                     ) : (
                       <div className="flex items-center gap-2 justify-center">
                         <input
                           type="text"
                           placeholder="Note"
-                          value={notes[p.riderId] || ''}
-                          onChange={(e) => setNotes({ ...notes, [p.riderId]: e.target.value })}
+                          value={notes[p.rider_id] || ''}
+                          onChange={(e) => setNotes({ ...notes, [p.rider_id]: e.target.value })}
                           className="w-20 sm:w-28 text-xs px-2 py-1.5 border border-slate-200 rounded focus:outline-none focus:border-primary"
                         />
                         <button
-                          onClick={() => handleSettle(p)}
-                          disabled={settlingId === p.riderId || !p.hasPayableActivity}
+                          data-testid={`settle-${p.rider_id}`}
+                          onClick={() => handleReserve(p)}
+                          disabled={isBusy || !p.can_reserve}
                           className="inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-white bg-primary hover:bg-primary/90 px-3 py-1.5 rounded-full disabled:opacity-50 transition-colors"
                         >
-                          {settlingId === p.riderId ? (
-                            <Clock size={12} className="animate-spin" />
-                          ) : (
-                            <Check size={12} />
-                          )}
+                          {isBusy ? <Clock size={12} className="animate-spin" /> : <Check size={12} />}
                           Settle
                         </button>
+                        {p.last_payment_amount != null && (
+                          <span className="sr-only">
+                            Last paid {formatCurrency(Number(p.last_payment_amount))}
+                          </span>
+                        )}
                       </div>
                     )}
                   </td>
@@ -395,14 +343,15 @@ export default function RiderPayoutsPanel() {
             <tr className="bg-slate-50 border-t-2 border-slate-200">
               <td className="px-6 py-3 text-xs font-semibold text-slate-600 uppercase">Total</td>
               <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{totals.deliveries}</td>
-              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.basePay)}</td>
-              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.returnPay)}</td>
-              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.peakPay)}</td>
+              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatMaybeCurrency(totals.basePay)}</td>
+              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatMaybeCurrency(totals.returnPay)}</td>
+              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatMaybeCurrency(totals.peakPay)}</td>
               <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.cancelled)}</td>
               <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.returns)}</td>
+              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.outstanding)}</td>
               <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.penalties)}</td>
               <td data-testid="total-debt" className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.debt)}</td>
-              <td className="text-right px-4 py-3 text-sm font-semibold text-slate-900">{formatCurrency(totals.balance)}</td>
+              <td className="text-right px-4 py-3 text-sm font-semibold text-slate-900">{formatCurrency(totals.payable)}</td>
               <td data-testid="total-paid" className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.paid)}</td>
               <td className="px-4 py-3" />
             </tr>

@@ -744,6 +744,7 @@ export type Database = {
           penalty_applied_at: string | null
           penalty_applied_settlement_id: string | null
           penalty_amount: number
+          penalty_reserved_settlement_id: string | null
           penalty_reason: string | null
           restaurant_id: string | null
           return_leg_earning: number
@@ -765,6 +766,7 @@ export type Database = {
           penalty_applied_at?: string | null
           penalty_applied_settlement_id?: string | null
           penalty_amount?: number
+          penalty_reserved_settlement_id?: string | null
           penalty_reason?: string | null
           restaurant_id?: string | null
           return_leg_earning?: number
@@ -786,6 +788,7 @@ export type Database = {
           penalty_applied_at?: string | null
           penalty_applied_settlement_id?: string | null
           penalty_amount?: number
+          penalty_reserved_settlement_id?: string | null
           penalty_reason?: string | null
           restaurant_id?: string | null
           return_leg_earning?: number
@@ -1495,6 +1498,213 @@ export type Database = {
           total_settled?: number | null
           token_version?: number
           username?: string
+        }
+        Relationships: []
+      }
+      rider_earnings: {
+        Row: {
+          amount: number | null
+          base_pay: number | null
+          batch_id: string | null
+          components_known: boolean
+          created_at: string
+          earned_at: string | null
+          id: string
+          needs_review: boolean
+          order_id: string | null
+          order_return_id: string | null
+          peak_pay: number | null
+          restaurant_id: string | null
+          return_pay: number | null
+          review_reason: string | null
+          rider_id: string
+          source_id: string
+          source_kind: string
+        }
+        Insert: {
+          amount?: number | null
+          base_pay?: number | null
+          batch_id?: string | null
+          components_known?: boolean
+          created_at?: string
+          earned_at?: string | null
+          id?: string
+          needs_review?: boolean
+          order_id?: string | null
+          order_return_id?: string | null
+          peak_pay?: number | null
+          restaurant_id?: string | null
+          return_pay?: number | null
+          review_reason?: string | null
+          rider_id: string
+          source_id: string
+          source_kind: string
+        }
+        Update: {
+          amount?: number | null
+          base_pay?: number | null
+          batch_id?: string | null
+          components_known?: boolean
+          created_at?: string
+          earned_at?: string | null
+          id?: string
+          needs_review?: boolean
+          order_id?: string | null
+          order_return_id?: string | null
+          peak_pay?: number | null
+          restaurant_id?: string | null
+          return_pay?: number | null
+          review_reason?: string | null
+          rider_id?: string
+          source_id?: string
+          source_kind?: string
+        }
+        Relationships: []
+      }
+      rider_payments: {
+        Row: {
+          amount: number
+          confirmed_at: string
+          confirmed_by: string | null
+          created_at: string
+          id: string
+          rider_id: string
+          settlement_id: string
+        }
+        Insert: {
+          amount: number
+          confirmed_at?: string
+          confirmed_by?: string | null
+          created_at?: string
+          id?: string
+          rider_id: string
+          settlement_id: string
+        }
+        Update: {
+          amount?: number
+          confirmed_at?: string
+          confirmed_by?: string | null
+          created_at?: string
+          id?: string
+          rider_id?: string
+          settlement_id?: string
+        }
+        Relationships: []
+      }
+      rider_settlement_cutover_runs: {
+        Row: {
+          discrepancy_count: number
+          id: string
+          ran_at: string
+          rider_scope: string[] | null
+          summary: Json
+        }
+        Insert: {
+          discrepancy_count?: number
+          id?: string
+          ran_at?: string
+          rider_scope?: string[] | null
+          summary?: Json
+        }
+        Update: {
+          discrepancy_count?: number
+          id?: string
+          ran_at?: string
+          rider_scope?: string[] | null
+          summary?: Json
+        }
+        Relationships: []
+      }
+      rider_settlement_allocations: {
+        Row: {
+          amount: number
+          created_at: string
+          earning_id: string | null
+          id: string
+          kind: string
+          penalty_return_id: string | null
+          settlement_id: string
+        }
+        Insert: {
+          amount: number
+          created_at?: string
+          earning_id?: string | null
+          id?: string
+          kind: string
+          penalty_return_id?: string | null
+          settlement_id: string
+        }
+        Update: {
+          amount?: number
+          created_at?: string
+          earning_id?: string | null
+          id?: string
+          kind?: string
+          penalty_return_id?: string | null
+          settlement_id?: string
+        }
+        Relationships: []
+      }
+      rider_settlement_requests: {
+        Row: {
+          cancelled_at: string | null
+          cash_amount: number
+          confirmed_at: string | null
+          confirmed_by: string | null
+          created_at: string
+          debt_in: number
+          debt_out: number
+          debt_recovered: number
+          earnings_total: number
+          id: string
+          legacy_settlement_id: string | null
+          notes: string | null
+          origin: string
+          penalties_total: number
+          restaurant_id: string | null
+          rider_id: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          cancelled_at?: string | null
+          cash_amount?: number
+          confirmed_at?: string | null
+          confirmed_by?: string | null
+          created_at?: string
+          debt_in?: number
+          debt_out?: number
+          debt_recovered?: number
+          earnings_total?: number
+          id?: string
+          legacy_settlement_id?: string | null
+          notes?: string | null
+          origin?: string
+          penalties_total?: number
+          restaurant_id?: string | null
+          rider_id: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          cancelled_at?: string | null
+          cash_amount?: number
+          confirmed_at?: string | null
+          confirmed_by?: string | null
+          created_at?: string
+          debt_in?: number
+          debt_out?: number
+          debt_recovered?: number
+          earnings_total?: number
+          id?: string
+          legacy_settlement_id?: string | null
+          notes?: string | null
+          origin?: string
+          penalties_total?: number
+          restaurant_id?: string | null
+          rider_id?: string
+          status?: string
+          updated_at?: string
         }
         Relationships: []
       }
@@ -2220,6 +2430,90 @@ export type Database = {
           p_override_by?: string | null
         }
         Returns: undefined
+      }
+      cancel_rider_settlement: {
+        Args: { p_settlement_id: string }
+        Returns: Json
+      }
+      confirm_rider_settlement: {
+        Args: { p_confirmed_by?: string | null; p_notes?: string | null; p_settlement_id: string }
+        Returns: Json
+      }
+      get_rider_earning_activity_summary: {
+        Args: { p_end: string; p_rider_id: string; p_start: string }
+        Returns: Json
+      }
+      get_rider_ledger_entries: {
+        Args: { p_end?: string | null; p_limit?: number; p_offset?: number; p_rider_id: string; p_start?: string | null }
+        Returns: Json
+      }
+      get_rider_payment_history: {
+        Args: { p_limit?: number; p_offset?: number; p_rider_id: string }
+        Returns: Json
+      }
+      get_rider_settlement_position: {
+        Args: { p_rider_id: string }
+        Returns: Json
+      }
+      get_rider_settlement_reconciliation: {
+        Args: { p_rider_ids?: string[] | null }
+        Returns: {
+          category: string
+          severity: string
+          rider_id: string | null
+          legacy_settlement_id: string | null
+          source_kind: string | null
+          source_id: string | null
+          amount: number | null
+          detail: Json
+        }[]
+      }
+      run_rider_settlement_cutover: {
+        Args: { p_rider_ids?: string[] | null }
+        Returns: Json
+      }
+      get_rider_settlement_request_snapshot: {
+        Args: { p_settlement_id: string }
+        Returns: Json
+      }
+      list_rider_settlement_positions: {
+        Args: { p_period_end: string; p_period_start: string }
+        Returns: {
+          rider_id: string
+          rider_name: string
+          rider_phone: string
+          is_online: boolean | null
+          period_deliveries: number
+          period_base_pay: number | null
+          period_return_pay: number | null
+          period_peak_pay: number | null
+          period_delivered_earnings: number
+          period_cancelled_earnings: number
+          period_return_leg_earnings: number
+          period_earnings: number
+          has_period_activity: boolean
+          outstanding_earnings: number
+          held_earnings: number
+          unapplied_penalties: number
+          debt_outstanding: number
+          cash_payable: number
+          can_reserve: boolean
+          pending_settlement_id: string | null
+          pending_cash: number | null
+          pending_earnings: number | null
+          pending_penalties: number | null
+          pending_debt_in: number | null
+          pending_debt_out: number | null
+          pending_created_at: string | null
+          pending_notes: string | null
+          last_payment_amount: number | null
+          last_payment_at: string | null
+          period_confirmed_cash: number
+        }[]
+      }
+      reserve_rider_settlement: {
+        Args: { p_notes?: string | null; p_rider_id: string }
+        Returns: Json
       }
       settle_rider_week_with_penalties: {
         Args: {

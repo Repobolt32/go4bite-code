@@ -1,18 +1,15 @@
-// HUNT-003: repeatable historical-settlement reconciliation.
+// HUNT-003: repeatable historical-settlement reconciliation (read-only).
 //
-// Recompute logic mirrors src/app/actions/settlementActions.ts exactly:
-//   Σ rider_earning over delivered, non-deleted orders in the IST week window
-//   with totalBonus = 0 (no nightly bonus — slab payout has none).
-//
-// Truth side: recomputed values are truth (stored rows predate the bonus-aware
-// settle path and all carry total_bonus=0). --fix overwrites stored rows, then
-// re-checks to 0 mismatches. Riders' total_settled ledgers are re-converged
-// afterwards with scripts/reconcile-rider-ledgers.js --fix.
+// Legacy weekly settlement rows are preserved evidence. The old --fix repair
+// path rewrote them from a delivered-only recomputation that omitted cancelled
+// legs, return legs, penalties and carried debt, so repair is retired. The
+// ledger cutover reconciliation (get_rider_settlement_reconciliation) owns
+// discrepancy reporting and never rewrites payment history.
 //
 // Usage:
 //   node scripts/reconcile-settlements.js --check   # exit 1 on drift
-//   node scripts/reconcile-settlements.js --fix     # backfill + re-check
 //   node scripts/reconcile-settlements.js --check --rider=<uuid>  # one rider
+//   --fix is rejected explicitly (no stored rows are ever overwritten).
 //
 // Reads SUPABASE_DB_URL from the environment (.env). Never prints secrets.
 
@@ -37,10 +34,18 @@ function istDatePart(value) {
 
 async function loadSettlements(client, riderId) {
   const { rows } = await client.query(
-    `SELECT rider_id, week_start, week_end, total_deliveries, total_earnings, total_bonus, total_amount
-     FROM rider_settlements
-     ${riderId ? 'WHERE rider_id = $1' : ''}
-     ORDER BY week_start, rider_id`,
+    `SELECT s.rider_id, s.week_start, s.week_end, s.total_deliveries, s.total_earnings,
+            s.total_bonus, s.total_amount,
+            (EXISTS (
+               SELECT 1 FROM rider_settlement_requests req WHERE req.rider_id = s.rider_id
+             ) OR EXISTS (
+               SELECT 1 FROM rider_payments p WHERE p.rider_id = s.rider_id
+             ) OR EXISTS (
+               SELECT 1 FROM rider_earnings e WHERE e.rider_id = s.rider_id
+             )) AS protected
+     FROM rider_settlements s
+     ${riderId ? 'WHERE s.rider_id = $1' : ''}
+     ORDER BY s.week_start, s.rider_id`,
     riderId ? [riderId] : []
   );
   return rows;
@@ -76,7 +81,14 @@ async function findMismatches(client, riderId = null) {
     const orders = await loadWeekOrders(client, s.rider_id, weekStart, weekEnd);
     const recomputed = recomputeSettlement(orders);
     if (!same(s, recomputed)) {
-      out.push({ stored: s, weekStart, weekEnd, recomputed, orderCount: orders.length });
+      out.push({
+        stored: s,
+        weekStart,
+        weekEnd,
+        recomputed,
+        orderCount: orders.length,
+        protected: Boolean(s.protected),
+      });
     }
   }
   return out;
@@ -89,32 +101,28 @@ async function run({ client, fix, riderId = null }) {
     return { mismatches: [], fixed: 0 };
   }
   console.log(`SETTLEMENTS-DRIFT: ${before.length} mismatched row(s)`);
+  const protectedRows = before.filter((m) => m.protected);
+  const fixable = before.filter((m) => !m.protected);
   for (const m of before) {
     const s = m.stored;
     console.log(
-      `  rider=${String(s.rider_id).slice(0, 8)} week=${m.weekStart} stored=(d=${s.total_deliveries},e=${s.total_earnings},b=${s.total_bonus},t=${s.total_amount}) recomputed=(d=${m.recomputed.totalDeliveries},e=${m.recomputed.totalEarnings},b=${m.recomputed.totalBonus},t=${m.recomputed.totalAmount}) orders=${m.orderCount}`
+      `  ${m.protected ? '[protected] ' : ''}rider=${String(s.rider_id).slice(0, 8)} week=${m.weekStart} stored=(d=${s.total_deliveries},e=${s.total_earnings},b=${s.total_bonus},t=${s.total_amount}) recomputed=(d=${m.recomputed.totalDeliveries},e=${m.recomputed.totalEarnings},b=${m.recomputed.totalBonus},t=${m.recomputed.totalAmount}) orders=${m.orderCount}`
     );
   }
-  let fixed = 0;
-  if (fix) {
-    for (const m of before) {
-      const s = m.stored;
-      const r = m.recomputed;
-      const res = await client.query(
-        `UPDATE rider_settlements
-         SET total_deliveries = $1, total_earnings = $2, total_bonus = $3, total_amount = $4
-         WHERE rider_id = $5 AND week_start = $6`,
-        [r.totalDeliveries, r.totalEarnings, r.totalBonus, r.totalAmount, s.rider_id, m.weekStart]
-      );
-      fixed += res.rowCount ?? 0;
-    }
-    console.log(`SETTLEMENTS-FIXED: ${fixed} settlement row(s) backfilled to recomputed values`);
-    const after = await findMismatches(client, riderId);
-    console.log(`SETTLEMENTS-AFTER: ${after.length} mismatch(es)`);
-    if (after.length > 0) throw new Error('backfill did not converge');
-    return { mismatches: before, fixed };
+  if (protectedRows.length > 0) {
+    console.log(
+      `SETTLEMENTS-PROTECTED: ${protectedRows.length} row(s) have ledger payment authority and are never overwritten`
+    );
   }
-  throw new Error('drift detected (run with --fix to backfill)');
+  if (fix) {
+    throw new Error(
+      'SETTLEMENTS-FIX-RETIRED: legacy settlement rows are preserved; use get_rider_settlement_reconciliation'
+    );
+  }
+  if (fixable.length > 0) {
+    throw new Error('drift detected (read-only reconciliation; repair is retired)');
+  }
+  throw new Error('drift detected on protected settlement rows (manual review required)');
 }
 
 async function main() {
