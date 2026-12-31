@@ -222,13 +222,19 @@ jobs:
     name: Integration tests
     # Nightly + on demand only: the DB integration suite is slow and hits the
     # same shared database the E2E jobs use.
-    if: ${{ vars.INTEGRATION_ENABLED == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    # Serialize behind full-e2e: two pending jobs in the same concurrency group
+    # evict each other, so requesting e2e-shared-db concurrently with
+    # full-e2e silently cancelled full-e2e on every schedule/dispatch run.
+    needs: full-e2e
+    if: ${{ !cancelled() && vars.INTEGRATION_ENABLED == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     # One shared database: smoke, full-e2e and integration must never overlap.
     concurrency:
       group: e2e-shared-db
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Full serial suite (~230 DB tests, fileParallelism disabled) takes ~75 min;
+    # 30 min cancelled it mid-run.
+    timeout-minutes: 120
     env:
       NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
