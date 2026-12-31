@@ -40,6 +40,7 @@ vi.mock('@/lib/batchDissolution', () => ({ dissolveBatchForOrder: mocks.dissolve
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock('next/server', () => ({ after: vi.fn() }));
 
+import { after } from 'next/server';
 import {
   closeCustomerUnavailableDispute,
   declareCustomerUnavailable,
@@ -149,6 +150,42 @@ describe('customerUnavailableActions (#237-#241) unit refusals/idempotency', () 
     expect(wait.success).toBe(false);
     expect(wait.reason).toBe('arrival_required');
     expect(wait.error).toMatch(/record arrival/i);
+  });
+
+  it('schedules the urgent alert worker kick only when a new wait starts', async () => {
+    const afterMock = vi.mocked(after);
+    mocks.rpc.mockResolvedValueOnce({
+      data: [
+        {
+          result: 'started',
+          case_id: 'case-1',
+          status: 'active',
+          wait_started_at: '2026-12-31T10:00:00.000Z',
+          wait_expires_at: '2026-12-31T10:07:00.000Z',
+        },
+      ],
+      error: null,
+    });
+    const started = await startCustomerUnavailableWait(TOKEN, ORDER_ID, RIDER_ID);
+    expect(started.success).toBe(true);
+    expect(afterMock).toHaveBeenCalledTimes(1);
+    expect(typeof afterMock.mock.calls[0][0]).toBe('function');
+
+    afterMock.mockClear();
+    mocks.rpc.mockResolvedValueOnce({
+      data: [
+        {
+          result: 'existing',
+          case_id: 'case-1',
+          status: 'active',
+          wait_started_at: '2026-12-31T10:00:00.000Z',
+          wait_expires_at: '2026-12-31T10:07:00.000Z',
+        },
+      ],
+      error: null,
+    });
+    await startCustomerUnavailableWait(TOKEN, ORDER_ID, RIDER_ID);
+    expect(afterMock).not.toHaveBeenCalled();
   });
 
   it('returns an existing wait as-is without restarting it', async () => {

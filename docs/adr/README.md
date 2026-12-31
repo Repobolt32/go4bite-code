@@ -34,6 +34,7 @@ before implementation code that depends on it lands.
 - [ADR 0005 — Ready-only automatic batching](0005-ready-only-automatic-batching.md)
 - [ADR 0006 — Rider settlement ledger and reservations](0006-rider-settlement-ledger-and-reservations.md)
 - [ADR 0007 — Restaurant batch holds](0007-restaurant-batch-holds.md)
+- [ADR 0008 — Customer unavailable after arrival](0008-customer-unavailable-flow.md)
 
 A static gate (`npm run verify:static`) asserts that the recorded ADRs exist
 with the template sections, so a decided contract cannot be silently deleted.

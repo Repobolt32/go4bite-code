@@ -36,7 +36,6 @@ import {
   deleteRider,
   getOrder,
   resolveRestaurantId,
-  seedBatch,
   seedOrder,
   supabaseAdmin,
   uniquePhone,
@@ -61,7 +60,6 @@ const DEST = { lat: REST.lat + 0.002, lng: REST.lng };
 
 let restoreBaseline: () => Promise<void>;
 const createdOrderIds: string[] = [];
-const createdBatchIds: string[] = [];
 const createdRiderIds: string[] = [];
 const phones: string[] = [];
 
@@ -645,13 +643,13 @@ describe('customer unavailable #237/#238 against hosted DB', () => {
       const activeTracking = await getOrderTrackingData(orderId);
       expect(activeTracking.success).toBe(true);
       if (!activeTracking.success) return;
-      expect(activeTracking.data.customerUnavailable).toMatchObject({
+      expect(activeTracking.customerUnavailable).toMatchObject({
         status: 'active',
         waitActive: true,
         outcome: null,
         alertState: 'queued',
       });
-      expect(activeTracking.data.customerUnavailable?.waitExpiresAt).toBeTruthy();
+      expect(activeTracking.customerUnavailable?.waitExpiresAt).toBeTruthy();
 
       await setRiderAt(rider.id, DEST.lat, DEST.lng, 0);
       const delivered = await markOrderAsDeliveredRider(token, orderId, rider.id);
@@ -659,7 +657,7 @@ describe('customer unavailable #237/#238 against hosted DB', () => {
       const doneTracking = await getOrderTrackingData(orderId);
       expect(doneTracking.success).toBe(true);
       if (!doneTracking.success) return;
-      expect(doneTracking.data.customerUnavailable).toMatchObject({
+      expect(doneTracking.customerUnavailable).toMatchObject({
         status: 'resolved',
         waitActive: false,
         outcome: 'delivered',
