@@ -124,6 +124,7 @@ describe('ReportsClient', () => {
     const rows = within(table).getAllByRole('row');
     // 1 header row + 3 day rows
     expect(rows).toHaveLength(4);
+    expect(within(table).getByText('Rider earnings (order date)')).toBeInTheDocument();
     expect(within(table).getByText('Thu, 10 Dec')).toBeInTheDocument();
     expect(within(table).getByText('Fri, 11 Dec')).toBeInTheDocument();
     expect(within(table).getByText('Sat, 12 Dec')).toBeInTheDocument();

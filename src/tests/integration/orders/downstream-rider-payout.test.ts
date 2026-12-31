@@ -506,6 +506,13 @@ describe('Ticket #189 downstream rider payout regression against real DB', () =>
       weekDeliveryFees: RIDER_TOTAL * 2,
     });
 
+    // Simulate a pre-ledger rider: legacy weekly settlement applies only before facts exist.
+    const { error: clearFactsError } = await supabaseAdmin
+      .from('rider_earnings')
+      .delete()
+      .eq('rider_id', rider.id);
+    expect(clearFactsError).toBeNull();
+
     // Settlement snapshots the same frozen breakdown and pays ₹196.
     const settled = await settleWeeklyPayout({
       riderId: rider.id,

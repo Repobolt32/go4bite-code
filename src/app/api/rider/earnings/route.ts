@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withTimeout } from '@/lib/withTimeout';
 import { logger } from '@/lib/logger';
 import { RIDER_DB_TIMEOUT_MS } from '@/lib/riderDashboardRead';
-import { readRiderEarningsHistory } from '@/lib/riderEarningsRead';
+import { readRiderEarningsHistory, type RiderEarningsReadOptions } from '@/lib/riderEarningsRead';
 import { authenticateRiderGetRequest, NO_STORE_HEADERS } from '@/lib/riderGetAuth';
 
 export const dynamic = 'force-dynamic';
@@ -22,8 +22,26 @@ export async function GET(req: NextRequest) {
   if (!auth.ok) return auth.response;
 
   try {
+    const params = req.nextUrl.searchParams;
+    const numericParam = (name: string): number | undefined => {
+      const raw = params.get(name);
+      if (raw == null || raw === '') return undefined;
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) ? parsed : undefined;
+    };
+    const options: RiderEarningsReadOptions = {};
+    const ledgerLimit = numericParam('ledger_limit');
+    const ledgerOffset = numericParam('ledger_offset');
+    const paymentLimit = numericParam('payment_limit');
+    const paymentOffset = numericParam('payment_offset');
+    if (ledgerLimit !== undefined) options.ledgerLimit = ledgerLimit;
+    if (ledgerOffset !== undefined) options.ledgerOffset = ledgerOffset;
+    if (paymentLimit !== undefined) options.paymentLimit = paymentLimit;
+    if (paymentOffset !== undefined) options.paymentOffset = paymentOffset;
     const payload = await withTimeout(
-      readRiderEarningsHistory(auth.riderId),
+      Object.keys(options).length > 0
+        ? readRiderEarningsHistory(auth.riderId, options)
+        : readRiderEarningsHistory(auth.riderId),
       RIDER_DB_TIMEOUT_MS,
       'rider earnings history',
     );

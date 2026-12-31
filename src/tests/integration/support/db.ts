@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { createClient } from '@supabase/supabase-js';
 import { integrationEnv } from './env';
+import { deleteLedgerAllocationsForReturns, deleteLedgerRowsForRider } from '../../support/ledgerCleanup';
 
 /**
  * Service-role client used to seed and inspect fixtures against the hosted
@@ -101,6 +102,7 @@ export async function createRider(options: {
 }
 
 export async function deleteRider(riderId: string): Promise<void> {
+  await deleteLedgerRowsForRider(riderId);
   await supabaseAdmin.from('rider_settlements').delete().eq('rider_id', riderId);
   await supabaseAdmin.from('rider_locations').delete().eq('rider_id', riderId);
   await supabaseAdmin.from('batches').delete().eq('rider_id', riderId);
@@ -351,6 +353,14 @@ export async function countOrdersBy(filters: Record<string, string | number>): P
 
 export async function deleteOrder(orderId: string): Promise<void> {
   await supabaseAdmin.from('order_return_otps').delete().eq('order_id', orderId);
+  const { data: returnRows } = await supabaseAdmin
+    .from('order_returns')
+    .select('id')
+    .eq('order_id', orderId);
+  const returnIds = (returnRows ?? []).map((row) => row.id as string);
+  if (returnIds.length > 0) {
+    await deleteLedgerAllocationsForReturns(returnIds);
+  }
   await supabaseAdmin.from('order_returns').delete().eq('order_id', orderId);
   await supabaseAdmin.from('order_pickup_otps').delete().eq('order_id', orderId);
   await supabaseAdmin.from('order_pickup_codes').delete().eq('order_id', orderId);

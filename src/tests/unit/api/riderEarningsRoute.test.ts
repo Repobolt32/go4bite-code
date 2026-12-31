@@ -84,6 +84,23 @@ describe('GET /api/rider/earnings', () => {
     expect(hoisted.readRiderEarningsHistory).toHaveBeenCalledWith(RIDER_ID);
   });
 
+  it('forwards pagination query params to the earnings read', async () => {
+    const res = await GET(
+      makeRequest(
+        `?riderId=${RIDER_ID}&ledger_limit=50&ledger_offset=100&payment_limit=10&payment_offset=20`,
+        { authorization: 'Bearer valid-tok' },
+      ),
+    );
+
+    expect(res.status).toBe(200);
+    expect(hoisted.readRiderEarningsHistory).toHaveBeenCalledWith(RIDER_ID, {
+      ledgerLimit: 50,
+      ledgerOffset: 100,
+      paymentLimit: 10,
+      paymentOffset: 20,
+    });
+  });
+
   it('returns 401 with authExpired=true when Authorization bearer token is missing', async () => {
     const res = await GET(makeRequest(`?riderId=${RIDER_ID}`));
 

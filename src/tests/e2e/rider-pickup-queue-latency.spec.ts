@@ -49,6 +49,16 @@ test.describe('Rider pickup confirm queue latency (#160)', () => {
     });
     resources.orderIds.push(orderId);
 
+    // Precompute the tracking polyline so the pickup action does not await a
+    // billable Google Routes call while this test measures server-action latency.
+    const { error: polylineError } = await supabase
+      .from('orders')
+      .update({ route_polyline: 'e2e-precomputed-route' })
+      .eq('id', orderId);
+    if (polylineError) {
+      throw new Error(`[e2e] Failed to seed route polyline: ${polylineError.message}`);
+    }
+
     const pickupCode = await seedPickupCode(orderId);
 
     const riderContext = await newRiderContext(browser, rider, {
