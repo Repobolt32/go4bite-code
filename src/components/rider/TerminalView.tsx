@@ -10,6 +10,7 @@ import OrderBroadcast from './OrderBroadcast';
 import DeliveryConfirmationModal from './DeliveryConfirmationModal';
 import ReturnToRestaurantCard from './ReturnToRestaurantCard';
 import PickupCodeEntry from './PickupCodeDisplay';
+import CustomerUnavailablePanel from './CustomerUnavailablePanel';
 import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
@@ -44,6 +45,11 @@ interface ActiveOrder {
   pickup_otp_verified_at?: string | null;
   rider_started_at?: string | null;
   pickup_issue_at?: string | null;
+  customer_phone?: string | null;
+  customer_arrival_at?: string | null;
+  customer_call_attempt_count?: number;
+  customer_call_last_attempt_at?: string | null;
+  customer_unavailable_case?: import('@/lib/customerUnavailable').CustomerUnavailableCaseSummary | null;
 }
 
 
@@ -68,12 +74,13 @@ interface TerminalViewProps {
   onPickupVerified?: () => void;
   onPickupIssueReported?: () => void;
   payoutConfig?: RiderPayoutConfig;
+  serverNow?: string | null;
 }
 
 export default function TerminalView({
   riderId, sessionToken, isOnline, geoError, stats, activeOrder, activeOrders, actionLoading,
   onToggleOnline, onDelivered, onAcceptBroadcast,
-  pendingReturns, restoLat, restoLng, onReturnVerified, onPickupVerified, onPickupIssueReported, payoutConfig = DEFAULT_RIDER_PAYOUT,
+  pendingReturns, restoLat, restoLng, onReturnVerified, onPickupVerified, onPickupIssueReported, payoutConfig = DEFAULT_RIDER_PAYOUT, serverNow,
 }: TerminalViewProps) {
   const router = useRouter();
   const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
@@ -411,6 +418,18 @@ export default function TerminalView({
                     {renderPerStopNav(order, stopRank, tripStops.length)}
                   </div>
                   {renderOrderDetails(order)}
+                  {order.order_status === 'out_for_delivery' && (
+                    <CustomerUnavailablePanel
+                      orderId={order.id}
+                      riderId={riderId}
+                      sessionToken={sessionToken}
+                      serverNow={serverNow}
+                      customerPhone={order.customer_phone}
+                      arrivalAt={order.customer_arrival_at}
+                      attemptCount={order.customer_call_attempt_count}
+                      caseSummary={order.customer_unavailable_case}
+                    />
+                  )}
                   {renderOrderActions(order, true)}
                 </div>
               );
@@ -463,6 +482,18 @@ export default function TerminalView({
                     {renderPerStopNav(order, stopRank, 2)}
                   </div>
                   {renderOrderDetails(order)}
+                  {order.order_status === 'out_for_delivery' && (
+                    <CustomerUnavailablePanel
+                      orderId={order.id}
+                      riderId={riderId}
+                      sessionToken={sessionToken}
+                      serverNow={serverNow}
+                      customerPhone={order.customer_phone}
+                      arrivalAt={order.customer_arrival_at}
+                      attemptCount={order.customer_call_attempt_count}
+                      caseSummary={order.customer_unavailable_case}
+                    />
+                  )}
                   {renderOrderActions(order, true)}
                 </div>
               );
@@ -490,6 +521,18 @@ export default function TerminalView({
               </div>
 
               {renderOrderDetails(order)}
+              {order.order_status === 'out_for_delivery' && (
+                <CustomerUnavailablePanel
+                  orderId={order.id}
+                  riderId={riderId}
+                  sessionToken={sessionToken}
+                  serverNow={serverNow}
+                  customerPhone={order.customer_phone}
+                  arrivalAt={order.customer_arrival_at}
+                  attemptCount={order.customer_call_attempt_count}
+                  caseSummary={order.customer_unavailable_case}
+                />
+              )}
               {renderOrderActions(order)}
             </motion.div>
           ))
@@ -509,6 +552,7 @@ export default function TerminalView({
               cancelReason={r.cancelReason}
               customerHelpMessage={r.customerHelpMessage}
               totalAmount={r.totalAmount}
+              cancelledBy={r.cancelledBy}
               restoLat={restoLat ?? null}
               restoLng={restoLng ?? null}
               sessionToken={sessionToken}

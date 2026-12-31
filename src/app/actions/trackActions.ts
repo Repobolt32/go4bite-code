@@ -453,6 +453,57 @@ function formatRiderDisplayName(fullName?: string | null): string | null {
   return `${parts[0]} ${parts[1][0].toUpperCase()}.`;
 }
 
+export interface CustomerUnavailableTrackerInfo {
+  status: 'active' | 'declared' | 'resolved';
+  outcome: string | null;
+  waitActive: boolean;
+  waitExpiresAt: string;
+  alertState: 'sent' | 'queued' | 'not_sent';
+}
+
+
+async function readCustomerUnavailableTrackerInfo(
+  orderId: string,
+): Promise<CustomerUnavailableTrackerInfo | null> {
+  try {
+    const { data: caseRow, error } = await supabaseAdmin
+      .from('customer_unavailable_cases')
+      .select('status, outcome, wait_expires_at')
+      .eq('order_id', orderId)
+      .maybeSingle();
+    if (error || !caseRow) return null;
+    const c = caseRow as {
+      status?: string | null;
+      outcome?: string | null;
+      wait_expires_at?: string | null;
+    };
+    if (!c.status || !c.wait_expires_at) return null;
+    let alertStatus: string | null = null;
+    try {
+      const { data: outbox } = await supabaseAdmin
+        .from('whatsapp_outbox')
+        .select('status')
+        .eq('order_id', orderId)
+        .eq('event_type', 'customer_unavailable_alert')
+        .maybeSingle();
+      alertStatus = (outbox as { status?: string | null } | null)?.status ?? null;
+    } catch {
+      alertStatus = null;
+    }
+    const alertState: CustomerUnavailableTrackerInfo['alertState'] =
+      alertStatus === 'sent' ? 'sent' : alertStatus === 'failed' || alertStatus === 'skipped' ? 'not_sent' : 'queued';
+    return {
+      status: c.status as CustomerUnavailableTrackerInfo['status'],
+      outcome: c.outcome ?? null,
+      waitActive: c.status === 'active',
+      waitExpiresAt: c.wait_expires_at,
+      alertState,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export type OrderTrackingDataResult =
   | {
       success: true;
@@ -465,6 +516,8 @@ export type OrderTrackingDataResult =
       freeWindowSeconds: number;
       deliveryCode: string | null;
       viewer: 'session' | 'link';
+      /** Active/declared customer-unavailable context (never claims alert receipt). */
+      customerUnavailable?: CustomerUnavailableTrackerInfo | null;
     }
   | {
       success: false;
@@ -580,6 +633,8 @@ export async function getOrderTrackingData(
     }
   }
 
+  const customerUnavailable = await readCustomerUnavailableTrackerInfo(orderId);
+
   return {
     success: true,
     order: orderRecord,
@@ -589,6 +644,7 @@ export async function getOrderTrackingData(
     freeWindowSeconds: CANCEL_FREE_WINDOW_SECONDS,
     deliveryCode,
     viewer,
+    customerUnavailable,
   };
 }
 

@@ -952,6 +952,9 @@ export type Database = {
           invoice_number: string | null
           invoice_fy: string | null
           invoice_issued_at: string | null
+          customer_arrival_at: string | null
+          customer_arrival_lat: number | null
+          customer_arrival_lng: number | null
         }
         Insert: {
           accepted_at?: string | null
@@ -1032,6 +1035,9 @@ export type Database = {
           invoice_number?: string | null
           invoice_fy?: string | null
           invoice_issued_at?: string | null
+          customer_arrival_at?: string | null
+          customer_arrival_lat?: number | null
+          customer_arrival_lng?: number | null
         }
         Update: {
           accepted_at?: string | null
@@ -1112,6 +1118,9 @@ export type Database = {
           invoice_number?: string | null
           invoice_fy?: string | null
           invoice_issued_at?: string | null
+          customer_arrival_at?: string | null
+          customer_arrival_lat?: number | null
+          customer_arrival_lng?: number | null
         }
         Relationships: [
           {
@@ -1946,6 +1955,138 @@ export type Database = {
           },
         ]
       }
+      customer_unavailable_call_attempts: {
+        Row: {
+          id: string
+          order_id: string
+          rider_id: string
+          sequence: number
+          attempted_at: string
+        }
+        Insert: {
+          id?: string
+          order_id: string
+          rider_id: string
+          sequence: number
+          attempted_at?: string
+        }
+        Update: {
+          id?: string
+          order_id?: string
+          rider_id?: string
+          sequence?: number
+          attempted_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "customer_unavailable_call_attempts_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "customer_unavailable_call_attempts_rider_id_fkey"
+            columns: ["rider_id"]
+            isOneToOne: false
+            referencedRelation: "riders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      customer_unavailable_cases: {
+        Row: {
+          id: string
+          order_id: string
+          rider_id: string
+          restaurant_id: string | null
+          status: string
+          outcome: string | null
+          wait_started_at: string
+          wait_expires_at: string
+          declared_at: string | null
+          resolved_at: string | null
+          evidence_object_path: string | null
+          evidence_content_type: string | null
+          evidence_size: number | null
+          evidence_uploaded_at: string | null
+          evidence_uploaded_by: string | null
+          evidence_purged_at: string | null
+          dispute_status: string
+          dispute_opened_at: string | null
+          dispute_closed_at: string | null
+          refund_amount: number | null
+          return_id: string | null
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          order_id: string
+          rider_id: string
+          restaurant_id?: string | null
+          status?: string
+          outcome?: string | null
+          wait_started_at?: string
+          wait_expires_at: string
+          declared_at?: string | null
+          resolved_at?: string | null
+          evidence_object_path?: string | null
+          evidence_content_type?: string | null
+          evidence_size?: number | null
+          evidence_uploaded_at?: string | null
+          evidence_uploaded_by?: string | null
+          evidence_purged_at?: string | null
+          dispute_status?: string
+          dispute_opened_at?: string | null
+          dispute_closed_at?: string | null
+          refund_amount?: number | null
+          return_id?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          order_id?: string
+          rider_id?: string
+          restaurant_id?: string | null
+          status?: string
+          outcome?: string | null
+          wait_started_at?: string
+          wait_expires_at?: string
+          declared_at?: string | null
+          resolved_at?: string | null
+          evidence_object_path?: string | null
+          evidence_content_type?: string | null
+          evidence_size?: number | null
+          evidence_uploaded_at?: string | null
+          evidence_uploaded_by?: string | null
+          evidence_purged_at?: string | null
+          dispute_status?: string
+          dispute_opened_at?: string | null
+          dispute_closed_at?: string | null
+          refund_amount?: number | null
+          return_id?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "customer_unavailable_cases_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: true
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "customer_unavailable_cases_rider_id_fkey"
+            columns: ["rider_id"]
+            isOneToOne: false
+            referencedRelation: "riders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       whatsapp_outbox: {
         Row: {
           id: string
@@ -2374,6 +2515,138 @@ export type Database = {
         Returns: number
       }
       auto_reject_expired_orders: { Args: never; Returns: undefined }
+      attach_customer_unavailable_evidence: {
+        Args: {
+          p_order_id: string
+          p_rider_id: string
+          p_object_path: string
+          p_content_type: string
+          p_size: number
+        }
+        Returns: {
+          result: string
+          reason: string | null
+          case_id: string
+          evidence_object_path: string
+          evidence_content_type: string
+          evidence_size: number
+          evidence_uploaded_at: string
+          wait_expires_at: string
+        }[]
+      }
+      declare_customer_unavailable: {
+        Args: {
+          p_order_id: string
+          p_rider_id: string
+          p_cancellation_fee: number
+          p_return_leg_earning: number
+        }
+        Returns: {
+          result: string
+          reason: string | null
+          order_id: string
+          case_id: string
+          case_status: string
+          outcome: string | null
+          declared_at: string | null
+          resolved_at: string | null
+          refund_amount: number
+          payment_method: string | null
+          payment_status: string | null
+          cancelled_by: string | null
+          cancellation_stage: number | null
+          return_id: string | null
+          return_leg_earning: number | null
+          rider_earning: number | null
+          rider_base_pay: number | null
+          rider_return_pay: number | null
+          rider_peak_pay: number | null
+          batch_id: string | null
+          should_refund: boolean
+          should_dissolve_batch: boolean
+        }[]
+      }
+      list_expired_customer_unavailable_evidence: {
+        Args: {
+          p_limit?: number
+        }
+        Returns: {
+          case_id: string
+          order_id: string
+          evidence_object_path: string
+          resolved_at: string | null
+          dispute_closed_at: string | null
+        }[]
+      }
+      mark_customer_unavailable_evidence_purged: {
+        Args: {
+          p_case_id: string
+          p_expected_path: string
+        }
+        Returns: {
+          purged: boolean
+        }[]
+      }
+      record_customer_arrival: {
+        Args: {
+          p_order_id: string
+          p_rider_id: string
+        }
+        Returns: {
+          result: string
+          reason: string | null
+          arrival_at: string | null
+          arrival_lat: number | null
+          arrival_lng: number | null
+        }[]
+      }
+      record_customer_call_attempt: {
+        Args: {
+          p_order_id: string
+          p_rider_id: string
+        }
+        Returns: {
+          result: string
+          reason: string | null
+          attempt_id: string
+          sequence: number
+          attempted_at: string
+          attempt_count: number
+        }[]
+      }
+      set_customer_unavailable_dispute: {
+        Args: {
+          p_order_id: string
+          p_open: boolean
+        }
+        Returns: {
+          result: string
+          reason: string | null
+          case_id: string
+          dispute_status: string
+          dispute_opened_at: string | null
+          dispute_closed_at: string | null
+        }[]
+      }
+      start_customer_unavailable_wait: {
+        Args: {
+          p_order_id: string
+          p_rider_id: string
+        }
+        Returns: {
+          result: string
+          reason: string | null
+          case_id: string
+          status: string
+          outcome: string | null
+          wait_started_at: string
+          wait_expires_at: string
+          declared_at: string | null
+          resolved_at: string | null
+          alert_outbox_id: string | null
+          alert_status: string | null
+        }[]
+      }
       db_now: { Args: Record<PropertyKey, never>; Returns: string }
       record_rider_location: {
         Args: {

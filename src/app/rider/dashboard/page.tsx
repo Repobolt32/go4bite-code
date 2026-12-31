@@ -65,6 +65,11 @@ interface ActiveOrder {
   pickup_otp_verified_at?: string | null;
   rider_started_at?: string | null;
   pickup_issue_at?: string | null;
+  customer_phone?: string | null;
+  customer_arrival_at?: string | null;
+  customer_call_attempt_count?: number;
+  customer_call_last_attempt_at?: string | null;
+  customer_unavailable_case?: import('@/lib/customerUnavailable').CustomerUnavailableCaseSummary | null;
 }
 
 // BUG-011 (c): the rider session JWT lives ONLY in an httpOnly cookie (set by
@@ -84,6 +89,7 @@ interface DashboardApiResponse {
   pendingReturns?: RiderPendingReturn[];
   penaltyNotice?: { count: number; total: number } | null;
   payoutConfig?: RiderPayoutConfig;
+  serverNow?: string;
   authExpired?: boolean;
   error?: string;
 }
@@ -106,6 +112,7 @@ export default function RiderDashboardPage() {
   const [rider, setRider] = useState<RiderSession | null>(null);
   const [activeOrders, setActiveOrders] = useState<ActiveOrder[]>([]);
   const [pendingReturns, setPendingReturns] = useState<RiderPendingReturn[]>([]);
+  const [serverNow, setServerNow] = useState<string | null>(null);
   const [stats, setStats] = useState<RiderStats | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'terminal' | 'earnings' | 'history'>('terminal');
@@ -353,6 +360,7 @@ export default function RiderDashboardPage() {
       if (res.pendingReturns !== undefined) setPendingReturns(res.pendingReturns);
       if (res.penaltyNotice !== undefined) setPenaltyNotice(res.penaltyNotice);
       if (res.payoutConfig !== undefined) setPayoutConfig(res.payoutConfig);
+      if (res.serverNow !== undefined) setServerNow(res.serverNow);
 
       if (!isLoggingOutRef.current) {
         writeDashCache({
@@ -850,6 +858,7 @@ export default function RiderDashboardPage() {
           onPickupVerified={handlePickupVerified}
           onPickupIssueReported={handlePickupVerified}
           payoutConfig={payoutConfig}
+          serverNow={serverNow}
         />
       ) : activeTab === 'earnings' ? (
         <EarningsView

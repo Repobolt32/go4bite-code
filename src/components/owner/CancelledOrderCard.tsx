@@ -6,6 +6,7 @@ import type { CancelledOrder, CancelledReturn } from '@/lib/cancelledOrdersRead'
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import ReturnOtpPanel from './ReturnOtpPanel';
 import ReturnControl from './ReturnControl';
+import CustomerUnavailableCasePanel from './CustomerUnavailableCasePanel';
 
 interface CancelledOrderCardProps {
   order: CancelledOrder;
@@ -16,7 +17,7 @@ interface CancelledOrderCardProps {
 
 const CANCELLED_BY_LABELS: Record<string, string> = {
   customer: 'Customer cancelled',
-  customer_unreachable: 'Customer unreachable',
+  customer_unreachable: 'Customer unavailable (rider-reported)',
   owner: 'Restaurant cancelled',
   admin: 'Admin cancelled',
   auto: 'Auto-cancelled (timeout)',
@@ -267,6 +268,10 @@ export default function CancelledOrderCard({
             </div>
           )}
         </div>
+
+        {order.cancelled_by === 'customer_unreachable' && (
+          <CustomerUnavailableCasePanel orderId={order.id} />
+        )}
 
         {isCase1 && (
           <>

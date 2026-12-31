@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams } from 'next/navigation';
-import { getOrderTrackingData, getCancelPreview, type RiderLocationResult } from '@/app/actions/trackActions';
+import { getOrderTrackingData, getCancelPreview, type RiderLocationResult, type CustomerUnavailableTrackerInfo } from '@/app/actions/trackActions';
 import { cancelOrder, sendHelpMessage } from '@/app/actions/orderActions';
 import Header from '@/components/Header';
 import OrderTracker from '@/components/OrderTracker';
@@ -51,6 +51,7 @@ export default function SingleOrderPage() {
   const [deliveredHelpError, setDeliveredHelpError] = useState<string | null>(null);
   const [freeWindowSeconds, setFreeWindowSeconds] = useState<number>(30);
   const [deliveryCode, setDeliveryCode] = useState<string | null>(null);
+  const [customerUnavailable, setCustomerUnavailable] = useState<CustomerUnavailableTrackerInfo | null>(null);
   const [cancelPreview, setCancelPreview] = useState<CancelRefundPreview | null>(null);
   const [bgPortalNode, setBgPortalNode] = useState<HTMLDivElement | null>(null);
   // S6 (#6): a failed poll must be visible, not silent.
@@ -110,6 +111,7 @@ export default function SingleOrderPage() {
           setEtaMinutes(result.order.eta_minutes ?? null);
           setFreeWindowSeconds(result.freeWindowSeconds ?? 30);
           setDeliveryCode(result.deliveryCode ?? null);
+          setCustomerUnavailable(result.customerUnavailable ?? null);
           setReconnecting(false);
           setLoadError(false);
         }
@@ -206,6 +208,7 @@ export default function SingleOrderPage() {
             setEtaMinutes(result.order.eta_minutes ?? null);
             setFreeWindowSeconds(result.freeWindowSeconds ?? 30);
             setDeliveryCode(result.deliveryCode ?? null);
+            setCustomerUnavailable(result.customerUnavailable ?? null);
             if (
               result.order.order_status !== orderStatusRef.current ||
               result.order.payment_status !== paymentStatusRef.current
@@ -590,6 +593,25 @@ export default function SingleOrderPage() {
         requestCollapseSignal={collapseSignal}
       >
         <div className="px-4 pb-10 sm:px-6">
+          {customerUnavailable?.waitActive && (
+            <div
+              data-testid="tracker-customer-unavailable-warning"
+              role="status"
+              className="mb-4 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900"
+            >
+              <p className="font-bold">Your rider has arrived and is waiting for you.</p>
+              <p className="mt-1">
+                Please contact your rider or the restaurant right away. The wait ends at{' '}
+                {new Date(customerUnavailable.waitExpiresAt).toLocaleTimeString('en-IN', {
+                  hour: 'numeric',
+                  minute: '2-digit',
+                  hour12: true,
+                  timeZone: 'Asia/Kolkata',
+                })}
+                .
+              </p>
+            </div>
+          )}
           <OrderTracker
             orderId={order.id}
             initialStatus={order.order_status || 'created'}

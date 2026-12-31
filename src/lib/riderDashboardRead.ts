@@ -28,6 +28,7 @@ export interface RiderPendingReturn {
   cancelReason: string | null;
   customerHelpMessage: string | null;
   totalAmount: number | null;
+  cancelledBy?: string | null;
 }
 
 interface PendingReturnOrderJoin {
@@ -37,6 +38,7 @@ interface PendingReturnOrderJoin {
   cancel_reason: string | null;
   customer_help_message: string | null;
   total_amount: number | string | null;
+  cancelled_by?: string | null;
 }
 
 interface PendingReturnRow {
@@ -58,6 +60,9 @@ function pendingReturnIdentity(
     cancelReason: order?.cancel_reason ?? null,
     customerHelpMessage: order?.customer_help_message ?? null,
     totalAmount: amount != null && Number.isFinite(amount) ? amount : null,
+    ...(order?.cancelled_by === 'customer_unreachable'
+      ? { cancelledBy: 'customer_unreachable' }
+      : {}),
   };
 }
 
@@ -66,7 +71,7 @@ export async function fetchPendingReturns(riderId: string): Promise<RiderPending
   const { data, error } = await supabaseAdmin
     .from('order_returns')
     .select(
-      'id, order_id, created_at, orders(friendly_id, customer_name, customer_phone, cancel_reason, customer_help_message, total_amount)',
+      'id, order_id, created_at, orders(friendly_id, customer_name, customer_phone, cancel_reason, customer_help_message, total_amount, cancelled_by)',
     )
     .eq('rider_id', riderId)
     .eq('status', 'pending');
@@ -185,13 +190,14 @@ export async function computeRiderStats(riderId: string): Promise<RiderDashboard
 }
 
 export const RIDER_ACTIVE_ORDER_COLUMNS =
-  'id, friendly_id, order_status, customer_name, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, pickup_otp_verified_at, rider_started_at, pickup_issue_at';
+  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, pickup_otp_verified_at, rider_started_at, pickup_issue_at, customer_arrival_at, customer_arrival_lat, customer_arrival_lng';
 
 const RIDER_ACTIVE_ORDER_KEYS = [
   'id',
   'friendly_id',
   'order_status',
   'customer_name',
+  'customer_phone',
   'delivery_address',
   'distance_km',
   'rider_earning',
@@ -206,16 +212,162 @@ const RIDER_ACTIVE_ORDER_KEYS = [
   'pickup_otp_verified_at',
   'rider_started_at',
   'pickup_issue_at',
+  'customer_arrival_at',
+  'customer_arrival_lat',
+  'customer_arrival_lng',
 ] as const;
 
 export function sanitizeRiderActiveOrder(row: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of RIDER_ACTIVE_ORDER_KEYS) {
     if (key in row && row[key] !== undefined) {
+      // Customer phone is scoped to the active delivery only, after pickup
+      // verification. Pending return access is served separately (until the
+      // handback closes).
+      if (key === 'customer_phone') {
+        const deliveryActive =
+          row.order_status === 'out_for_delivery' && row.pickup_otp_verified_at != null;
+        if (!deliveryActive) continue;
+      }
       out[key] = row[key];
     }
   }
   return out;
+}
+
+interface CallAttemptRow {
+  order_id?: unknown;
+  sequence?: unknown;
+  attempted_at?: unknown;
+}
+
+interface CaseSummaryRow {
+  id?: unknown;
+  order_id?: unknown;
+  status?: unknown;
+  outcome?: unknown;
+  wait_started_at?: unknown;
+  wait_expires_at?: unknown;
+  declared_at?: unknown;
+  resolved_at?: unknown;
+  evidence_object_path?: unknown;
+  evidence_purged_at?: unknown;
+  dispute_status?: unknown;
+}
+
+interface AlertOutboxRow {
+  order_id?: unknown;
+  status?: unknown;
+  last_error?: unknown;
+}
+
+async function attachCustomerUnavailableContext(
+  rows: Record<string, unknown>[],
+): Promise<Record<string, unknown>[]> {
+  const orderIds = rows
+    .map((row) => row.id)
+    .filter((id): id is string => typeof id === 'string');
+  if (orderIds.length === 0) return rows;
+
+  const [attemptsRes, casesRes, alertsRes] = await Promise.all([
+    Promise.resolve()
+      .then(() =>
+        supabaseAdmin
+          .from('customer_unavailable_call_attempts')
+          .select('order_id, sequence, attempted_at')
+          .in('order_id', orderIds)
+          .order('sequence', { ascending: true }),
+      )
+      .catch((err) => ({ data: null, error: err })),
+    Promise.resolve()
+      .then(() =>
+        supabaseAdmin
+          .from('customer_unavailable_cases')
+          .select(
+            'id, order_id, status, outcome, wait_started_at, wait_expires_at, declared_at, resolved_at, evidence_object_path, evidence_purged_at, dispute_status',
+          )
+          .in('order_id', orderIds),
+      )
+      .catch((err) => ({ data: null, error: err })),
+    Promise.resolve()
+      .then(() =>
+        supabaseAdmin
+          .from('whatsapp_outbox')
+          .select('order_id, status, last_error')
+          .in('order_id', orderIds)
+          .eq('event_type', 'customer_unavailable_alert'),
+      )
+      .catch((err) => ({ data: null, error: err })),
+  ]);
+
+  const attemptRows = Array.isArray(attemptsRes?.data)
+    ? (attemptsRes.data as unknown as CallAttemptRow[])
+    : [];
+  const caseRows = Array.isArray(casesRes?.data)
+    ? (casesRes.data as unknown as CaseSummaryRow[])
+    : [];
+  const alertRows = Array.isArray(alertsRes?.data)
+    ? (alertsRes.data as unknown as AlertOutboxRow[])
+    : [];
+
+  const attemptsByOrder = new Map<string, { count: number; last: string | null }>();
+  for (const attempt of attemptRows) {
+    if (typeof attempt.order_id !== 'string') continue;
+    const entry = attemptsByOrder.get(attempt.order_id) ?? { count: 0, last: null };
+    entry.count += 1;
+    if (typeof attempt.attempted_at === 'string') entry.last = attempt.attempted_at;
+    attemptsByOrder.set(attempt.order_id, entry);
+  }
+
+  const casesByOrder = new Map<string, CaseSummaryRow>();
+  for (const c of caseRows) {
+    if (typeof c.order_id === 'string') casesByOrder.set(c.order_id, c);
+  }
+  const alertsByOrder = new Map<string, AlertOutboxRow>();
+  for (const a of alertRows) {
+    if (typeof a.order_id === 'string') alertsByOrder.set(a.order_id, a);
+  }
+
+  return rows.map((row) => {
+    const id = typeof row.id === 'string' ? row.id : '';
+    const attempt = attemptsByOrder.get(id);
+    const c = casesByOrder.get(id);
+    const alert = alertsByOrder.get(id);
+    const alertStatus = typeof alert?.status === 'string' ? alert.status : null;
+    const summary = c
+      ? {
+          id: String(c.id ?? ''),
+          status: String(c.status ?? ''),
+          outcome: typeof c.outcome === 'string' ? c.outcome : null,
+          wait_started_at: String(c.wait_started_at ?? ''),
+          wait_expires_at: String(c.wait_expires_at ?? ''),
+          declared_at: typeof c.declared_at === 'string' ? c.declared_at : null,
+          resolved_at: typeof c.resolved_at === 'string' ? c.resolved_at : null,
+          alert_status: alertStatus,
+          alert_state:
+            alertStatus === 'sent'
+              ? 'sent'
+              : alertStatus === 'pending' || alertStatus === 'sending'
+                ? 'queued'
+                : 'not_sent',
+          alert_error: typeof alert?.last_error === 'string' ? alert.last_error : null,
+          evidence_available: Boolean(c.evidence_object_path),
+          evidence_purged: Boolean(c.evidence_purged_at),
+          dispute_status: String(c.dispute_status ?? 'none'),
+        }
+      : null;
+    if (!attempt && !summary) return row;
+    return {
+      ...row,
+      ...(attempt
+        ? {
+            customer_call_attempt_count: attempt.count,
+            customer_call_last_attempt_at: attempt.last,
+          }
+        : {}),
+      ...(summary ? { customer_unavailable_case: summary } : {}),
+    };
+  });
 }
 
 export async function fetchActiveOrders(riderId: string): Promise<Record<string, unknown>[]> {
@@ -231,7 +383,15 @@ export async function fetchActiveOrders(riderId: string): Promise<Record<string,
     logger.error('Failed to fetch rider active orders:', error);
     throw new Error(`rider active orders read failed: ${error.message}`);
   }
-  return ((data || []) as unknown as Record<string, unknown>[]).map(sanitizeRiderActiveOrder);
+  const sanitized = ((data || []) as unknown as Record<string, unknown>[]).map(
+    sanitizeRiderActiveOrder,
+  );
+  try {
+    return await attachCustomerUnavailableContext(sanitized);
+  } catch (err) {
+    logger.warn('[riderDashboardRead] customer-unavailable context unavailable:', err);
+    return sanitized;
+  }
 }
 
 interface UnappliedPenaltyRow {
@@ -272,6 +432,24 @@ export interface RiderDashboardData {
   payoutConfig?: RiderPayoutConfig;
   authExpired?: boolean;
   error?: string;
+  serverNow?: string;
+}
+
+async function readDbNowIso(): Promise<string> {
+  try {
+    const rpc = (supabaseAdmin as unknown as {
+      rpc?: (fn: string) => Promise<{ data?: unknown; error?: unknown }>;
+    }).rpc;
+    if (typeof rpc !== 'function') return new Date().toISOString();
+    const { data, error } = await rpc('db_now');
+    if (!error && typeof data === 'string') {
+      const ms = Date.parse(data);
+      if (Number.isFinite(ms)) return new Date(ms).toISOString();
+    }
+  } catch {
+    // fall back to app clock when the DB clock helper is unavailable
+  }
+  return new Date().toISOString();
 }
 
 /**
@@ -317,12 +495,28 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
   const outstandingDebt = stats?.outstandingPenaltyDebt ?? 0;
   const pendingTotal = outstandingDebt + unappliedTotal;
 
+  const activeOrders =
+    activeOrdersResult.status === 'fulfilled' ? activeOrdersResult.value : undefined;
+  const hasActiveCustomerWait = Boolean(
+    activeOrders?.some((o) => {
+      const summary = o.customer_unavailable_case as { status?: string } | null | undefined;
+      return summary?.status === 'active';
+    }),
+  );
+  let serverNow: string | undefined;
+  if (hasActiveCustomerWait) {
+    try {
+      serverNow = await withTimeout(readDbNowIso(), RIDER_DB_TIMEOUT_MS, 'rider db clock');
+    } catch {
+      serverNow = new Date().toISOString();
+    }
+  }
+
   return {
     success: true,
     authExpired: false,
     stats,
-    activeOrders:
-      activeOrdersResult.status === 'fulfilled' ? activeOrdersResult.value : undefined,
+    activeOrders,
     pendingReturns:
       pendingReturnsResult.status === 'fulfilled' ? pendingReturnsResult.value : undefined,
     penaltyNotice:
@@ -334,5 +528,6 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
     ...(payoutConfigResult.status === 'fulfilled'
       ? { payoutConfig: payoutConfigResult.value }
       : {}),
+    ...(serverNow ? { serverNow } : {}),
   };
 }
