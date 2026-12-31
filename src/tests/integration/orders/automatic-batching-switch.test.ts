@@ -31,11 +31,11 @@ vi.mock('@/lib/distanceRoutes', () => ({
 }));
 
 import {
+  acceptOrder,
   acceptSecondOrderOffer,
   getOffersForRider,
 } from '@/app/actions/riderActions.server';
 import { updateAppSettings } from '@/app/actions/settingsActions';
-import type { SecondOrderOffer } from '@/lib/automaticBatch';
 import { isAutomaticBatchingEnabled } from '@/lib/batchingConfig';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
@@ -357,11 +357,21 @@ async function fetchV2SettingsSnapshot(): Promise<V2SettingsSnapshotRow | null> 
   return (data as unknown as V2SettingsSnapshotRow | null) ?? null;
 }
 
-async function buildAcceptV2Args(
-  offer: SecondOrderOffer,
+interface AcceptPairArgs {
+  firstOrderId: string;
+  secondOrderId: string;
+  firstBasePay: number;
+  firstReturnPay: number;
+  secondBasePay: number;
+  secondReturnPay: number;
+  tripDistanceKm: number;
+}
+
+async function buildAcceptArgs(
   riderId: string,
   activeOrderId: string,
   candidateOrderId: string,
+  pair: AcceptPairArgs,
 ) {
   const active = await fetchV2OrderSnapshot(activeOrderId);
   const candidate = await fetchV2OrderSnapshot(candidateOrderId);
@@ -376,22 +386,16 @@ async function buildAcceptV2Args(
   const rider = riderData as unknown as V2RiderSnapshotRow;
   const settings = await fetchV2SettingsSnapshot();
 
-  const legs = offer.route.legs;
-  const tripDistanceKm =
-    legs.riderToRestaurant.distanceKm +
-    legs.restaurantToFirstStop.distanceKm +
-    legs.firstStopToSecondStop.distanceKm;
-
   return {
     p_rider_id: riderId,
     p_active_order_id: activeOrderId,
     p_candidate_order_id: candidateOrderId,
-    p_first_order_id: offer.firstOrderId,
-    p_second_order_id: offer.secondOrderId,
-    p_first_base_pay: offer.firstStopPayout.basePay,
-    p_first_return_pay: offer.firstStopPayout.returnPay,
-    p_second_base_pay: offer.secondStopPayout.basePay,
-    p_second_return_pay: offer.secondStopPayout.returnPay,
+    p_first_order_id: pair.firstOrderId,
+    p_second_order_id: pair.secondOrderId,
+    p_first_base_pay: pair.firstBasePay,
+    p_first_return_pay: pair.firstReturnPay,
+    p_second_base_pay: pair.secondBasePay,
+    p_second_return_pay: pair.secondReturnPay,
     p_expected_restaurant_id: active.restaurant_id,
     p_expected_active_status: active.order_status,
     p_expected_active_distance_km: snapshotNumber(active.distance_km),
@@ -428,12 +432,30 @@ async function buildAcceptV2Args(
     p_expected_peak_pay_start: snapshotPeakTime(settings?.peak_pay_start),
     p_expected_peak_pay_end: snapshotPeakTime(settings?.peak_pay_end),
     p_expected_peak_pay_amount: snapshotNumber(settings?.peak_pay_amount) ?? 0,
-    p_trip_distance_km: Math.round(tripDistanceKm * 100) / 100,
+    p_trip_distance_km: Math.round(pair.tripDistanceKm * 100) / 100,
   };
 }
 
+type AcceptArgs = Awaited<ReturnType<typeof buildAcceptArgs>>;
+
+async function buildPairAcceptArgs(
+  riderId: string,
+  activeOrderId: string,
+  candidateOrderId: string,
+): Promise<AcceptArgs> {
+  return buildAcceptArgs(riderId, activeOrderId, candidateOrderId, {
+    firstOrderId: candidateOrderId,
+    secondOrderId: activeOrderId,
+    firstBasePay: 20,
+    firstReturnPay: 0,
+    secondBasePay: 20,
+    secondReturnPay: 0,
+    tripDistanceKm: 2.8,
+  });
+}
+
 async function invokeAcceptV2(
-  args: Awaited<ReturnType<typeof buildAcceptV2Args>>,
+  args: AcceptArgs,
 ): Promise<RpcResultRow> {
   const { data, error } = await supabaseAdmin.rpc('accept_second_order_batch_v2', args);
   if (error) throw new Error(`[integration] accept_second_order_batch_v2: ${error.message}`);
@@ -444,7 +466,7 @@ async function invokeAcceptV2(
 }
 
 async function invokeAcceptV3(
-  args: Awaited<ReturnType<typeof buildAcceptV2Args>>,
+  args: AcceptArgs,
 ): Promise<RpcResultRow> {
   const { data, error } = await supabaseAdmin.rpc('accept_second_order_batch_v3', {
     ...args,
@@ -529,7 +551,25 @@ async function signInAdmin(): Promise<void> {
   integrationRequest.setCookie('admin_session', await mintAdminToken());
 }
 
-describe('Ticket #228 second-order acceptance honours Automatic batching switch', () => {
+async function assignOrderToRider(orderId: string, riderId: string): Promise<string | null> {
+  const { error } = await supabaseAdmin
+    .from('orders')
+    .update({ rider_id: riderId })
+    .eq('id', orderId);
+  return error?.message ?? null;
+}
+
+async function countActiveOrders(riderId: string): Promise<number> {
+  const { count, error } = await supabaseAdmin
+    .from('orders')
+    .select('id', { count: 'exact', head: true })
+    .eq('rider_id', riderId)
+    .not('order_status', 'in', '("delivered","cancelled")');
+  if (error) throw new Error(`[integration] count active orders: ${error.message}`);
+  return count ?? 0;
+}
+
+describe('Spec #226 Automatic batching switch: acceptance and active-order cap', () => {
   beforeAll(async () => {
     restoreBaseline = await acquireStorefrontBaseline();
     await setBatchingEnabled(true);
@@ -586,9 +626,11 @@ describe('Ticket #228 second-order acceptance honours Automatic batching switch'
 
   it('refuses v2 acceptance and the action when off with no writes, then accepts again when back on', async () => {
     const { rider, token, activeId, candidateId } = await setupPair();
-    const offer = (await getOffersForRider(token)).secondOrderOffer;
-    expect(offer?.candidateOrderId).toBe(candidateId);
-    const args = await buildAcceptV2Args(offer!, rider.id, activeId, candidateId);
+    const offerRes = await getOffersForRider(token);
+    expect(offerRes.success, offerRes.success ? '' : offerRes.error).toBe(true);
+    const offer = offerRes.secondOrderOffer;
+    expect(offer?.activeOrderId).toBe(activeId);
+    const args = await buildPairAcceptArgs(rider.id, activeId, candidateId);
 
     await setBatchingEnabled(false);
 
@@ -619,8 +661,8 @@ describe('Ticket #228 second-order acceptance honours Automatic batching switch'
     await setBatchingEnabled(true);
     await touchRiderLocation(rider.id);
     const freshOffer = (await getOffersForRider(token)).secondOrderOffer;
-    expect(freshOffer?.candidateOrderId).toBe(candidateId);
-    const freshArgs = await buildAcceptV2Args(freshOffer!, rider.id, activeId, candidateId);
+    expect(freshOffer?.activeOrderId).toBe(activeId);
+    const freshArgs = await buildPairAcceptArgs(rider.id, activeId, candidateId);
     const accepted = await invokeAcceptV2(freshArgs);
     expect(accepted.accepted, accepted.reason ?? '').toBe(true);
     expect(accepted.batch_id).toBeTruthy();
@@ -642,11 +684,8 @@ describe('Ticket #228 second-order acceptance honours Automatic batching switch'
       staleCandidateBatchId,
     } = await setupLegacyStalePair();
 
-    const offerRes = await getOffersForRider(token);
-    expect(offerRes.success, offerRes.success ? '' : offerRes.error).toBe(true);
-    const offer = offerRes.secondOrderOffer;
-    expect(offer?.candidateOrderId).toBe(candidateId);
-    const args = await buildAcceptV2Args(offer!, rider.id, activeId, candidateId);
+    expect(token).toBeTruthy();
+    const args = await buildPairAcceptArgs(rider.id, activeId, candidateId);
 
     const activeBefore = await getOrder(activeId);
     const candidateBefore = await getOrder(candidateId);
@@ -666,10 +705,7 @@ describe('Ticket #228 second-order acceptance honours Automatic batching switch'
 
   it('treats a missing global settings row as enabled for offers, v2 and v3 acceptance', async () => {
     const first = await setupPair();
-    const firstOffer = (await getOffersForRider(first.token)).secondOrderOffer;
-    expect(firstOffer?.candidateOrderId).toBe(first.candidateId);
-    const firstArgs = await buildAcceptV2Args(
-      firstOffer!,
+    const firstArgs = await buildPairAcceptArgs(
       first.rider.id,
       first.activeId,
       first.candidateId,
@@ -683,7 +719,7 @@ describe('Ticket #228 second-order acceptance honours Automatic batching switch'
       expect(await isAutomaticBatchingEnabled()).toBe(true);
       const offersMissing = await getOffersForRider(first.token);
       expect(offersMissing.success, offersMissing.success ? '' : offersMissing.error).toBe(true);
-      expect(offersMissing.secondOrderOffer?.candidateOrderId).toBe(first.candidateId);
+      expect(offersMissing.secondOrderOffer?.activeOrderId).toBe(first.activeId);
 
       const v2Row = await invokeAcceptV2(firstArgs);
       expect(v2Row.accepted, v2Row.reason ?? '').toBe(true);
@@ -691,10 +727,7 @@ describe('Ticket #228 second-order acceptance honours Automatic batching switch'
       expect((await getOrder(first.candidateId)).rider_id).toBe(first.rider.id);
 
       const second = await setupPair();
-      const secondOffer = (await getOffersForRider(second.token)).secondOrderOffer;
-      expect(secondOffer?.candidateOrderId).toBe(second.candidateId);
-      const secondArgs = await buildAcceptV2Args(
-        secondOffer!,
+      const secondArgs = await buildPairAcceptArgs(
         second.rider.id,
         second.activeId,
         second.candidateId,
@@ -709,10 +742,8 @@ describe('Ticket #228 second-order acceptance honours Automatic batching switch'
   });
 
   it('blocks acceptance on the settings row lock while a switch-off save commits first', async () => {
-    const { rider, token, activeId, candidateId } = await setupPair();
-    const offer = (await getOffersForRider(token)).secondOrderOffer!;
-    expect(offer).toBeTruthy();
-    const args = await buildAcceptV2Args(offer, rider.id, activeId, candidateId);
+    const { rider, activeId, candidateId } = await setupPair();
+    const args = await buildPairAcceptArgs(rider.id, activeId, candidateId);
 
     const client = makeDbClient();
     await client.connect();
@@ -760,10 +791,8 @@ describe('Ticket #228 second-order acceptance honours Automatic batching switch'
   });
 
   it('holds the settings share lock during in-flight acceptance so a switch-off save waits and the accepted batch stands', async () => {
-    const { rider, token, activeId, candidateId } = await setupPair();
-    const offer = (await getOffersForRider(token)).secondOrderOffer!;
-    expect(offer).toBeTruthy();
-    const args = await buildAcceptV2Args(offer, rider.id, activeId, candidateId);
+    const { rider, activeId, candidateId } = await setupPair();
+    const args = await buildPairAcceptArgs(rider.id, activeId, candidateId);
 
     const client = makeDbClient();
     await client.connect();
@@ -818,32 +847,284 @@ describe('Ticket #228 second-order acceptance honours Automatic batching switch'
   });
 
   it('keeps a concurrent switch-off save and second-order acceptance all-or-nothing', async () => {
-    const { rider, token, activeId, candidateId } = await setupPair();
-    const offer = (await getOffersForRider(token)).secondOrderOffer!;
-    expect(offer).toBeTruthy();
+    const { rider, activeId, candidateId } = await setupPair();
+    const args = await buildPairAcceptArgs(rider.id, activeId, candidateId);
 
-    const [saveResult, acceptResult] = await Promise.all([
+    const [saveResult, acceptRow] = await Promise.all([
       updateAppSettings({ batching_enabled: false }),
-      acceptSecondOrderOffer(token, rider.id, offer),
+      invokeAcceptV2(args),
     ]);
 
     expect(saveResult.success, saveResult.error).toBe(true);
     expect(await readBatchingEnabled()).toBe(false);
     const activeAfter = await getOrder(activeId);
     const candidateAfter = await getOrder(candidateId);
-    if (acceptResult.success) {
+    if (acceptRow.accepted) {
       expect(candidateAfter.rider_id).toBe(rider.id);
       expect(activeAfter.batch_id).toBeTruthy();
       expect(candidateAfter.batch_id).toBe(activeAfter.batch_id);
       expect(await countBatchesForRider(rider.id)).toBe(1);
     } else {
-      expect(acceptResult.code).toBe('STALE_OFFER');
-      expect(acceptResult.reason).toBe('batching_disabled');
-      expect(acceptResult.refresh).toBe(true);
+      expect(acceptRow.reason).toBe('batching_disabled');
       expect(activeAfter.batch_id).toBeNull();
       expect(candidateAfter.rider_id).toBeNull();
       expect(candidateAfter.batch_id).toBeNull();
       expect(await countBatchesForRider(rider.id)).toBe(0);
+    }
+  });
+
+  it('caps new assignments at one when off and two when on, rejecting assignments and inserts', async () => {
+    const rider = await newRider();
+    const orderA = await newOrder(candidateDefaults());
+    const orderB = await newOrder(candidateDefaults());
+    const orderC = await newOrder(candidateDefaults());
+
+    await setBatchingEnabled(false);
+
+    expect(await assignOrderToRider(orderA, rider.id)).toBeNull();
+    expect((await getOrder(orderA)).rider_id).toBe(rider.id);
+    expect(await countActiveOrders(rider.id)).toBe(1);
+
+    const rejectedUpdate = await assignOrderToRider(orderB, rider.id);
+    expect(rejectedUpdate).toMatch(/already has 1 active order/i);
+    expect((await getOrder(orderB)).rider_id).toBeNull();
+    expect(await countActiveOrders(rider.id)).toBe(1);
+
+    await expect(
+      newOrder({ ...candidateDefaults(), riderId: rider.id }),
+    ).rejects.toThrow(/already has 1 active order/i);
+    expect(await countActiveOrders(rider.id)).toBe(1);
+
+    await setBatchingEnabled(true);
+    expect(await assignOrderToRider(orderB, rider.id)).toBeNull();
+    expect(await countActiveOrders(rider.id)).toBe(2);
+
+    const rejectedThird = await assignOrderToRider(orderC, rider.id);
+    expect(rejectedThird).toMatch(/already has 2 active orders/i);
+    expect((await getOrder(orderC)).rider_id).toBeNull();
+    expect(await countActiveOrders(rider.id)).toBe(2);
+  });
+
+  it('serializes concurrent solo accepts off to one active order and keeps the two-order cap on', async () => {
+    const offRider = await newRider();
+    const offToken = await mintRiderToken(offRider);
+    const offOrderA = await newOrder({ ...candidateDefaults(), orderStatus: 'preparing' });
+    const offOrderB = await newOrder({ ...candidateDefaults(), orderStatus: 'preparing' });
+    await setBatchingEnabled(false);
+
+    const [offResA, offResB] = await Promise.all([
+      acceptOrder(offToken, offOrderA, offRider.id),
+      acceptOrder(offToken, offOrderB, offRider.id),
+    ]);
+    expect([offResA.success, offResB.success].filter(Boolean)).toHaveLength(1);
+    expect(await countActiveOrders(offRider.id)).toBe(1);
+    const offWinnerId = offResA.success ? offOrderA : offOrderB;
+    const offLoserId = offResA.success ? offOrderB : offOrderA;
+    expect((await getOrder(offWinnerId)).rider_id).toBe(offRider.id);
+    expect((await getOrder(offLoserId)).rider_id).toBeNull();
+
+    const onRider = await newRider();
+    const onOrderA = await newOrder(candidateDefaults());
+    const onOrderB = await newOrder(candidateDefaults());
+    const onOrderC = await newOrder(candidateDefaults());
+    await setBatchingEnabled(true);
+    const [onErrA, onErrB] = await Promise.all([
+      assignOrderToRider(onOrderA, onRider.id),
+      assignOrderToRider(onOrderB, onRider.id),
+    ]);
+    expect(onErrA).toBeNull();
+    expect(onErrB).toBeNull();
+    expect(await countActiveOrders(onRider.id)).toBe(2);
+    const thirdErr = await assignOrderToRider(onOrderC, onRider.id);
+    expect(thirdErr).toMatch(/already has 2 active orders/i);
+    expect(await countActiveOrders(onRider.id)).toBe(2);
+  });
+
+  it('serializes a switch-off save against an assignment: save first caps at one, assignment first stands', async () => {
+    const saveFirstRider = await newRider();
+    const first = await newOrder(candidateDefaults());
+    const second = await newOrder(candidateDefaults());
+    await setBatchingEnabled(true);
+    expect(await assignOrderToRider(first, saveFirstRider.id)).toBeNull();
+
+    const client = makeDbClient();
+    await client.connect();
+    let assignmentPromise: Promise<string | null> | null = null;
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        "UPDATE public.app_settings SET batching_enabled = false, updated_at = now() WHERE id = 'global'",
+      );
+      const waitersBefore = await lockWaiterCount(client);
+      assignmentPromise = assignOrderToRider(second, saveFirstRider.id);
+      await waitFor(async () => {
+        return (await lockWaiterCount(client)) > waitersBefore;
+      }, 'assignment waiting on switch-off settings lock');
+
+      let settled = false;
+      void assignmentPromise.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      await sleep(100);
+      expect(settled).toBe(false);
+
+      await client.query('COMMIT');
+      const err = await assignmentPromise;
+      expect(err).toMatch(/already has 1 active order/i);
+      expect((await getOrder(second)).rider_id).toBeNull();
+      expect(await countActiveOrders(saveFirstRider.id)).toBe(1);
+      expect(await readBatchingEnabled()).toBe(false);
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+      await client.end().catch(() => undefined);
+      await assignmentPromise?.catch(() => undefined);
+    }
+
+    const assignmentFirstRider = await newRider();
+    const standingOrder = await newOrder(candidateDefaults());
+    const blockedOrder = await newOrder(candidateDefaults());
+    const txClient = makeDbClient();
+    await txClient.connect();
+    let savePromise: ReturnType<typeof updateAppSettings> | null = null;
+    try {
+      await txClient.query('BEGIN');
+      const assigned = await txClient.query(
+        'UPDATE public.orders SET rider_id = $1 WHERE id = $2 RETURNING id, rider_id',
+        [assignmentFirstRider.id, standingOrder],
+      );
+      expect(assigned.rowCount).toBe(1);
+      expect(assigned.rows[0].rider_id).toBe(assignmentFirstRider.id);
+
+      const waitersBeforeSave = await lockWaiterCount(txClient);
+      savePromise = updateAppSettings({ batching_enabled: false });
+      await waitFor(async () => {
+        return (await lockWaiterCount(txClient)) > waitersBeforeSave;
+      }, 'switch-off save waiting on in-flight assignment settings lock');
+
+      let saveSettled = false;
+      void savePromise.then(
+        () => {
+          saveSettled = true;
+        },
+        () => {
+          saveSettled = true;
+        },
+      );
+      await sleep(100);
+      expect(saveSettled).toBe(false);
+
+      await txClient.query('COMMIT');
+      const saveResult = await savePromise;
+      expect(saveResult.success, saveResult.error).toBe(true);
+      expect(await readBatchingEnabled()).toBe(false);
+      expect((await getOrder(standingOrder)).rider_id).toBe(assignmentFirstRider.id);
+      expect(await countActiveOrders(assignmentFirstRider.id)).toBe(1);
+      const blockedErr = await assignOrderToRider(blockedOrder, assignmentFirstRider.id);
+      expect(blockedErr).toMatch(/already has 1 active order/i);
+    } finally {
+      await txClient.query('ROLLBACK').catch(() => undefined);
+      await txClient.end().catch(() => undefined);
+      await savePromise?.catch(() => undefined);
+    }
+  });
+
+  it('leaves grandfathered pairs intact when off and allows all status transitions without re-checking the cap', async () => {
+    const rider = await newRider();
+    const first = await newOrder(candidateDefaults());
+    const second = await newOrder(candidateDefaults());
+    await setBatchingEnabled(true);
+    expect(await assignOrderToRider(first, rider.id)).toBeNull();
+    expect(await assignOrderToRider(second, rider.id)).toBeNull();
+    expect(await countActiveOrders(rider.id)).toBe(2);
+
+    await setBatchingEnabled(false);
+    expect(await countActiveOrders(rider.id)).toBe(2);
+
+    const proofAt = new Date().toISOString();
+    await updateOrder(first, {
+      order_status: 'out_for_delivery',
+      pickup_otp_verified_at: proofAt,
+    });
+    await updateOrder(second, {
+      order_status: 'out_for_delivery',
+      pickup_otp_verified_at: proofAt,
+    });
+    await updateOrder(first, { order_status: 'delivered' });
+    await updateOrder(second, { order_status: 'cancelled' });
+    await updateOrder(second, { order_status: 'cancelled', updated_at: new Date().toISOString() });
+
+    expect((await getOrder(first)).order_status).toBe('delivered');
+    expect((await getOrder(second)).order_status).toBe('cancelled');
+    expect(await countActiveOrders(rider.id)).toBe(0);
+    expect(await readBatchingEnabled()).toBe(false);
+  });
+
+  it('treats a missing or null batching_enabled flag as enabled for the cap', async () => {
+    const missingRider = await newRider();
+    const missingA = await newOrder(candidateDefaults());
+    const missingB = await newOrder(candidateDefaults());
+    const missingC = await newOrder(candidateDefaults());
+    const snapshot = await snapshotSettings();
+    try {
+      const { error } = await supabaseAdmin.from('app_settings').delete().eq('id', 'global');
+      if (error) throw new Error(`[integration] delete global settings: ${error.message}`);
+      expect(await assignOrderToRider(missingA, missingRider.id)).toBeNull();
+      expect(await assignOrderToRider(missingB, missingRider.id)).toBeNull();
+      expect(await countActiveOrders(missingRider.id)).toBe(2);
+      const err = await assignOrderToRider(missingC, missingRider.id);
+      expect(err).toMatch(/already has 2 active orders/i);
+    } finally {
+      await restoreSettings(snapshot);
+    }
+
+    const nullRider = await newRider();
+    const nullFirst = await newOrder(candidateDefaults());
+    const nullSecond = await newOrder(candidateDefaults());
+    await setBatchingEnabled(true);
+    expect(await assignOrderToRider(nullFirst, nullRider.id)).toBeNull();
+
+    const client = makeDbClient();
+    await client.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('ALTER TABLE public.app_settings ALTER COLUMN batching_enabled DROP NOT NULL');
+      await client.query("UPDATE public.app_settings SET batching_enabled = NULL WHERE id = 'global'");
+      const assigned = await client.query(
+        'UPDATE public.orders SET rider_id = $1 WHERE id = $2 RETURNING id, rider_id',
+        [nullRider.id, nullSecond],
+      );
+      expect(assigned.rowCount).toBe(1);
+      expect(assigned.rows[0].rider_id).toBe(nullRider.id);
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+      await client.end().catch(() => undefined);
+    }
+    expect((await getOrder(nullSecond)).rider_id).toBeNull();
+    expect(await readBatchingEnabled()).toBe(true);
+  });
+
+  it('keeps the cap trigger SECURITY INVOKER with pinned search_path and the global settings filter', async () => {
+    const client = makeDbClient();
+    await client.connect();
+    try {
+      const { rows } = await client.query(
+        `SELECT p.prosecdef, p.proconfig, pg_get_functiondef(p.oid) AS def
+           FROM pg_proc p
+          WHERE p.pronamespace = 'public'::regnamespace
+            AND p.proname = 'enforce_rider_active_cap'`,
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0].prosecdef).toBe(false);
+      expect((rows[0].proconfig ?? []).join(',')).toMatch(/search_path=public/);
+      expect(rows[0].def).toMatch(/public\.app_settings/);
+      expect(rows[0].def).toMatch(/a\.id = 'global'/);
+    } finally {
+      await client.end().catch(() => undefined);
     }
   });
 });

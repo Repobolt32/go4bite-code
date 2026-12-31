@@ -584,6 +584,37 @@ describe('riderActions', () => {
       expect(result.error).toContain('already has 2 active orders');
     });
 
+    it('surfaces the switch-off one-active DB cap raise when the JS count raced past', async () => {
+      const mockOrder = { distance_km: 2, duration_seconds: null, lat: null, lng: null, rider_earning: 40 };
+      const mockRider = { phone: '8888888888' };
+
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: null, error: null }) }) }) }) })
+        .mockReturnValueOnce({
+          update: () => ({
+            eq: () => ({
+              is: () => ({
+                is: () => ({
+                  is: () => ({
+                    in: () => ({
+                      select: () => Promise.resolve({ data: null, error: { message: `Rider ${VALID_RIDER_ID} already has 1 active order (automatic batching is off)` } }),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        });
+
+      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('already has 1 active order');
+    });
+
     it('should reject when the session token is empty', async () => {
       mocks.mockVerifyRiderToken.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
 
