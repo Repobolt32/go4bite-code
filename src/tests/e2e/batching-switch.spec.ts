@@ -88,7 +88,7 @@ async function saveBatchingSwitch(ownerPage: Page, enabled: boolean): Promise<vo
   await expect.poll(readBatchingEnabled, { timeout: 10_000 }).toBe(enabled);
 }
 
-/** Trigger OrderBroadcast's visibility refresh and wait for its server action. */
+/** Trigger OrderBroadcast's offer refresh event and wait for its server action. */
 async function triggerOffersRefresh(page: Page): Promise<void> {
   const responsePromise = page.waitForResponse(
     (response) =>
@@ -96,7 +96,7 @@ async function triggerOffersRefresh(page: Page): Promise<void> {
     { timeout: 20_000 },
   );
   await page.evaluate(() => {
-    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new CustomEvent('rider-offer-refresh'));
   });
   await responsePromise;
 }
@@ -241,11 +241,16 @@ test.describe('Owner automatic batching switch', () => {
 
     const ownerContext = await newAdminContext(browser);
     const ownerPage = await ownerContext.newPage();
-    // Rider contexts deliberately omit geolocation permission so only the
-    // test's explicit DB location writes drive automatic-batch freshness.
-    const activeContext = await newRiderContext(browser, activeRider);
+    // Rider pages run location tracking while carrying an active order; give
+    // them the restaurant fix so watch errors cannot flip the fixture offline.
+    const restaurantPoint = { latitude: restoLat, longitude: restoLng };
+    const activeContext = await newRiderContext(browser, activeRider, {
+      geolocation: restaurantPoint,
+    });
     const activePage = await activeContext.newPage();
-    const idleContext = await newRiderContext(browser, idleRider);
+    const idleContext = await newRiderContext(browser, idleRider, {
+      geolocation: restaurantPoint,
+    });
     const idlePage = await idleContext.newPage();
 
     try {
