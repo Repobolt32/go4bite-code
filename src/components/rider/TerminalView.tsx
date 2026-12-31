@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -10,11 +10,22 @@ import OrderBroadcast from './OrderBroadcast';
 import DeliveryConfirmationModal from './DeliveryConfirmationModal';
 import ReturnToRestaurantCard from './ReturnToRestaurantCard';
 import PickupCodeEntry from './PickupCodeDisplay';
+import CustomerUnavailablePanel from './CustomerUnavailablePanel';
 import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
 import type { LatLng } from '@/lib/batch';
-import { reportPickupIssue, type RiderPendingReturn } from '@/app/actions/riderActions';
+import {
+  recordRestaurantArrival,
+  reportPickupIssue,
+  type RiderPendingReturn,
+} from '@/app/actions/riderActions';
+import {
+  BATCH_HOLD_LOCKED_PICKUP_MESSAGE,
+  formatHoldRemaining,
+  isLiveBatchHold,
+  remainingHoldSeconds,
+} from '@/lib/restaurantBatchHolds';
 
 
 
@@ -44,6 +55,20 @@ interface ActiveOrder {
   pickup_otp_verified_at?: string | null;
   rider_started_at?: string | null;
   pickup_issue_at?: string | null;
+  customer_phone?: string | null;
+  customer_arrival_at?: string | null;
+  customer_call_attempt_count?: number;
+  customer_call_last_attempt_at?: string | null;
+  customer_unavailable_case?: import('@/lib/customerUnavailable').CustomerUnavailableCaseSummary | null;
+  restaurant_arrived_at?: string | null;
+  batch_hold?: {
+    id: string;
+    batch_id: string;
+    active_order_id: string;
+    candidate_order_id: string;
+    started_at: string;
+    expires_at: string;
+  } | null;
 }
 
 
@@ -68,20 +93,89 @@ interface TerminalViewProps {
   onPickupVerified?: () => void;
   onPickupIssueReported?: () => void;
   payoutConfig?: RiderPayoutConfig;
+  serverNow?: string | null;
 }
 
 export default function TerminalView({
   riderId, sessionToken, isOnline, geoError, stats, activeOrder, activeOrders, actionLoading,
   onToggleOnline, onDelivered, onAcceptBroadcast,
-  pendingReturns, restoLat, restoLng, onReturnVerified, onPickupVerified, onPickupIssueReported, payoutConfig = DEFAULT_RIDER_PAYOUT,
+  pendingReturns, restoLat, restoLng, onReturnVerified, onPickupVerified, onPickupIssueReported, payoutConfig = DEFAULT_RIDER_PAYOUT, serverNow,
 }: TerminalViewProps) {
   const router = useRouter();
   const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
   const [reportingIssueId, setReportingIssueId] = useState<string | null>(null);
   const [pickupIssueError, setPickupIssueError] = useState<{ orderId: string; message: string } | null>(null);
+  const [arrivingOrderId, setArrivingOrderId] = useState<string | null>(null);
+  const [arrivalErrors, setArrivalErrors] = useState<Record<string, string>>({});
+  const [clockOffsetMs, setClockOffsetMs] = useState(() =>
+    serverNow ? new Date(serverNow).getTime() - Date.now() : 0,
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now() + clockOffsetMs);
+
+  useEffect(() => {
+    if (!serverNow) return;
+    const parsed = Date.parse(serverNow);
+    if (Number.isFinite(parsed)) setClockOffsetMs(parsed - Date.now());
+  }, [serverNow]);
+
+  useEffect(() => {
+    setNowMs(Date.now() + clockOffsetMs);
+    const tick = setInterval(() => setNowMs(Date.now() + clockOffsetMs), 1000);
+    return () => clearInterval(tick);
+  }, [clockOffsetMs]);
+
+  const handleRecordArrival = async (orderId: string) => {
+    if (arrivingOrderId) return;
+    setArrivingOrderId(orderId);
+    setArrivalErrors((prev) => {
+      if (!(orderId in prev)) return prev;
+      const next = { ...prev };
+      delete next[orderId];
+      return next;
+    });
+    try {
+      const res = await recordRestaurantArrival(sessionToken, orderId, riderId);
+      if (!res.success) {
+        setArrivalErrors((prev) => ({
+          ...prev,
+          [orderId]: res.error ?? 'Could not record arrival.',
+        }));
+        if (res.refresh) router.refresh();
+        return;
+      }
+      router.refresh();
+    } catch {
+      setArrivalErrors((prev) => ({
+        ...prev,
+        [orderId]: 'Could not record arrival. Try again.',
+      }));
+    } finally {
+      setArrivingOrderId(null);
+    }
+  };
+
+  const hasLiveHold = (order: ActiveOrder): boolean => {
+    if (order.batch_hold && isLiveBatchHold(order.batch_hold, nowMs)) return true;
+    if (!order.batch_id) return false;
+    return resolvedActiveOrders.some(
+      (peer) =>
+        peer.batch_id === order.batch_id &&
+        Boolean(peer.batch_hold && isLiveBatchHold(peer.batch_hold, nowMs)),
+    );
+  };
+
+  const liveHoldFor = (orders: ActiveOrder[]) =>
+    orders.find((o) => o.batch_hold && isLiveBatchHold(o.batch_hold, nowMs))?.batch_hold ?? null;
 
   const canReportPickupIssue = (order: ActiveOrder): boolean =>
+    !hasLiveHold(order) &&
     order.order_status === 'ready' &&
+    order.pickup_otp_verified_at == null &&
+    order.rider_started_at == null &&
+    order.pickup_issue_at == null;
+
+  const canRecordArrival = (order: ActiveOrder): boolean =>
+    (order.order_status === 'preparing' || order.order_status === 'ready') &&
     order.pickup_otp_verified_at == null &&
     order.rider_started_at == null &&
     order.pickup_issue_at == null;
@@ -122,6 +216,23 @@ export default function TerminalView({
     : activeOrder
       ? [activeOrder]
       : [];
+
+  const nextHoldExpiryMs = resolvedActiveOrders
+    .map((o) => o.batch_hold)
+    .filter((h): h is NonNullable<ActiveOrder['batch_hold']> =>
+      Boolean(h && isLiveBatchHold(h, nowMs)),
+    )
+    .map((h) => Date.parse(h.expires_at))
+    .filter((ms) => Number.isFinite(ms))
+    .sort((a, b) => a - b)[0];
+
+  useEffect(() => {
+    if (!nextHoldExpiryMs) return;
+    const delay = nextHoldExpiryMs - (Date.now() + clockOffsetMs) + 750;
+    if (delay <= 0) return;
+    const timer = setTimeout(() => router.refresh(), delay);
+    return () => clearTimeout(timer);
+  }, [nextHoldExpiryMs, clockOffsetMs, router]);
 
   // Batch trip: active stops share one batch_id → one grouped card with
   // per-stop sections in stop order (batch_index). Null batch_id → independent
@@ -229,18 +340,74 @@ export default function TerminalView({
     );
   };
 
+  const renderHoldNotice = (orders: ActiveOrder[]) => {
+    const hold = liveHoldFor(orders);
+    if (!hold) return null;
+    const remaining = remainingHoldSeconds(hold.expires_at, nowMs);
+    return (
+      <div
+        data-testid="batch-hold-countdown"
+        data-expires-at={hold.expires_at}
+        className="mb-6 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-amber-200"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-xs font-semibold uppercase tracking-wider">Restaurant hold</p>
+          <p data-testid="batch-hold-remaining" className="text-sm font-bold tabular-nums">
+            {formatHoldRemaining(remaining)}
+          </p>
+        </div>
+        <p className="text-[11px] mt-2 text-amber-100/80">{BATCH_HOLD_LOCKED_PICKUP_MESSAGE}</p>
+      </div>
+    );
+  };
+
+  const renderArrivalControls = (order: ActiveOrder) => {
+    if (order.order_status !== 'preparing' && order.order_status !== 'ready') return null;
+    if (order.restaurant_arrived_at) {
+      return (
+        <div
+          data-testid={`arrived-state-${order.id}`}
+          className="mb-3 rounded-xl border border-[#3AB757]/40 bg-[#3AB757]/10 px-4 py-3 text-xs font-semibold text-[#3AB757]"
+        >
+          Arrived at restaurant
+        </div>
+      );
+    }
+    if (!canRecordArrival(order)) return null;
+    return (
+      <div className="mb-3 space-y-2">
+        <button
+          type="button"
+          data-testid={`arrived-at-restaurant-btn-${order.id}`}
+          onClick={() => void handleRecordArrival(order.id)}
+          disabled={actionLoading || arrivingOrderId === order.id}
+          className="w-full py-3 bg-[#252525] border border-[#363636] hover:bg-[#2C2C2C] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+        >
+          {arrivingOrderId === order.id ? 'Recording arrival…' : 'Arrived at restaurant'}
+        </button>
+        {arrivalErrors[order.id] && (
+          <p role="alert" data-testid={`arrival-error-${order.id}`} className="text-[11px] text-red-400">
+            {arrivalErrors[order.id]}
+          </p>
+        )}
+      </div>
+    );
+  };
+
   const renderOrderActions = (order: ActiveOrder, isBatch = false) => (
     <>
+      {renderArrivalControls(order)}
       {/* Status-based actions */}
-      {(order.order_status === 'preparing' || order.order_status === 'ready') && (
-        <PickupCodeEntry
-          orderId={order.id}
-          sessionToken={sessionToken}
-          riderId={riderId}
-          orderStatus={order.order_status}
-          onPickupVerified={onPickupVerified}
-        />
-      )}
+      {!hasLiveHold(order) &&
+        (order.order_status === 'preparing' || order.order_status === 'ready') && (
+          <PickupCodeEntry
+            orderId={order.id}
+            sessionToken={sessionToken}
+            riderId={riderId}
+            orderStatus={order.order_status}
+            onPickupVerified={onPickupVerified}
+          />
+        )}
 
       {canReportPickupIssue(order) && (
         <div className="mt-3 space-y-2">
@@ -385,6 +552,8 @@ export default function TerminalView({
               </div>
             </div>
 
+            {renderHoldNotice(tripStops)}
+
             {hasOutForDelivery && (
               <a
                 href={batchNavUrl}
@@ -411,6 +580,18 @@ export default function TerminalView({
                     {renderPerStopNav(order, stopRank, tripStops.length)}
                   </div>
                   {renderOrderDetails(order)}
+                  {order.order_status === 'out_for_delivery' && (
+                    <CustomerUnavailablePanel
+                      orderId={order.id}
+                      riderId={riderId}
+                      sessionToken={sessionToken}
+                      serverNow={serverNow}
+                      customerPhone={order.customer_phone}
+                      arrivalAt={order.customer_arrival_at}
+                      attemptCount={order.customer_call_attempt_count}
+                      caseSummary={order.customer_unavailable_case}
+                    />
+                  )}
                   {renderOrderActions(order, true)}
                 </div>
               );
@@ -436,6 +617,8 @@ export default function TerminalView({
                 </p>
               </div>
             </div>
+
+            {renderHoldNotice(pairStops)}
 
             {hasPairOutForDelivery && (
               <a
@@ -463,6 +646,18 @@ export default function TerminalView({
                     {renderPerStopNav(order, stopRank, 2)}
                   </div>
                   {renderOrderDetails(order)}
+                  {order.order_status === 'out_for_delivery' && (
+                    <CustomerUnavailablePanel
+                      orderId={order.id}
+                      riderId={riderId}
+                      sessionToken={sessionToken}
+                      serverNow={serverNow}
+                      customerPhone={order.customer_phone}
+                      arrivalAt={order.customer_arrival_at}
+                      attemptCount={order.customer_call_attempt_count}
+                      caseSummary={order.customer_unavailable_case}
+                    />
+                  )}
                   {renderOrderActions(order, true)}
                 </div>
               );
@@ -489,7 +684,20 @@ export default function TerminalView({
                 </div>
               </div>
 
+              {renderHoldNotice([order])}
               {renderOrderDetails(order)}
+              {order.order_status === 'out_for_delivery' && (
+                <CustomerUnavailablePanel
+                  orderId={order.id}
+                  riderId={riderId}
+                  sessionToken={sessionToken}
+                  serverNow={serverNow}
+                  customerPhone={order.customer_phone}
+                  arrivalAt={order.customer_arrival_at}
+                  attemptCount={order.customer_call_attempt_count}
+                  caseSummary={order.customer_unavailable_case}
+                />
+              )}
               {renderOrderActions(order)}
             </motion.div>
           ))
@@ -509,6 +717,7 @@ export default function TerminalView({
               cancelReason={r.cancelReason}
               customerHelpMessage={r.customerHelpMessage}
               totalAmount={r.totalAmount}
+              cancelledBy={r.cancelledBy}
               restoLat={restoLat ?? null}
               restoLng={restoLng ?? null}
               sessionToken={sessionToken}

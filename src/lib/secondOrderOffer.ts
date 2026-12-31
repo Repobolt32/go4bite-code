@@ -4,6 +4,7 @@ import type {
   SecondOrderOffer,
   SecondOrderOfferRoute,
 } from '@/lib/automaticBatch';
+import { isHoldParcelEligible } from '@/lib/restaurantBatchHolds';
 
 export interface SecondOrderOrderRow {
   id: string;
@@ -27,6 +28,10 @@ export interface SecondOrderOrderRow {
   rider_started_at?: string | null;
   pickup_issue_at?: string | null;
   food_ready_at?: string | null;
+  restaurant_arrived_at?: string | null;
+  restaurant_arrival_lat?: number | null;
+  restaurant_arrival_lng?: number | null;
+  batching_suppressed_at?: string | null;
 }
 
 export interface RiderOfferRejectionRow {
@@ -95,6 +100,9 @@ export function isPickupStarted(row: SecondOrderOrderRow): boolean {
 export interface SecondOrderEligibilityOptions {
   allowBatched?: boolean;
   invalidPrePickupBatchIds?: ReadonlySet<string>;
+  /** Spec #225A: restaurant-arrival hold eligibility (ready or last 5 minutes). */
+  holdMode?: boolean;
+  nowMs?: number;
 }
 
 function batchAllowsEligibility(
@@ -108,13 +116,31 @@ function batchAllowsEligibility(
   );
 }
 
+function statusEligibleForSecondOrder(
+  row: SecondOrderOrderRow,
+  options: SecondOrderEligibilityOptions,
+): boolean {
+  if (options.holdMode) {
+    if (typeof options.nowMs !== 'number' || !Number.isFinite(options.nowMs)) return false;
+    return isHoldParcelEligible(row, options.nowMs);
+  }
+  return row.order_status === 'ready';
+}
+
 export function isActiveOrderEligibleForSecondOrder(
   row: SecondOrderOrderRow,
   closedCodes: ReadonlySet<string>,
   options: SecondOrderEligibilityOptions = {},
 ): boolean {
+  const holdArrivalOk = !options.holdMode || (
+    row.restaurant_arrived_at != null &&
+    row.restaurant_arrival_lat != null &&
+    row.restaurant_arrival_lng != null &&
+    row.batching_suppressed_at == null
+  );
   return (
-    row.order_status === 'ready' &&
+    statusEligibleForSecondOrder(row, options) &&
+    holdArrivalOk &&
     batchAllowsEligibility(row, options) &&
     row.restaurant_id != null &&
     row.restaurant_id.trim() !== '' &&
@@ -131,7 +157,7 @@ export function isCandidateOrderEligibleForSecondOrder(
   options: SecondOrderEligibilityOptions = {},
 ): boolean {
   return (
-    row.order_status === 'ready' &&
+    statusEligibleForSecondOrder(row, options) &&
     row.rider_id == null &&
     row.rapido_booked_at == null &&
     batchAllowsEligibility(row, options) &&

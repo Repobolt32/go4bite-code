@@ -71,5 +71,53 @@ export async function readOwnerOrders(
   const rows = typedData.filter(
     (order) => order.order_status !== 'confirmed' || isReleasedForOwner(order),
   );
-  return { success: true, data: rows };
+  const withHolds = await attachLiveBatchHolds(rows).catch(() => rows);
+  return { success: true, data: withHolds };
+}
+
+interface BatchHoldRow {
+  id?: unknown;
+  batch_id?: unknown;
+  active_order_id?: unknown;
+  candidate_order_id?: unknown;
+  started_at?: unknown;
+  expires_at?: unknown;
+}
+
+export async function attachLiveBatchHolds(
+  rows: OwnerOrderRow[],
+): Promise<OwnerOrderRow[]> {
+  if (rows.length === 0) return rows;
+  const orderIds = rows.map((row) => row.id);
+  const nowIso = new Date().toISOString();
+  const holdFilter = `active_order_id.in.(${orderIds.join(',')}),candidate_order_id.in.(${orderIds.join(',')})`;
+  const { data, error } = await supabaseAdmin
+    .from('batch_holds')
+    .select('id, batch_id, active_order_id, candidate_order_id, started_at, expires_at')
+    .is('outcome', null)
+    .gt('expires_at', nowIso)
+    .or(holdFilter);
+  if (error || !Array.isArray(data)) return rows;
+
+  const holds = data as unknown as BatchHoldRow[];
+  const holdByOrder = new Map<string, BatchHoldRow>();
+  for (const hold of holds) {
+    if (typeof hold.active_order_id === 'string') holdByOrder.set(hold.active_order_id, hold);
+    if (typeof hold.candidate_order_id === 'string') holdByOrder.set(hold.candidate_order_id, hold);
+  }
+  return rows.map((row) => {
+    const hold = holdByOrder.get(row.id);
+    if (!hold) return row;
+    return {
+      ...row,
+      batch_hold: {
+        id: String(hold.id ?? ''),
+        batch_id: String(hold.batch_id ?? ''),
+        active_order_id: String(hold.active_order_id ?? ''),
+        candidate_order_id: String(hold.candidate_order_id ?? ''),
+        started_at: String(hold.started_at ?? ''),
+        expires_at: String(hold.expires_at ?? ''),
+      },
+    } as OwnerOrderRow;
+  });
 }

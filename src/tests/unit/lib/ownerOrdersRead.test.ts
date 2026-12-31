@@ -21,7 +21,7 @@ interface RecordedQuery {
 function makeQuery(result: QueryResult): RecordedQuery {
   const calls: Array<[string, ...unknown[]]> = [];
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'is', 'in', 'gte', 'or', 'order', 'limit']) {
+  for (const method of ['select', 'eq', 'is', 'in', 'gte', 'gt', 'or', 'order', 'limit']) {
     builder[method] = (...args: unknown[]) => {
       calls.push([method, ...args]);
       return builder;
@@ -129,6 +129,49 @@ describe('readOwnerOrders active-only scope', () => {
     ]);
     expect(query.calls).toContainEqual(['gte', 'updated_at', '2026-12-20T00:00:00.000Z']);
     expect(res.data?.map((row) => row.id)).toEqual(['released', 'prep']);
+  });
+
+  it('attaches a live hold to both the active and candidate order rows', async () => {
+    const now = Date.now();
+    const active = makeOwnerRow({ id: 'active-id', order_status: 'preparing', batch_id: 'batch-1' });
+    const candidate = makeOwnerRow({ id: 'candidate-id', order_status: 'preparing', batch_id: 'batch-1' });
+    const other = makeOwnerRow({ id: 'other-id', order_status: 'preparing' });
+    const ordersQuery = makeQuery({ data: [active, candidate, other], error: null });
+    const holdQuery = makeQuery({
+      data: [
+        {
+          id: 'hold-1',
+          batch_id: 'batch-1',
+          active_order_id: 'active-id',
+          candidate_order_id: 'candidate-id',
+          started_at: new Date(now - 60_000).toISOString(),
+          expires_at: new Date(now + 240_000).toISOString(),
+        },
+      ],
+      error: null,
+    });
+    mocks.from.mockImplementation((table: string) =>
+      table === 'batch_holds' ? holdQuery.builder : ordersQuery.builder,
+    );
+
+    const res = await readOwnerOrders();
+    expect(res.success).toBe(true);
+    if (!res.success) return;
+    const byId = new Map((res.data ?? []).map((row) => [row.id, row]));
+    expect(byId.get('active-id')?.batch_hold).toMatchObject({
+      id: 'hold-1',
+      batch_id: 'batch-1',
+      active_order_id: 'active-id',
+      candidate_order_id: 'candidate-id',
+    });
+    expect(byId.get('candidate-id')?.batch_hold).toMatchObject({ id: 'hold-1' });
+    expect(byId.get('other-id')?.batch_hold).toBeUndefined();
+
+    expect(holdQuery.calls).toContainEqual(['is', 'outcome', null]);
+    expect(holdQuery.calls).toContainEqual(['gt', 'expires_at', expect.any(String)]);
+    const holdFilter = holdQuery.calls.find((call) => call[0] === 'or')?.[1];
+    expect(holdFilter).toContain('active_order_id.in.(active-id,candidate-id,other-id)');
+    expect(holdFilter).toContain('candidate_order_id.in.(active-id,candidate-id,other-id)');
   });
 
   it('returns a failure result when the query errors', async () => {

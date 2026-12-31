@@ -2,7 +2,7 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { toOrderRecord } from '@/types/orders';
 import { OWNER_ORDER_COLUMNS, type OwnerOrderRow } from '@/lib/ownerOrderColumns';
-import { ACTIVE_ORDER_STATUSES } from '@/lib/ownerOrdersRead';
+import { ACTIVE_ORDER_STATUSES, attachLiveBatchHolds } from '@/lib/ownerOrdersRead';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { filterReleasedForOwner } from '@/lib/cancellation';
 import {
@@ -83,6 +83,7 @@ export default async function AdminOrdersPage({
   initialOrders = initialOrders.filter(
     (order) => order.order_status !== 'confirmed' || releasedConfirmedIds.has(order.id),
   );
+  initialOrders = await attachLiveBatchHolds(initialOrders).catch(() => initialOrders);
 
   const onlineStatus = appSettings?.delivery_enabled ?? true;
   const initialCancelledData = cancelledRes.success

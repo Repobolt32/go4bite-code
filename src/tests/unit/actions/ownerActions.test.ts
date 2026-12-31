@@ -1632,6 +1632,22 @@ describe('ownerActions', () => {
       expect(result.success).toBe(false);
       expect(result.error).toBe('Order is not ready to dispatch');
     });
+
+    it('should explain a live restaurant hold when dispatch is refused with hold_active', async () => {
+      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, restaurant_id: null };
+      mocks.mockFrom
+        .mockReturnValueOnce(makeFetchChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>)
+        .mockReturnValueOnce(makeMaybeSingleChain({ order_id: ORDER_ID }, null) as unknown as ReturnType<typeof mocks.mockFrom>);
+      mocks.mockRpc.mockResolvedValueOnce({
+        data: [{ order_id: ORDER_ID, dispatched: false, reason: 'hold_active' }],
+        error: null,
+      });
+      const result = await dispatchOrder(ORDER_ID);
+      expect(result).toEqual({
+        success: false,
+        error: 'This trip is waiting for the restaurant hold to finish.',
+      });
+    });
   });
 
   describe('dispatchOrder per-parcel batch behavior', () => {

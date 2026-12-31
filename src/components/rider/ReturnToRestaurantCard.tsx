@@ -5,6 +5,7 @@ import { Undo2, Navigation, CheckCircle, Phone } from 'lucide-react';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { verifyReturnHandbackOtp } from '@/app/actions/returnOtpActions';
+import RiderCustomerUnavailableCaseCard from './RiderCustomerUnavailableCaseCard';
 
 interface ReturnToRestaurantCardProps {
   orderId: string;
@@ -15,6 +16,7 @@ interface ReturnToRestaurantCardProps {
   cancelReason?: string | null;
   customerHelpMessage?: string | null;
   totalAmount?: number | null;
+  cancelledBy?: string | null;
   restoLat: number | null;
   restoLng: number | null;
   sessionToken: string;
@@ -33,6 +35,7 @@ export default function ReturnToRestaurantCard({
   cancelReason,
   customerHelpMessage,
   totalAmount,
+  cancelledBy,
   restoLat,
   restoLng,
   sessionToken,
@@ -145,6 +148,10 @@ export default function ReturnToRestaurantCard({
       >
         <Navigation size={16} /> Navigate to restaurant
       </a>
+
+      {cancelledBy === 'customer_unreachable' && (
+        <RiderCustomerUnavailableCaseCard orderId={orderId} sessionToken={sessionToken} />
+      )}
 
       <div className="mt-4">
         {done ? (

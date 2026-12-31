@@ -8,6 +8,7 @@ import type {
   RiderPaymentHistory,
   RiderSettlementPosition,
 } from '@/lib/settlementLedger';
+import { normalizeDebtHistory, type RiderDebtHistory } from '@/lib/debtAdjustments';
 
 export interface EarningsBucket {
   deliveredEarnings: number;
@@ -71,6 +72,8 @@ export interface RiderEarningsSummary {
   /** Confirmed settlement history (newest first) with the periods it covered. */
   paymentHistory: RiderPaymentHistory['payments'];
   paymentHistoryTotal: number;
+  /** Authoritative debt balance and read-only movement history shared with owner. */
+  debtHistory: RiderDebtHistory;
 }
 
 export type RiderEarningsResponse =
@@ -180,6 +183,7 @@ export async function readRiderEarningsHistory(
     settlementRes,
     penaltiesRes,
     returnsRes,
+    debtHistoryRes,
   ] = await Promise.all([
     supabaseAdmin.rpc('get_rider_earning_activity_summary', {
       p_rider_id: riderId,
@@ -205,6 +209,11 @@ export async function readRiderEarningsHistory(
       .maybeSingle(),
     fetchUnappliedPenalties(riderId),
     fetchRiderReturns(riderId, windowStartIso),
+    supabaseAdmin.rpc('get_rider_debt_history', {
+      p_rider_id: riderId,
+      p_limit: 100,
+      p_offset: 0,
+    }),
   ]);
 
   if (activityRes.error) {
@@ -235,6 +244,10 @@ export async function readRiderEarningsHistory(
     logger.error('readRiderEarningsHistory: returns read failed', returnsRes.error);
     return { success: false, error: 'Could not load earnings' };
   }
+  if (debtHistoryRes.error) {
+    logger.error('readRiderEarningsHistory: debt history read failed', debtHistoryRes.error);
+    return { success: false, error: 'Could not load earnings' };
+  }
 
   const activityData = (activityRes.data ?? { days: [] }) as unknown as {
     days: Array<{ date: string } & EarningsBucket>;
@@ -242,6 +255,7 @@ export async function readRiderEarningsHistory(
   const ledgerPage = (entriesRes.data ?? { total: 0, entries: [] }) as unknown as RiderLedgerPage;
   const position = (positionRes.data ?? null) as unknown as RiderSettlementPosition | null;
   const paymentHistory = (paymentsRes.data ?? { total: 0, payments: [] }) as unknown as RiderPaymentHistory;
+  const debtHistory = normalizeDebtHistory(debtHistoryRes.data, riderId);
   const settlementRow = settlementRes.data as {
     id: string;
     total_earnings: number | null;
@@ -398,11 +412,12 @@ export async function readRiderEarningsHistory(
       settlement,
       outstandingPenaltyDebt: position
         ? Number(position.debt_outstanding ?? 0)
-        : 0,
+        : debtHistory.balance,
       unappliedPenaltyTotal,
       position,
       paymentHistory: paymentHistory.payments ?? [],
       paymentHistoryTotal: Number(paymentHistory.total ?? 0),
+      debtHistory,
     },
   };
 }

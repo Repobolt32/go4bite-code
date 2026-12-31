@@ -45,7 +45,9 @@
     ".next-trip/types/**/*.ts",
     ".next-trip/dev/types/**/*.ts",
     ".next-e2e/types/**/*.ts",
-    ".next-e2e/dev/types/**/*.ts"
+    ".next-e2e/dev/types/**/*.ts",
+    ".next-e2e-226/types/**/*.ts",
+    ".next-e2e-226/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

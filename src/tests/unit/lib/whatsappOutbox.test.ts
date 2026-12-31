@@ -258,6 +258,56 @@ describe('runWhatsAppOutbox (VC-2.2)', () => {
     });
   });
 
+  it('releases confirmation rows as pending when only the alert template is configured', async () => {
+    const rowId = 'row-conf-not-configured';
+    const orderId = 'order-conf-not-configured';
+    vi.stubEnv('WHATSAPP_TEMPLATE_NAME', '');
+    vi.stubEnv('WHATSAPP_CUSTOMER_UNAVAILABLE_TEMPLATE_NAME', 'customer_unavailable_alert');
+
+    mocks.mockRpc.mockImplementation((rpcName: string) => {
+      if (rpcName === 'claim_whatsapp_outbox') {
+        return Promise.resolve({
+          data: [
+            { id: rowId, order_id: orderId, attempts: 1, status: 'sending', event_type: 'order_confirmation' },
+          ],
+          error: null,
+        });
+      }
+      return Promise.resolve({ data: null, error: null });
+    });
+
+    mocks.mockFrom.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          single: () =>
+            Promise.resolve({
+              data: {
+                id: orderId,
+                customer_phone: '+919123456789',
+                whatsapp_opt_in: true,
+                order_status: 'confirmed',
+                created_at: new Date().toISOString(),
+              },
+              error: null,
+            }),
+        }),
+      }),
+    });
+
+    const result = await runWhatsAppOutbox();
+    expect(result).toEqual({ claimed: 1, sent: 0, failed: 0, skipped: 1, retried: 0 });
+    expect(mocks.mockSendTemplate).not.toHaveBeenCalled();
+    expect(mocks.mockRpc).toHaveBeenCalledWith(
+      'finish_whatsapp_outbox',
+      expect.objectContaining({
+        p_id: rowId,
+        p_status: 'pending',
+        p_error: 'Confirmation template configuration not available',
+        p_next_attempt_at: expect.any(String),
+      }),
+    );
+  });
+
   it('successfully sends message and finishes outbox row as sent', async () => {
     const rowId = 'row-success';
     const orderId = 'order-success';

@@ -4,7 +4,9 @@ import fs from "fs";
 
 const repoRoot = fs.existsSync(path.resolve(__dirname, "../../node_modules/next"))
   ? path.resolve(__dirname, "../..")
-  : undefined;
+  : fs.existsSync(path.resolve(__dirname, "../../../node_modules/next"))
+    ? path.resolve(__dirname, "../../..")
+    : undefined;
 
 // BUG-023 + template identity: production origins come ONLY from
 // NEXT_PUBLIC_ALLOWED_ORIGINS (one clone = one restaurant = its own domains).

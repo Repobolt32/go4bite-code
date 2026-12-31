@@ -64,6 +64,8 @@ function makeChain(result: unknown) {
     select: () => chain,
     eq: () => chain,
     in: () => chain,
+    is: () => chain,
+    gt: () => chain,
     maybeSingle: () => Promise.resolve(result),
     then: (resolve: (value: unknown) => unknown) => Promise.resolve(result).then(resolve),
   };
@@ -93,6 +95,11 @@ function installDb(order: unknown, members: unknown[] = [], codes: unknown[] = [
               error: null,
             }),
         }),
+      };
+    }
+    if (table === 'batch_holds') {
+      return {
+        select: () => makeChain({ data: null, error: null }),
       };
     }
     throw new Error(`unexpected table: ${table}`);
@@ -166,6 +173,14 @@ const COLLECTED_SURVIVOR_SNAPSHOT = {
   p_expected_survivor_rider_peak_pay: 15,
 };
 
+function programPickupIssueRpc(result: unknown) {
+  mocks.rpc.mockImplementation(async (fn: string) => {
+    if (fn === 'db_now') return { data: '2026-12-28T10:00:00.000Z', error: null };
+    if (fn === 'report_pickup_issue_v2') return result;
+    return { data: null, error: null };
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.rateLimit.mockReturnValue({ allowed: true, remaining: 9 });
@@ -176,7 +191,7 @@ beforeEach(() => {
     durationSeconds: 480,
     etaMinutes: 8,
   });
-  mocks.rpc.mockResolvedValue({
+  programPickupIssueRpc({
     data: [{
       ok: true,
       reason: 'recovered',
@@ -243,7 +258,7 @@ describe('reportPickupIssue', () => {
         { id: ORDER, order_status: 'ready', distance_km: 1.5, lat: 24.79, lng: 85.01, rider_peak_pay: 10, pickup_otp_verified_at: null, rider_started_at: null },
       ],
     );
-    mocks.rpc.mockResolvedValueOnce({
+    programPickupIssueRpc({
       data: [{
         ok: true,
         reason: 'separated',
@@ -303,7 +318,7 @@ describe('reportPickupIssue', () => {
       ],
       [{ order_id: SURVIVOR, closed_at: '2026-12-28T10:05:00.000Z' }],
     );
-    mocks.rpc.mockResolvedValueOnce({
+    programPickupIssueRpc({
       data: [{
         ok: true,
         reason: 'separated',
@@ -371,7 +386,7 @@ describe('reportPickupIssue', () => {
         },
       ],
     );
-    mocks.rpc.mockResolvedValueOnce({
+    programPickupIssueRpc({
       data: [{ ok: false, reason: 'pickup_started', released_order_id: null, survivor_order_id: null, batch_deleted: false }],
       error: null,
     });
@@ -421,7 +436,7 @@ describe('reportPickupIssue', () => {
       ],
       [{ order_id: ORDER, closed_at: '2026-12-28T10:05:00.000Z' }],
     );
-    mocks.rpc.mockResolvedValueOnce({
+    programPickupIssueRpc({
       data: [{ ok: false, reason: 'pickup_started', released_order_id: null, survivor_order_id: null, batch_deleted: false }],
       error: null,
     });
@@ -469,7 +484,7 @@ describe('reportPickupIssue', () => {
         },
       ],
     );
-    mocks.rpc.mockResolvedValueOnce({
+    programPickupIssueRpc({
       data: [{ ok: false, reason: 'conflict', released_order_id: null, survivor_order_id: null, batch_deleted: false }],
       error: null,
     });
@@ -503,7 +518,7 @@ describe('reportPickupIssue', () => {
     ['invalid_payout', /payout|restore/i],
   ])('maps refusal %s to a refresh-required failure', async (reason, pattern) => {
     installDb(heldReadyOrder);
-    mocks.rpc.mockResolvedValueOnce({
+    programPickupIssueRpc({
       data: [{ ok: false, reason, released_order_id: null, survivor_order_id: null, batch_deleted: false }],
       error: null,
     });
@@ -531,7 +546,7 @@ describe('reportPickupIssue', () => {
       durationSeconds: null,
       etaMinutes: null,
     });
-    mocks.rpc.mockResolvedValueOnce({
+    programPickupIssueRpc({
       data: [{ ok: false, reason: 'invalid_payout', released_order_id: null, survivor_order_id: null, batch_deleted: false }],
       error: null,
     });
@@ -556,7 +571,7 @@ describe('reportPickupIssue', () => {
 
   it('returns a refresh-required failure when the RPC errors', async () => {
     installDb(heldReadyOrder);
-    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: 'boom' } });
+    programPickupIssueRpc({ data: null, error: { message: 'boom' } });
 
     const res = await reportPickupIssue('rider-tok', ORDER, RIDER);
 

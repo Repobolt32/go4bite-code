@@ -395,6 +395,24 @@ function OrderCardInner({
           </div>
         )}
 
+        {order.batch_hold && (() => {
+          const expiresMs = Date.parse(order.batch_hold.expires_at);
+          if (!Number.isFinite(expiresMs) || expiresMs <= now) return null;
+          return (
+            <div
+              data-testid="owner-batch-hold-state"
+              role="status"
+              className="rounded-lg border border-amber-200 bg-amber-50 p-3 flex items-center gap-2 text-xs font-semibold text-amber-800"
+            >
+              <AlertTriangle size={15} className="shrink-0" />
+              <span>
+                Restaurant hold — pair waiting for both orders ready
+                {order.batch_hold.batch_id ? ` · batch ${order.batch_hold.batch_id.slice(0, 8)}` : ''}
+              </span>
+            </div>
+          );
+        })()}
+
         {order.order_status === 'preparing' && order.pickup_issue_at && (
           <div
             data-testid="pickup-issue-label"

@@ -232,7 +232,7 @@ describe('CancelledOrderCard (#198, #199)', () => {
 describe('getCancelledSourceLabel', () => {
   it.each([
     ['customer', 'Customer cancelled'],
-    ['customer_unreachable', 'Customer unreachable'],
+    ['customer_unreachable', 'Customer unavailable (rider-reported)'],
     ['owner', 'Restaurant cancelled'],
     ['admin', 'Admin cancelled'],
     ['auto', 'Auto-cancelled (timeout)'],

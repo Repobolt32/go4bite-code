@@ -313,6 +313,9 @@ export async function dispatchOrder(orderId: string) {
     if (refusalReason === 'stale_offer' || refusalReason === 'conflict') {
       return { success: false, error: 'Order state changed. Please try again.' };
     }
+    if (refusalReason === 'hold_active') {
+      return { success: false, error: 'This trip is waiting for the restaurant hold to finish.' };
+    }
     return { success: false, error: 'Order is not ready to dispatch' };
   }
 

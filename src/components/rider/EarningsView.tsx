@@ -12,6 +12,11 @@ import type {
 import { getCurrentMonthRange, getCurrentWeekRange } from '@/lib/weekRange';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { formatPayoutDate, getNextPayoutDate, getPayoutWeekday } from '@/lib/payout';
+import {
+  DEBT_MOVEMENT_LABELS,
+  type DebtReferenceOption,
+  type RiderDebtMovement,
+} from '@/lib/debtAdjustments';
 import { TimeoutError, withAbortTimeout } from '@/lib/withTimeout';
 import WeeklyChart, { type ChartBar } from './WeeklyChart';
 
@@ -112,6 +117,38 @@ function formatCurrency(amount: number): string {
 
 function formatSignedCurrency(amount: number, sign: '+' | '−'): string {
   return `${sign}${formatCurrency(Math.abs(amount))}`;
+}
+
+function formatDebtCurrency(amount: number): string {
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number(amount) || 0);
+}
+
+function debtMovementReferenceText(
+  movement: RiderDebtMovement,
+  references: DebtReferenceOption[],
+): string | null {
+  const kind = movement.reference_kind ?? (movement.original_entry_id ? 'entry' : null);
+  const id = movement.reference_id ?? movement.original_entry_id;
+  if (!kind || !id) return null;
+  const option = references.find((ref) => ref.kind === kind && ref.id === id);
+  if (!option) {
+    return kind === 'entry' ? 'Correction linked to original entry' : `Linked to ${kind}`;
+  }
+  if (option.kind === 'entry') {
+    const type = option.movement_type
+      ? DEBT_MOVEMENT_LABELS[option.movement_type] ?? option.label
+      : option.label;
+    return `Corrects ${type} ${formatDebtCurrency(Number(option.amount ?? 0))}`;
+  }
+  if (option.kind === 'penalty') {
+    return `Penalty · ${option.label} · ${formatDebtCurrency(Number(option.amount ?? 0))}`;
+  }
+  return `${option.label} · ${formatDebtCurrency(Number(option.amount ?? 0))}`;
 }
 
 function formatDayMonth(dateStr: string): string {
@@ -568,9 +605,18 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
   const displayEarned = position
     ? Number(position.outstanding_earnings ?? 0) + Number(pendingSettlement?.earnings_total ?? 0)
     : weekEarnings;
-  const displayDebt = position
-    ? Math.max(0, Number(position.debt_outstanding ?? 0))
-    : outstandingDebt;
+  const debtHistory = data?.debtHistory ?? null;
+  const displayDebt = debtHistory
+    ? Math.max(0, Number(debtHistory.debt_outstanding ?? debtHistory.balance ?? 0))
+    : position
+      ? Math.max(0, Number(position.debt_outstanding ?? 0))
+      : outstandingDebt;
+  const displayDebtReserved = debtHistory
+    ? Math.max(0, Number(debtHistory.debt_reserved ?? 0))
+    : Math.max(0, Number(position?.debt_reserved ?? 0));
+  const displayDebtAdjustable = debtHistory
+    ? Math.max(0, Number(debtHistory.debt_adjustable ?? 0))
+    : Math.max(0, Number(position?.debt_adjustable ?? 0));
   const displayHeld = position ? Math.max(0, Number(position.held_earnings ?? 0)) : 0;
   const heldCount = position ? Math.max(0, Number(position.held_count ?? 0)) : 0;
   const displayUnapplied = position
@@ -901,6 +947,18 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
                 {displayDebt > 0 ? formatSignedCurrency(displayDebt, '−') : formatCurrency(0)}
               </span>
             </div>
+            {debtHistory && (
+              <>
+                <div className="flex justify-between">
+                  <span className={palette.muted}>Reserved by pending settlement</span>
+                  <span data-testid="payout-debt-reserved">{formatDebtCurrency(displayDebtReserved)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className={palette.muted}>Adjustable debt</span>
+                  <span data-testid="payout-debt-adjustable">{formatDebtCurrency(displayDebtAdjustable)}</span>
+                </div>
+              </>
+            )}
             {latestPayment && (
               <div className="flex justify-between">
                 <span className={palette.muted}>Last cash paid</span>
@@ -990,6 +1048,62 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {debtHistory && (
+            <div data-testid="debt-history" className={`mt-4 border-t pt-3 ${palette.divider}`}>
+              <p className={`text-[10px] font-bold tracking-wide ${palette.muted}`}>DEBT HISTORY</p>
+              <p data-testid="debt-history-balance" className="mt-1 text-xs font-bold">
+                {formatDebtCurrency(displayDebt)}
+              </p>
+              {debtHistory.movements.length === 0 ? (
+                <p data-testid="debt-history-empty" className={`mt-2 text-[11px] font-medium ${palette.muted}`}>
+                  No debt movements
+                </p>
+              ) : (
+                <div className="mt-2 space-y-2">
+                  {debtHistory.movements.map((movement) => (
+                    <div
+                      key={movement.id}
+                      data-testid={`debt-movement-${movement.movement_type}`}
+                      className="text-[11px] font-medium"
+                    >
+                      <div className="flex justify-between gap-2">
+                        <span>
+                          {movement.movement_type === 'correction' && (
+                            <span className="mr-1 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-700">
+                              Correction
+                            </span>
+                          )}
+                          {DEBT_MOVEMENT_LABELS[movement.movement_type] ?? movement.movement_type}
+                          {movement.reason ? ` · ${movement.reason}` : ''}
+                        </span>
+                        <span
+                          className={
+                            movement.signed_amount > 0 ? 'font-bold text-[#E23744]' : 'font-bold text-[#3AB757]'
+                          }
+                        >
+                          {movement.signed_amount > 0 ? '+' : '−'}
+                          {formatDebtCurrency(Math.abs(movement.signed_amount))}
+                        </span>
+                      </div>
+                      <div className={`mt-0.5 flex justify-between gap-2 text-[10px] ${palette.muted}`}>
+                        <span>
+                          Balance {formatDebtCurrency(Number(movement.running_balance ?? movement.balance_after ?? 0))}
+                          {debtMovementReferenceText(movement, debtHistory.references)
+                            ? ` · ${debtMovementReferenceText(movement, debtHistory.references)}`
+                            : movement.original_entry_id
+                              ? ' · Correction linked to original entry'
+                              : ''}
+                          {movement.settlement_id ? ' · Settlement' : ''}
+                        </span>
+                        {movement.reference ? <span>{movement.reference}</span> : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { createClient } from '@supabase/supabase-js';
 import { buildDeliveryCode } from '../../../lib/deliveryCode';
+import { CUSTOMER_UNAVAILABLE_EVIDENCE_BUCKET } from '../../../lib/customerUnavailable';
 import { encryptPickupOtp, generateOtpCode, hashPickupOtp } from '../../../lib/pickupOtp';
 import { e2eEnv } from './env';
 import { deleteLedgerAllocationsForReturns, deleteLedgerRowsForRider } from '../../support/ledgerCleanup';
@@ -109,6 +110,10 @@ export interface OrderRow {
   delivery_override_by: string | null;
   idempotency_key: string | null;
   cancel_reason: string | null;
+  restaurant_arrived_at?: string | null;
+  restaurant_arrival_lat?: number | null;
+  restaurant_arrival_lng?: number | null;
+  batching_suppressed_at?: string | null;
 }
 
 const ORDER_COLUMNS = [
@@ -145,6 +150,10 @@ const ORDER_COLUMNS = [
   'delivery_override_by',
   'idempotency_key',
   'cancel_reason',
+  'restaurant_arrived_at',
+  'restaurant_arrival_lat',
+  'restaurant_arrival_lng',
+  'batching_suppressed_at',
 ].join(', ');
 
 export async function getOrder(orderId: string): Promise<OrderRow> {
@@ -160,6 +169,16 @@ export async function getOrder(orderId: string): Promise<OrderRow> {
 }
 
 export async function deleteOrder(orderId: string): Promise<void> {
+  const { data: cuCases } = await supabase
+    .from('customer_unavailable_cases')
+    .select('evidence_object_path')
+    .eq('order_id', orderId);
+  const evidencePaths = (cuCases ?? [])
+    .map((row) => row.evidence_object_path as string | null)
+    .filter((path): path is string => Boolean(path));
+  if (evidencePaths.length > 0) {
+    await supabase.storage.from(CUSTOMER_UNAVAILABLE_EVIDENCE_BUCKET).remove(evidencePaths);
+  }
   const { data: returnRows } = await supabase
     .from('order_returns')
     .select('id')

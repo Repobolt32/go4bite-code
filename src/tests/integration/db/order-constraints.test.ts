@@ -192,6 +192,7 @@ describe('DB order invariants (hosted project)', () => {
       name: `${TAG}-RIDER`,
       phone: uniquePhone(),
       isOnline: true,
+      currentLocation: { lat: 24.79, lng: 85.0 },
     });
     createdRiderIds.push(rider.id);
     const before = await supabaseAdmin
@@ -207,6 +208,8 @@ describe('DB order invariants (hosted project)', () => {
       phone: uniquePhone(),
       orderStatus: 'out_for_delivery',
       riderId: rider.id,
+      lat: 24.79,
+      lng: 85.0,
       pickupOtpVerifiedAt: new Date().toISOString(),
     });
     createdOrderIds.push(orderId);

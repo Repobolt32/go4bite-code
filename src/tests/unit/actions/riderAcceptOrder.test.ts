@@ -203,7 +203,7 @@ describe('rider acceptOrder (BUG-060)', () => {
     });
     const res = await acceptTokenOrder();
     expect(res.success).toBe(false);
-    expect(res.error).toBe('You already have an active order. Accept a second-order offer or complete it first.');
+    expect(res.error).toBe('Complete your active order first.');
     expect(orderQueries).toBe(3);
     expect(getGoogleMapsRouteData).not.toHaveBeenCalled();
     expect(getGoogleMapsTripRouteData).not.toHaveBeenCalled();
