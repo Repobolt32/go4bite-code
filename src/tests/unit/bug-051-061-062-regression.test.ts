@@ -26,12 +26,11 @@ describe('BUG-051: SSR hydration mismatch - weekRange + locale dates', () => {
     expect(s).toMatch(/getCurrentWeekRange\s*\(\s*now\?/);
   });
 
-  it('RiderPayoutsPanel does not call getCurrentWeekRange during render; uses effect/state', () => {
+  it('RiderPayoutsPanel does not compute the current week range during render', () => {
     const s = read(riderPayoutsPath);
-    expect(s).not.toMatch(/const\s*\{\s*weekStart\s*,\s*weekEnd\s*\}\s*=\s*getCurrentWeekRange\(\)/);
+    expect(s).not.toMatch(/getCurrentWeekRange\s*\(/);
     expect(s).toMatch(/useState/);
     expect(s).toMatch(/useEffect/);
-    expect(s).toMatch(/getCurrentWeekRange/);
   });
 
   it('RecentOrdersList.tsx does not use bare toLocaleDateString without fixed locale/timezone', () => {

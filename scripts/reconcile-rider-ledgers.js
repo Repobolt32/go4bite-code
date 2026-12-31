@@ -9,40 +9,69 @@
 //
 // Reads SUPABASE_DB_URL from the environment (.env). Never prints secrets.
 
+const EXPECTED_SETTLED_SQL = `(
+  COALESCE((
+    SELECT SUM(s.total_amount)
+      FROM rider_settlements s
+     WHERE s.rider_id = r.id
+  ), 0)
+  + COALESCE((
+    SELECT SUM(p.amount)
+      FROM rider_payments p
+      JOIN rider_settlement_requests req ON req.id = p.settlement_id
+     WHERE p.rider_id = r.id
+       AND req.origin = 'live'
+       AND req.status = 'confirmed'
+  ), 0)
+)`;
+
 const RECONCILIATION_SQL = `
-SELECT r.id, r.name, r.total_settled, COALESCE(SUM(s.total_amount), 0) AS ledger_sum
-FROM riders r LEFT JOIN rider_settlements s ON s.rider_id = r.id
-GROUP BY r.id, r.name, r.total_settled
-HAVING r.total_settled <> COALESCE(SUM(s.total_amount), 0)
+SELECT r.id, r.name, r.total_settled,
+       ${EXPECTED_SETTLED_SQL} AS ledger_sum,
+       (EXISTS (
+          SELECT 1 FROM rider_settlement_requests req WHERE req.rider_id = r.id
+        ) OR EXISTS (
+          SELECT 1 FROM rider_payments p WHERE p.rider_id = r.id
+        )) AS protected
+FROM riders r
+WHERE r.total_settled <> ${EXPECTED_SETTLED_SQL}
 ORDER BY r.id;
 `.trim();
 
 const BACKFILL_SQL = `
 UPDATE riders r
-SET total_settled = t.ledger_sum
-FROM (
-  SELECT r2.id, COALESCE(SUM(s.total_amount), 0) AS ledger_sum
-  FROM riders r2 LEFT JOIN rider_settlements s ON s.rider_id = r2.id
-  GROUP BY r2.id
-  HAVING r2.total_settled <> COALESCE(SUM(s.total_amount), 0)
-) t
-WHERE r.id = t.id;
+SET total_settled = ${EXPECTED_SETTLED_SQL}
+WHERE r.total_settled <> ${EXPECTED_SETTLED_SQL}
+  AND NOT EXISTS (
+    SELECT 1 FROM rider_settlement_requests req WHERE req.rider_id = r.id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM rider_payments p WHERE p.rider_id = r.id
+  );
 `.trim();
 
 async function findMismatches(client) {
   const { rows } = await client.query(RECONCILIATION_SQL);
-  return rows;
+  return rows.map((row) => ({ ...row, protected: Boolean(row.protected) }));
 }
 
 async function run({ client, fix }) {
   const before = await findMismatches(client);
   if (before.length === 0) {
     console.log('LEDGERS-OK: 0 mismatches');
-    return { mismatches: [], fixed: 0 };
+    return { mismatches: [], protected: [], fixed: 0 };
   }
+  const protectedRows = before.filter((r) => r.protected);
   console.log(`LEDGERS-DRIFT: ${before.length} mismatched rider(s)`);
   for (const r of before) {
-    console.log(`  ${r.id} ${r.name} settled=${r.total_settled} ledger=${r.ledger_sum}`);
+    console.log(
+      `  ${r.protected ? '[protected] ' : ''}${r.id} ${r.name} settled=${r.total_settled} ledger=${r.ledger_sum}`
+    );
+  }
+  if (protectedRows.length > 0) {
+    console.log(
+      `LEDGERS-PROTECTED: ${protectedRows.length} rider(s) have ledger payment records and are never overwritten`
+    );
   }
   let fixed = 0;
   if (fix) {
@@ -50,9 +79,15 @@ async function run({ client, fix }) {
     fixed = res.rowCount ?? 0;
     console.log(`LEDGERS-FIXED: ${fixed} rider row(s) backfilled to ledger sums`);
     const after = await findMismatches(client);
-    console.log(`LEDGERS-AFTER: ${after.length} mismatch(es)`);
-    if (after.length > 0) throw new Error('backfill did not converge');
-    return { mismatches: before, fixed };
+    const remainingFixable = after.filter((r) => !r.protected);
+    console.log(
+      `LEDGERS-AFTER: ${remainingFixable.length} fixable mismatch(es), ${after.filter((r) => r.protected).length} protected`
+    );
+    if (remainingFixable.length > 0) throw new Error('backfill did not converge');
+    if (after.length > 0) {
+      throw new Error('protected ledger drift requires manual review');
+    }
+    return { mismatches: before, protected: protectedRows, fixed };
   }
   throw new Error('drift detected (run with --fix to backfill)');
 }

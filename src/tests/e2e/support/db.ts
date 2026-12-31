@@ -4,6 +4,7 @@ import { createClient } from '@supabase/supabase-js';
 import { buildDeliveryCode } from '../../../lib/deliveryCode';
 import { encryptPickupOtp, generateOtpCode, hashPickupOtp } from '../../../lib/pickupOtp';
 import { e2eEnv } from './env';
+import { deleteLedgerAllocationsForReturns, deleteLedgerRowsForRider } from '../../support/ledgerCleanup';
 
 export const supabase = createClient(e2eEnv.supabaseUrl, e2eEnv.supabaseServiceKey, {
   auth: { persistSession: false, autoRefreshToken: false },
@@ -159,6 +160,14 @@ export async function getOrder(orderId: string): Promise<OrderRow> {
 }
 
 export async function deleteOrder(orderId: string): Promise<void> {
+  const { data: returnRows } = await supabase
+    .from('order_returns')
+    .select('id')
+    .eq('order_id', orderId);
+  const returnIds = (returnRows ?? []).map((row) => row.id as string);
+  if (returnIds.length > 0) {
+    await deleteLedgerAllocationsForReturns(returnIds);
+  }
   await supabase.from('order_items').delete().eq('order_id', orderId);
   await supabase.from('orders').delete().eq('id', orderId);
 }
@@ -169,6 +178,7 @@ export async function deleteCustomerByPhones(phones: string[]): Promise<void> {
 }
 
 export async function deleteRiderSettlements(riderId: string): Promise<void> {
+  await deleteLedgerRowsForRider(riderId);
   await supabase.from('rider_settlements').delete().eq('rider_id', riderId);
 }
 

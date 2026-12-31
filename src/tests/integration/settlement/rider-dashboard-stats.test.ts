@@ -145,7 +145,7 @@ describe('getRiderDashboardData stats cross-table earnings against hosted DB', (
     });
     if (fcErr) throw new Error(`seed force_closed return failed: ${fcErr.message}`);
 
-    // Soft-deleted paid cancelled order -> excluded
+    // Soft-deleted paid cancelled order -> its recorded earning stays intact (spec #219)
     const softDeletedOrderId = await newOrder(rider.id, {
       orderStatus: 'cancelled',
       cancellationStage: 3,
@@ -222,9 +222,9 @@ describe('getRiderDashboardData stats cross-table earnings against hosted DB', (
     expect(dashboard.stats).toBeDefined();
     expect(dashboard.stats?.todayDeliveries).toBe(1);
     expect(dashboard.stats?.todayDistanceKm).toBe(4.5);
-    expect(dashboard.stats?.todayEarnings).toBe(60 + 48 + 48);
+    expect(dashboard.stats?.todayEarnings).toBe(60 + 48 + 48 + 88);
     expect(dashboard.stats?.weekDeliveries).toBe(1 + earlierWeekDeliveries);
-    expect(dashboard.stats?.weekEarnings).toBe(60 + 48 + 48 + earlierWeekEarnings);
+    expect(dashboard.stats?.weekEarnings).toBe(60 + 48 + 48 + 88 + earlierWeekEarnings);
 
     expect(earnings.success).toBe(true);
     if (!earnings.success) return;

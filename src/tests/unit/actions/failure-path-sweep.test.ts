@@ -359,53 +359,58 @@ describe('6.4 rider session expiry mid-shift', () => {
 });
 
 describe('6.5 rider earnings on cancelled orders', () => {
-  it('stats queries exclude pre-pickup cancellations and count paid after-pickup cancels in earnings only', async () => {
+  it('stats read delivered orders for delivery counts and the ledger activity summary for paid after-pickup cancels', async () => {
     currentRider = { id: VALID_RIDER_ID, total_deliveries: 5, total_earnings: 200 };
     eqCalls.length = 0;
     notCalls.length = 0;
-    const nowIso = new Date().toISOString();
+    const todayKey = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const todayIso = new Date().toISOString();
     const baseImpl = db.from.getMockImplementation()!;
     db.from.mockImplementation((table: string) => {
       const q = tableChain(table);
       if (table === 'orders') {
-        let orderStatus: unknown;
-        const origEq = q.eq;
-        q.eq = vi.fn().mockImplementation((col: string, val: unknown) => {
-          if (col === 'order_status') orderStatus = val;
-          return origEq(col, val);
-        });
         q.then = (resolve: (v: unknown) => void) => {
-          if (orderStatus === 'cancelled') {
-            resolve({
-              data: [
-                { rider_earning: 48, updated_at: nowIso },
-                { rider_earning: 0, updated_at: nowIso },
-              ],
-              error: null,
-            });
-            return;
-          }
-          resolve({ data: [], error: null });
+          resolve({
+            data: [{ rider_earning: 53, distance_km: 2, delivered_at: todayIso }],
+            error: null,
+          });
         };
       }
       return q;
+    });
+    db.rpc.mockImplementation(async (fn: string) => {
+      if (fn === 'get_rider_earning_activity_summary') {
+        return {
+          data: {
+            days: [{
+              date: todayKey,
+              deliveredEarnings: 53,
+              cancelledEarnings: 48,
+              otherEarnings: 0,
+            }],
+          },
+          error: null,
+        };
+      }
+      return { error: null };
     });
     const stats = await getRiderStats(VALID_RIDER_ID, 'valid-token');
     db.from.mockImplementation(baseImpl);
 
     const statusFilters = eqCalls.filter((c) => c.table === 'orders' && c.col === 'order_status');
-    expect(statusFilters.map((f) => f.val)).toEqual(['delivered', 'cancelled']);
-    expect(notCalls).toContainEqual({
+    expect(statusFilters.map((f) => f.val)).toEqual(['delivered']);
+    expect(notCalls).not.toContainEqual(expect.objectContaining({
       table: 'orders',
       col: 'cancellation_stage',
-      op: 'is',
-      val: null,
-    });
-    expect(stats.todayEarnings).toBe(48);
-    expect(stats.weekEarnings).toBe(48);
-    expect(stats.todayDeliveries).toBe(0);
-    expect(stats.weekDeliveries).toBe(0);
-    expect(stats.todayDistanceKm).toBe(0);
+    }));
+    expect(db.rpc).toHaveBeenCalledWith('get_rider_earning_activity_summary', expect.objectContaining({
+      p_rider_id: VALID_RIDER_ID,
+    }));
+    expect(stats.todayEarnings).toBe(101);
+    expect(stats.weekEarnings).toBe(101);
+    expect(stats.todayDeliveries).toBe(1);
+    expect(stats.weekDeliveries).toBe(1);
+    expect(stats.todayDistanceKm).toBe(2);
   });
 });
 

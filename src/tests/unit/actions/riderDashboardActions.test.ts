@@ -28,7 +28,8 @@ function chainable(result: unknown, onSelect?: (columns: string) => void) {
 }
 
 const fromMock = vi.fn();
-vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: fromMock } }));
+const rpcMock = vi.fn();
+vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: fromMock, rpc: rpcMock } }));
 vi.mock('@/lib/logger', () => ({ logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const RIDER = '00000000-0000-0000-0000-000000000001';
@@ -36,6 +37,8 @@ const statsRow = { data: { total_deliveries: 50, total_earnings: 30000 } };
 
 function installDb() {
   fromMock.mockReset();
+  rpcMock.mockReset();
+  rpcMock.mockResolvedValue({ data: { days: [] }, error: null });
   fromMock.mockImplementation((table: string) => {
     if (table === 'riders') return chainable(statsRow);
     return chainable({ data: [], count: 0 }); // orders tables: agg/count/active
@@ -60,7 +63,10 @@ describe('getRiderDashboardData', () => {
     expect(res.stats?.weekEarnings).toBe(0);
     expect(res.stats?.weekDeliveries).toBe(0);
     expect(res.penaltyNotice).toBeNull();
-    expect(fromMock).toHaveBeenCalledTimes(8); // riders totals + orders (active + week delivered + week cancelled) + returns (pending + unapplied penalties + week returned) + app_settings payout config
+    expect(fromMock).toHaveBeenCalledTimes(6); // riders + orders (active + week delivered) + returns (pending + unapplied penalties) + app_settings payout config
+    expect(rpcMock).toHaveBeenCalledWith('get_rider_earning_activity_summary', expect.objectContaining({
+      p_rider_id: RIDER,
+    }));
   });
 
   it('includes the stored rider payout config in the dashboard payload', async () => {
@@ -200,7 +206,7 @@ describe('getRiderDashboardData', () => {
     expect(res.penaltyNotice).toEqual({ count: 1, total: 410 });
   });
 
-  it('week returns read error → penaltyNotice omitted (banner keeps its last value)', async () => {
+  it('unapplied penalties read error → penaltyNotice omitted (banner keeps its last value)', async () => {
     let returnsCall = 0;
     fromMock.mockImplementation((table: string) => {
       if (table === 'riders') return chainable(statsRow);
@@ -322,7 +328,7 @@ describe('getRiderDashboardData', () => {
       }
       if (table === 'order_returns') {
         returnsCall += 1;
-        if (returnsCall !== 2) return chainable({ data: [], error: null }); // pending returns & week returns
+        if (returnsCall !== 2) return chainable({ data: [], error: null }); // pending returns
         const chain: Record<string, unknown> = {};
         chain.select = () => chain;
         chain.eq = () => chain;
@@ -331,9 +337,13 @@ describe('getRiderDashboardData', () => {
           return chain;
         };
         chain.is = (col: string, val: unknown) => {
-          filters.is = [col, val];
-          return Promise.resolve({ data: [{ id: 'r1', penalty_amount: 410 }], error: null });
+          filters.is = [...((filters.is as unknown[][]) ?? []), [col, val]];
+          return chain;
         };
+        chain.then = (
+          resolve: (value: unknown) => unknown,
+          reject?: (reason: unknown) => unknown,
+        ) => Promise.resolve({ data: [{ id: 'r1', penalty_amount: 410 }], error: null }).then(resolve, reject);
         return chain;
       }
       return chainable({ data: [], count: 0 });
@@ -343,21 +353,26 @@ describe('getRiderDashboardData', () => {
 
     expect(filters).toEqual({
       gt: ['penalty_amount', 0],
-      is: ['penalty_applied_at', null],
+      is: [
+        ['penalty_applied_at', null],
+        ['penalty_applied_settlement_id', null],
+        ['penalty_reserved_settlement_id', null],
+      ],
     });
     expect(res.penaltyNotice).toEqual({ count: 1, total: 410 });
   });
 
-  it('RD-4 & RD-5: exactly 1 auth verification and 8 data DB queries (riders 1 + orders 3 + returns 3 + app_settings 1)', async () => {
+  it('RD-4 & RD-5: exactly 1 auth verification and 7 data queries (riders 1 + orders 2 + returns 2 + app_settings 1 + activity rpc 1)', async () => {
     const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');
     await getRiderDashboardData('tok', RIDER);
     expect(mocks.verifyRiderToken).toHaveBeenCalledTimes(1);
     const tableCalls = fromMock.mock.calls.map((c) => c[0]);
     expect(tableCalls.filter((t) => t === 'riders')).toHaveLength(1);
-    expect(tableCalls.filter((t) => t === 'orders')).toHaveLength(3);
-    expect(tableCalls.filter((t) => t === 'order_returns')).toHaveLength(3);
+    expect(tableCalls.filter((t) => t === 'orders')).toHaveLength(2);
+    expect(tableCalls.filter((t) => t === 'order_returns')).toHaveLength(2);
     expect(tableCalls.filter((t) => t === 'app_settings')).toHaveLength(1);
-    expect(fromMock).toHaveBeenCalledTimes(8);
+    expect(fromMock).toHaveBeenCalledTimes(6);
+    expect(rpcMock).toHaveBeenCalledTimes(1);
   });
 
   it('a hung data read times out and returns partial data without claiming auth expiry', async () => {
@@ -438,10 +453,24 @@ describe('getRiderDashboardData earnings breakdown (issue #155)', () => {
   function installScenarioDb(params: {
     rider?: Record<string, unknown>;
     delivered?: Array<Record<string, unknown>>;
-    cancelled?: Array<Record<string, unknown>>;
-    returns?: Array<Record<string, unknown>>;
+    activityDays?: Array<{
+      date: string;
+      deliveredEarnings: number;
+      cancelledEarnings: number;
+      otherEarnings: number;
+    }>;
+    rpcError?: { message: string } | null;
   }) {
     const probes: QueryProbe[] = [];
+    rpcMock.mockReset();
+    rpcMock.mockImplementation(async (fn: string) => {
+      if (fn === 'get_rider_earning_activity_summary') {
+        if (params.rpcError) return { data: null, error: params.rpcError };
+        return { data: { days: params.activityDays ?? [] }, error: null };
+      }
+      return { error: null };
+    });
+    fromMock.mockReset();
     fromMock.mockImplementation((table: string) => {
       const probe: QueryProbe = { table, eqs: {}, nots: [], ins: {}, isNulls: {}, gtes: {}, lts: {} };
       probes.push(probe);
@@ -456,15 +485,6 @@ describe('getRiderDashboardData earnings breakdown (issue #155)', () => {
         if (table === 'orders') {
           if (probe.eqs.order_status === 'delivered') {
             return { data: applyTimeWindow(params.delivered ?? [], probe), error: null };
-          }
-          if (probe.eqs.order_status === 'cancelled') {
-            return { data: applyTimeWindow(params.cancelled ?? [], probe), error: null };
-          }
-          return { data: [], error: null };
-        }
-        if (table === 'order_returns') {
-          if (probe.eqs.status === 'returned' || probe.ins.status?.includes('returned')) {
-            return { data: applyTimeWindow(params.returns ?? [], probe), error: null };
           }
           return { data: [], error: null };
         }
@@ -534,20 +554,17 @@ describe('getRiderDashboardData earnings breakdown (issue #155)', () => {
     vi.useRealTimers();
   });
 
-  it('includes paid cancelled-after-pickup and confirmed return-leg pay in today and week earnings without inflating deliveries or distance', async () => {
+  it('includes paid cancelled-after-pickup and confirmed return-leg pay from the activity summary without inflating deliveries or distance', async () => {
     installScenarioDb({
       rider: { total_deliveries: 50, total_earnings: 30000, outstanding_penalty_debt: 100 },
       delivered: [
         { rider_earning: 60, distance_km: 4.5, delivered_at: '2026-12-16T10:00:00+05:30' },
         { rider_earning: 40, distance_km: 2.0, delivered_at: '2026-12-15T18:00:00+05:30' },
       ],
-      cancelled: [
-        { rider_earning: 48, updated_at: '2026-12-16T11:00:00+05:30' },
-        { rider_earning: 35, updated_at: '2026-12-15T19:00:00+05:30' },
-      ],
-      returns: [
-        { status: 'returned', return_leg_earning: 48, penalty_amount: 50, confirmed_at: '2026-12-16T12:00:00+05:30' },
-        { status: 'returned', return_leg_earning: 25, penalty_amount: 0, confirmed_at: '2026-12-14T20:00:00+05:30' },
+      activityDays: [
+        { date: '2026-12-16', deliveredEarnings: 60, cancelledEarnings: 48, otherEarnings: 48 },
+        { date: '2026-12-15', deliveredEarnings: 40, cancelledEarnings: 35, otherEarnings: 0 },
+        { date: '2026-12-14', deliveredEarnings: 0, cancelledEarnings: 0, otherEarnings: 25 },
       ],
     });
 
@@ -565,9 +582,14 @@ describe('getRiderDashboardData earnings breakdown (issue #155)', () => {
       weekEarnings: 60 + 40 + 48 + 35 + 48 + 25,
       outstandingPenaltyDebt: 100,
     });
+    expect(rpcMock).toHaveBeenCalledWith('get_rider_earning_activity_summary', {
+      p_rider_id: RIDER,
+      p_start: '2026-12-14',
+      p_end: '2026-12-16',
+    });
   });
 
-  it('excludes unpaid cancellations, force_closed/pending returns, null return pay, and out-of-window rows at IST boundaries', async () => {
+  it('uses IST day and week boundaries for delivered counts and reads activity totals from the ledger', async () => {
     const probes = installScenarioDb({
       delivered: [
         // Exact IST today start: 2026-12-16 00:00:00 IST = 2026-12-15T18:30:00.000Z
@@ -579,18 +601,10 @@ describe('getRiderDashboardData earnings breakdown (issue #155)', () => {
         // Prior Sunday 23:59:59.999 IST: out of week
         { rider_earning: 99, distance_km: 5, delivered_at: '2026-12-13T18:29:59.999Z' },
       ],
-      cancelled: [
-        { rider_earning: 0, updated_at: '2026-12-16T10:00:00+05:30' },
-        { rider_earning: null, updated_at: '2026-12-16T11:00:00+05:30' },
-        { rider_earning: 45, updated_at: '2026-12-15T18:30:00.000Z' },
-        { rider_earning: 55, updated_at: '2026-12-13T18:29:59.999Z' },
-      ],
-      returns: [
-        { status: 'returned', return_leg_earning: null, confirmed_at: '2026-12-16T10:00:00+05:30' },
-        { status: 'force_closed', return_leg_earning: 75, confirmed_at: '2026-12-16T11:00:00+05:30' },
-        { status: 'pending', return_leg_earning: 80, confirmed_at: '2026-12-16T12:00:00+05:30' },
-        { status: 'returned', return_leg_earning: 35, confirmed_at: '2026-12-15T18:29:59.999Z' },
-        { status: 'returned', return_leg_earning: 65, confirmed_at: '2026-12-13T18:29:59.999Z' },
+      activityDays: [
+        { date: '2026-12-16', deliveredEarnings: 30, cancelledEarnings: 45, otherEarnings: 0 },
+        { date: '2026-12-15', deliveredEarnings: 40, cancelledEarnings: 0, otherEarnings: 35 },
+        { date: '2026-12-14', deliveredEarnings: 20, cancelledEarnings: 0, otherEarnings: 0 },
       ],
     });
 
@@ -609,65 +623,32 @@ describe('getRiderDashboardData earnings breakdown (issue #155)', () => {
       outstandingPenaltyDebt: 0,
     });
 
-    const cancelledProbe = probes.find((p) => p.table === 'orders' && p.eqs.order_status === 'cancelled');
-    expect(cancelledProbe?.isNulls.deleted_at).toBeNull();
-    expect(cancelledProbe?.nots).toContainEqual(['cancellation_stage', 'is', null]);
+    const deliveredProbe = probes.find((p) => p.table === 'orders' && p.eqs.order_status === 'delivered');
+    expect(deliveredProbe?.isNulls.deleted_at).toBeNull();
+    expect(deliveredProbe?.gtes.delivered_at).toBe('2026-12-13T18:30:00.000Z');
+    expect(deliveredProbe?.lts.delivered_at).toBe('2026-12-20T18:30:00.000Z');
+    expect(probes.some((p) => p.table === 'orders' && p.eqs.order_status === 'cancelled')).toBe(false);
   });
 
-  it('omits stats when cancelled orders read or week returns read fails', async () => {
-    for (const failTarget of ['cancelled', 'returns'] as const) {
-      fromMock.mockImplementation((table: string) => {
-        if (table === 'riders') return chainable(statsRow);
-        if (table === 'orders') {
-          let orderStatus: unknown;
-          const chain: Record<string, unknown> = {};
-          const proxy: unknown = new Proxy(chain, {
-            get: (_t, prop) => {
-              if (prop === 'then' || prop === 'catch') {
-                const payload =
-                  failTarget === 'cancelled' && orderStatus === 'cancelled'
-                    ? { data: null, error: { message: 'cancelled read failed' } }
-                    : { data: [], error: null };
-                const p = Promise.resolve(payload);
-                return p[prop].bind(p);
-              }
-              if (prop === 'eq') {
-                return (col: string, val: unknown) => {
-                  if (col === 'order_status') orderStatus = val;
-                  return proxy;
-                };
-              }
-              return () => proxy;
-            },
-          });
-          return proxy;
-        }
-        if (table === 'order_returns') {
-          let statusVal: unknown;
-          const chain: Record<string, unknown> = {};
-          const proxy: unknown = new Proxy(chain, {
-            get: (_t, prop) => {
-              if (prop === 'then' || prop === 'catch') {
-                const payload =
-                  failTarget === 'returns' && statusVal === 'returned'
-                    ? { data: null, error: { message: 'returns read failed' } }
-                    : { data: [], error: null };
-                const p = Promise.resolve(payload);
-                return p[prop].bind(p);
-              }
-              if (prop === 'eq') {
-                return (col: string, val: unknown) => {
-                  if (col === 'status') statusVal = val;
-                  return proxy;
-                };
-              }
-              return () => proxy;
-            },
-          });
-          return proxy;
-        }
-        return chainable({ data: [], error: null });
+  it('omits stats when the delivered orders read or activity summary fails', async () => {
+    for (const failTarget of ['delivered', 'activity'] as const) {
+      installScenarioDb({
+        rpcError: failTarget === 'activity' ? { message: 'activity read failed' } : null,
       });
+      if (failTarget === 'delivered') {
+        const baseImpl = fromMock.getMockImplementation()!;
+        let ordersCall = 0;
+        fromMock.mockImplementation((table: string) => {
+          if (table === 'riders') return chainable(statsRow);
+          if (table === 'orders') {
+            ordersCall += 1;
+            return ordersCall === 1
+              ? chainable({ data: [], error: null })
+              : chainable({ data: null, error: { message: 'delivered read failed' } });
+          }
+          return baseImpl(table);
+        });
+      }
 
       const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');
       const res = await getRiderDashboardData('tok', RIDER);
@@ -679,78 +660,75 @@ describe('getRiderDashboardData earnings breakdown (issue #155)', () => {
   });
 
   it('matches getRiderEarningHistory gross today and week totals for the same rider window rows', async () => {
-    const deliveredRows = [
-      { id: 'd1', friendly_id: 'ORD-1', rider_earning: 60, distance_km: 4.5, delivered_at: '2026-12-16T10:00:00+05:30' },
-      { id: 'd2', friendly_id: 'ORD-2', rider_earning: 40, distance_km: 2.0, delivered_at: '2026-12-15T18:00:00+05:30' },
+    const activityDays = [
+      { date: '2026-12-16', deliveredEarnings: 60, cancelledEarnings: 48, otherEarnings: 48 },
+      { date: '2026-12-15', deliveredEarnings: 40, cancelledEarnings: 0, otherEarnings: 0 },
     ];
-    const cancelledRows = [
-      { id: 'c1', friendly_id: 'ORD-51', rider_earning: 48, updated_at: '2026-12-16T11:00:00+05:30' },
-      { id: 'c2', friendly_id: 'ORD-52', rider_earning: 0, updated_at: '2026-12-16T12:00:00+05:30' },
-    ];
-    const returnRows = [
-      {
-        id: 'r1',
-        order_id: 'c1',
-        status: 'returned',
-        return_leg_earning: 48,
-        penalty_amount: 30,
-        penalty_reason: 'Late handback',
-        confirmed_at: '2026-12-16T12:30:00+05:30',
-        orders: { friendly_id: 'ORD-51' },
-      },
-      {
-        id: 'r2',
-        order_id: 'c2',
-        status: 'force_closed',
-        return_leg_earning: 50,
-        penalty_amount: 100,
-        penalty_reason: 'Unconfirmed',
-        confirmed_at: '2026-12-15T15:00:00+05:30',
-        orders: { friendly_id: 'ORD-52' },
-      },
-    ];
+    rpcMock.mockReset();
+    rpcMock.mockImplementation(async (fn: string) => {
+      if (fn === 'get_rider_earning_activity_summary') return { data: { days: activityDays }, error: null };
+      if (fn === 'get_rider_ledger_entries') return { data: { total: 0, entries: [] }, error: null };
+      if (fn === 'get_rider_settlement_position') {
+        return {
+          data: {
+            rider_id: RIDER,
+            outstanding_earnings: 0,
+            held_earnings: 0,
+            held_count: 0,
+            earnings_by_kind: { delivery: 0, cancelled_after_pickup: 0, return_leg: 0 },
+            unapplied_penalties: 0,
+            debt_outstanding: 0,
+            cash_payable: 0,
+            pending: null,
+            last_payment: null,
+            confirmed_paid_total: 0,
+            confirmed_payments_count: 0,
+          },
+          error: null,
+        };
+      }
+      if (fn === 'get_rider_payment_history') return { data: { total: 0, payments: [] }, error: null };
+      return { error: null };
+    });
 
+    fromMock.mockReset();
     fromMock.mockImplementation((table: string) => {
-      const state = { orderStatus: undefined as unknown, status: undefined as unknown, statusIn: undefined as unknown[] | undefined };
-      const resolve = () => {
-        if (table === 'riders') return { data: { total_deliveries: 2, total_earnings: 200, outstanding_penalty_debt: 0 }, error: null };
-        if (table === 'rider_settlements') return { data: null, error: null };
-        if (table === 'orders') {
-          if (state.orderStatus === 'delivered') return { data: deliveredRows, error: null };
-          if (state.orderStatus === 'cancelled') return { data: cancelledRows, error: null };
-          return { data: [], error: null };
-        }
-        if (table === 'order_returns') {
-          if (state.status === 'returned' || state.statusIn?.includes('returned')) {
-            return { data: returnRows, error: null };
-          }
-          return { data: [], error: null };
-        }
-        return { data: [], error: null };
-      };
-      const proxy: unknown = new Proxy({}, {
-        get: (_t, prop) => {
-          if (prop === 'then' || prop === 'catch') {
-            const p = Promise.resolve(resolve());
-            return p[prop].bind(p);
-          }
-          if (prop === 'eq') {
-            return (col: string, val: unknown) => {
-              if (col === 'order_status') state.orderStatus = val;
-              if (col === 'status') state.status = val;
-              return proxy;
-            };
-          }
-          if (prop === 'in') {
-            return (col: string, vals: unknown[]) => {
-              if (col === 'status') state.statusIn = vals;
-              return proxy;
-            };
-          }
-          return () => proxy;
-        },
-      });
-      return proxy;
+      if (table === 'riders') {
+        return chainable({ data: { total_deliveries: 2, total_earnings: 200, outstanding_penalty_debt: 0 }, error: null });
+      }
+      if (table === 'orders') {
+        return chainable({
+          data: [
+            { rider_earning: 60, distance_km: 4.5, delivered_at: '2026-12-16T10:00:00+05:30' },
+            { rider_earning: 40, distance_km: 2.0, delivered_at: '2026-12-15T18:00:00+05:30' },
+          ],
+          error: null,
+        });
+      }
+      if (table === 'rider_settlements') {
+        const chain = {
+          select: () => chain,
+          eq: () => chain,
+          maybeSingle: () => Promise.resolve({ data: null, error: null }),
+        };
+        return chain;
+      }
+      if (table === 'order_returns') {
+        const chain: Record<string, unknown> = {
+          select: () => chain,
+          eq: () => chain,
+          gt: () => ({ is: () => ({ is: () => ({ is: () => Promise.resolve({ data: [], error: null }) }) }) }),
+          in: () => ({
+            gte: () => ({
+              order: () => ({
+                limit: () => Promise.resolve({ data: [], error: null }),
+              }),
+            }),
+          }),
+        };
+        return chain;
+      }
+      return chainable({ data: [], error: null });
     });
 
     const { getRiderDashboardData, getRiderEarningHistory } = await import('@/app/actions/riderActions.server');

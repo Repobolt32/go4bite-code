@@ -99,6 +99,12 @@ describe('settlement breakdown snapshots and weekly payout breakdown (DB integra
     });
     createdOrderIds.push(order2);
 
+    const { error: clearError } = await supabaseAdmin
+      .from('rider_earnings')
+      .delete()
+      .eq('rider_id', rider.id);
+    expect(clearError).toBeNull();
+
     await signInAdmin();
     const weekly = await getWeeklyRiderPayouts();
     expect(weekly.success, weekly.error).toBe(true);
@@ -201,6 +207,12 @@ describe('settlement breakdown snapshots and weekly payout breakdown (DB integra
       confirmed_at: '2025-02-06T12:00:00+05:30',
     });
     expect(returnError).toBeNull();
+
+    const { error: clearFactError } = await supabaseAdmin
+      .from('rider_earnings')
+      .delete()
+      .eq('rider_id', rider.id);
+    expect(clearFactError).toBeNull();
 
     await signInAdmin();
     const res = await settleWeeklyPayout({

@@ -26,7 +26,7 @@ interface EarningsViewProps {
 type Tab = 'overview' | 'payout';
 type Period = 'day' | 'week' | 'month';
 type Theme = 'dark' | 'light';
-type PayoutStatus = 'unsettled' | 'settled' | 'partial' | 'owes';
+type PayoutStatus = 'unsettled' | 'settled' | 'partial' | 'owes' | 'pending';
 
 const THEME_KEY = 'rider-earnings-theme';
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
@@ -531,6 +531,62 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
       ? deductions
       : Math.abs(payoutBalance);
 
+  // Authoritative all-period position shared with the owner settlement view.
+  const position = data?.position ?? null;
+  const pendingSettlement = position?.pending ?? null;
+  const paymentHistory = data?.paymentHistory ?? [];
+  const positionLastPayment = position?.last_payment ?? null;
+  const latestPayment = positionLastPayment
+    ? {
+        amount: positionLastPayment.amount,
+        confirmed_at: positionLastPayment.confirmed_at,
+        notes:
+          paymentHistory.find((payment) => payment.settlement_id === positionLastPayment.settlement_id)
+            ?.notes ?? null,
+      }
+    : paymentHistory[0] ?? null;
+  const displayStatus: PayoutStatus = position
+    ? pendingSettlement
+      ? 'pending'
+      : Math.max(0, Number(position.debt_outstanding ?? 0)) > 0.005 &&
+          Number(position.outstanding_earnings ?? 0) <= 0.005
+        ? 'owes'
+        : Number(position.outstanding_earnings ?? 0) > 0.005 ||
+            Number(position.unapplied_penalties ?? 0) > 0.005
+          ? 'unsettled'
+          : Math.max(0, Number(position.debt_outstanding ?? 0)) > 0.005
+            ? 'owes'
+            : latestPayment
+              ? 'settled'
+              : 'unsettled'
+    : payoutStatus;
+  const displayFinalPayable = position
+    ? pendingSettlement
+      ? Math.max(0, Number(pendingSettlement.cash_amount ?? 0))
+      : Math.max(0, Number(position.cash_payable ?? 0))
+    : finalPayable;
+  const displayEarned = position
+    ? Number(position.outstanding_earnings ?? 0) + Number(pendingSettlement?.earnings_total ?? 0)
+    : weekEarnings;
+  const displayDebt = position
+    ? Math.max(0, Number(position.debt_outstanding ?? 0))
+    : outstandingDebt;
+  const displayHeld = position ? Math.max(0, Number(position.held_earnings ?? 0)) : 0;
+  const heldCount = position ? Math.max(0, Number(position.held_count ?? 0)) : 0;
+  const displayUnapplied = position
+    ? Math.max(0, Number(position.unapplied_penalties ?? 0))
+    : unappliedPenalties;
+  const displayOwed = position
+    ? displayDebt > 0.005
+      ? displayDebt
+      : Math.abs(Number(position.cash_payable ?? 0))
+    : owedAmount;
+  const displaySettledAtKey = position
+    ? latestPayment?.confirmed_at
+      ? istDateKey(latestPayment.confirmed_at)
+      : ''
+    : settledAtKey;
+
   const palette = theme === 'dark'
     ? {
         surface: 'bg-[#252525] border-[#363636]',
@@ -775,42 +831,87 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
       ) : (
         <div data-testid="payout-card" className={`rounded-2xl border p-5 ${palette.surface}`}>
           <p className={`text-[10px] font-bold tracking-wide ${palette.muted}`}>
-            CURRENT WEEK · {weekRange ? formatWeekRange(weekRange.weekStart, weekRange.weekEnd) : ''}
+            ALL PERIODS · {weekRange ? formatWeekRange(weekRange.weekStart, weekRange.weekEnd) : ''}
           </p>
           <p data-testid="final-payable" className="mt-3 text-4xl font-bold">
-            {formatCurrency(finalPayable)}
+            {formatCurrency(displayFinalPayable)}
           </p>
-          <p className={`text-xs font-medium ${palette.muted}`}>Final payable</p>
+          <p className={`text-xs font-medium ${palette.muted}`}>
+            {pendingSettlement ? 'Pending settlement (awaiting confirmation)' : 'Final payable'}
+          </p>
 
           <div className={`mt-4 space-y-2 border-t pt-3 text-xs font-medium ${palette.divider}`}>
             <div className="flex justify-between">
-              <span className={palette.muted}>Earned</span>
-              <span data-testid="payout-earned">{formatCurrency(weekEarnings)}</span>
+              <span className={palette.muted}>Unsettled earnings</span>
+              <span data-testid="payout-earned">{formatCurrency(displayEarned)}</span>
             </div>
-            {settlement ? (
+            {heldCount > 0 && (
+              <div className="flex justify-between">
+                <span className={palette.muted}>Held for review</span>
+                <span data-testid="payout-held" className="text-amber-600">
+                  {formatCurrency(displayHeld)} · {heldCount} {heldCount === 1 ? 'item' : 'items'}
+                </span>
+              </div>
+            )}
+            {pendingSettlement && (
               <>
                 <div className="flex justify-between">
-                  <span className={palette.muted}>Penalties applied</span>
-                  <span
-                    data-testid="payout-penalties-applied"
-                    className={settlement.penaltiesApplied > 0 ? 'text-[#E23744]' : ''}
-                  >
-                    {settlement.penaltiesApplied > 0
-                      ? formatSignedCurrency(settlement.penaltiesApplied, '−')
-                      : formatCurrency(0)}
+                  <span className={palette.muted}>Pending cash</span>
+                  <span data-testid="payout-pending-cash">
+                    {formatCurrency(Number(pendingSettlement.cash_amount ?? 0))}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className={palette.muted}>Debt absorbed</span>
-                  <span
-                    data-testid="payout-debt-absorbed"
-                    className={settlement.debtAbsorbed > 0 ? 'text-[#E23744]' : ''}
-                  >
-                    {settlement.debtAbsorbed > 0
-                      ? formatSignedCurrency(settlement.debtAbsorbed, '−')
+                  <span className={palette.muted}>Pending penalties</span>
+                  <span className={Number(pendingSettlement.penalties_total ?? 0) > 0 ? 'text-[#E23744]' : ''}>
+                    {Number(pendingSettlement.penalties_total ?? 0) > 0
+                      ? formatSignedCurrency(Number(pendingSettlement.penalties_total ?? 0), '−')
                       : formatCurrency(0)}
                   </span>
                 </div>
+                {pendingSettlement.periods.length > 0 && (
+                  <div className="flex justify-between">
+                    <span className={palette.muted}>Periods</span>
+                    <span data-testid="payout-pending-periods" className="text-right">
+                      {pendingSettlement.periods
+                        .map((period) => `${period.week_start} – ${period.week_end}`)
+                        .join(', ')}
+                    </span>
+                  </div>
+                )}
+              </>
+            )}
+            <div className="flex justify-between">
+              <span className={palette.muted}>Unapplied penalties</span>
+              <span
+                data-testid="payout-penalties-applied"
+                className={displayUnapplied > 0 ? 'text-[#E23744]' : ''}
+              >
+                {displayUnapplied > 0
+                  ? formatSignedCurrency(displayUnapplied, '−')
+                  : formatCurrency(0)}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className={palette.muted}>Debt</span>
+              <span
+                data-testid="payout-debt-absorbed"
+                className={displayDebt > 0 ? 'text-[#E23744]' : ''}
+              >
+                {displayDebt > 0 ? formatSignedCurrency(displayDebt, '−') : formatCurrency(0)}
+              </span>
+            </div>
+            {latestPayment && (
+              <div className="flex justify-between">
+                <span className={palette.muted}>Last cash paid</span>
+                <span data-testid="payout-cash-paid">
+                  {formatCurrency(Number(latestPayment.amount))}
+                  {displaySettledAtKey ? ` · ${formatDayMonth(displaySettledAtKey)}` : ''}
+                </span>
+              </div>
+            )}
+            {!position && settlement && (
+              <>
                 <div className="flex justify-between">
                   <span className={palette.muted}>Cash paid</span>
                   <span data-testid="payout-cash-paid">
@@ -818,43 +919,33 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
                   </span>
                 </div>
               </>
-            ) : (
-              <>
-                <div className="flex justify-between">
-                  <span className={palette.muted}>Penalties</span>
-                  <span className={weekTotal.penaltyTotal > 0 ? 'text-[#E23744]' : ''}>
-                    {weekTotal.penaltyTotal > 0
-                      ? formatSignedCurrency(weekTotal.penaltyTotal, '−')
-                      : formatCurrency(0)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className={palette.muted}>Net</span>
-                  <span>{formatCurrency(weekTotal.netTotal)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className={palette.muted}>Settled</span>
-                  <span>Not settled</span>
-                </div>
-              </>
             )}
-            {payoutStatus === 'owes' && (
-              <div data-testid="payout-owes" className="flex justify-between text-[#E23744]">
-                <span>Owe</span>
-                <span>{formatCurrency(owedAmount)}</span>
-              </div>
-            )}
-            {payoutStatus === 'partial' && (
-              <div data-testid="payout-partial" className="flex justify-between text-[#E2B93B]">
-                <span>Remaining</span>
-                <span>{formatCurrency(settlement ? settledRemaining : payoutBalance)}</span>
-              </div>
-            )}
+            <div className="flex justify-between">
+              <span className={palette.muted}>Week earned</span>
+              <span>{formatCurrency(weekEarnings)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className={palette.muted}>Week net</span>
+              <span>{formatCurrency(weekTotal.netTotal)}</span>
+            </div>
           </div>
 
-          {settlement?.notes && (
+          {displayStatus === 'owes' && (
+            <div data-testid="payout-owes" className="mt-2 flex justify-between text-xs font-medium text-[#E23744]">
+              <span>Owe</span>
+              <span>{formatCurrency(displayOwed)}</span>
+            </div>
+          )}
+          {displayStatus === 'partial' && (
+            <div data-testid="payout-partial" className="mt-2 flex justify-between text-xs font-medium text-[#E2B93B]">
+              <span>Remaining</span>
+              <span>{formatCurrency(settlement ? settledRemaining : payoutBalance)}</span>
+            </div>
+          )}
+
+          {latestPayment?.notes && (
             <p className={`mt-3 text-[10px] italic ${palette.muted}`}>
-              &ldquo;{settlement.notes}&rdquo;
+              &ldquo;{latestPayment.notes}&rdquo;
             </p>
           )}
 
@@ -862,11 +953,45 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
             data-testid="payout-status"
             className={`mt-4 rounded-lg px-3 py-2 text-[11px] font-bold ${palette.chip}`}
           >
-            {payoutStatus === 'unsettled' && `Unsettled · next payout ${nextPayout}`}
-            {payoutStatus === 'settled' && `Settled${settledAtKey ? ` · ${formatDayMonth(settledAtKey)}` : ''}`}
-            {payoutStatus === 'partial' && `Partial · remaining ${formatCurrency(settlement ? settledRemaining : payoutBalance)}`}
-            {payoutStatus === 'owes' && `Rider owes owner ${formatCurrency(owedAmount)}`}
+            {displayStatus === 'pending' &&
+              `Pending settlement ${formatCurrency(Number(pendingSettlement?.cash_amount ?? 0))} — awaiting owner confirmation`}
+            {displayStatus === 'unsettled' &&
+              `Unsettled · ${formatCurrency(displayFinalPayable)} payable${nextPayout ? ` · next payout ${nextPayout}` : ''}`}
+            {displayStatus === 'settled' &&
+              `Settled${displaySettledAtKey ? ` · ${formatDayMonth(displaySettledAtKey)}` : ''}`}
+            {displayStatus === 'partial' &&
+              `Partial · remaining ${formatCurrency(settlement ? settledRemaining : payoutBalance)}`}
+            {displayStatus === 'owes' &&
+              `Rider owes owner ${formatCurrency(displayOwed)}`}
           </div>
+
+          {paymentHistory.length > 0 && (
+            <div data-testid="payment-history" className={`mt-4 border-t pt-3 ${palette.divider}`}>
+              <p className={`text-[10px] font-bold tracking-wide ${palette.muted}`}>PAYMENT HISTORY</p>
+              <div className="mt-2 space-y-2">
+                {paymentHistory.map((payment) => (
+                  <div key={payment.id} className="text-[11px] font-medium">
+                    <div className="flex justify-between">
+                      <span>
+                        {formatCurrency(Number(payment.amount))}
+                        {payment.confirmed_at ? ` · ${formatDayMonth(istDateKey(payment.confirmed_at))}` : ''}
+                        {payment.origin === 'legacy_cutover' && (
+                          <span data-testid={`payment-legacy-${payment.id}`} className={`font-normal ${palette.muted}`}>
+                            {' '}· Legacy record
+                          </span>
+                        )}
+                      </span>
+                      <span className={palette.muted}>
+                        {payment.periods.length > 0
+                          ? payment.periods.map((period) => period.week_start).join(', ')
+                          : '—'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

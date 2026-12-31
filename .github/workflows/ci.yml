@@ -237,6 +237,12 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
       JWT_SECRET: ${{ secrets.JWT_SECRET }}
+      # The integration config fails closed without the tenant slug; the
+      # suite also resolves restaurant coordinates through these vars.
+      NEXT_PUBLIC_RESTO_ID: ${{ vars.NEXT_PUBLIC_RESTO_ID }}
+      NEXT_PUBLIC_RESTO_NAME: ${{ vars.NEXT_PUBLIC_RESTO_NAME }}
+      NEXT_PUBLIC_RESTO_LAT: ${{ vars.NEXT_PUBLIC_RESTO_LAT }}
+      NEXT_PUBLIC_RESTO_LNG: ${{ vars.NEXT_PUBLIC_RESTO_LNG }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

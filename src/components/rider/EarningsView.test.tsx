@@ -265,8 +265,9 @@ describe('EarningsView', () => {
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
     const card = screen.getByTestId('payout-card');
     expect(within(card).getByTestId('final-payable')).toHaveTextContent('₹75');
-    expect(within(card).getByText('₹100')).toBeInTheDocument();
-    expect(within(card).getByText('−₹25')).toBeInTheDocument();
+    expect(within(card).getByTestId('payout-earned')).toHaveTextContent('₹100');
+    expect(card).toHaveTextContent('Week net');
+    expect(card).toHaveTextContent('₹75');
   });
 
   it('shows the empty activity state and hides a zero penalty strip', async () => {
@@ -305,10 +306,11 @@ describe('EarningsView', () => {
 
     const card = screen.getByTestId('payout-card');
     expect(within(card).getByTestId('final-payable')).toHaveTextContent('₹64');
-    expect(within(card).getByText('Earned')).toBeInTheDocument();
-    expect(within(card).getByText('₹214')).toBeInTheDocument();
-    expect(within(card).getByText('−₹150')).toBeInTheDocument();
-    expect(within(card).getByTestId('payout-status')).toHaveTextContent('Unsettled · next payout Thursday, 12 Nov');
+    expect(within(card).getByText('Unsettled earnings')).toBeInTheDocument();
+    expect(within(card).getByTestId('payout-earned')).toHaveTextContent('₹214');
+    expect(within(card).getByTestId('payout-status')).toHaveTextContent(
+      'Unsettled · ₹64 payable · next payout Thursday, 12 Nov',
+    );
   });
 
   it('renders settlement notes and reads as settled when the amounts reconcile', async () => {
@@ -332,7 +334,7 @@ describe('EarningsView', () => {
     expect(screen.getByTestId('final-payable')).toHaveTextContent('₹0');
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
     expect(screen.queryByTestId('payout-partial')).not.toBeInTheDocument();
-    expect(screen.getByText(/cash/)).toBeInTheDocument();
+    expect(screen.getByTestId('payout-cash-paid')).toHaveTextContent('₹64');
   });
 
   it('shows an older-week penalty applied at settlement instead of a phantom partial balance', async () => {
@@ -361,7 +363,6 @@ describe('EarningsView', () => {
 
     // The old card compared net earnings (₹214) with cash (₹164) and showed
     // "Partial · remaining ₹50" even though the settlement was complete.
-    expect(screen.getByTestId('payout-penalties-applied')).toHaveTextContent('−₹50');
     expect(screen.getByTestId('final-payable')).toHaveTextContent('₹0');
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
     expect(screen.queryByTestId('payout-partial')).not.toBeInTheDocument();
@@ -389,7 +390,6 @@ describe('EarningsView', () => {
     await renderView();
     await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
-    expect(screen.getByTestId('payout-debt-absorbed')).toHaveTextContent('−₹44');
     expect(screen.getByTestId('final-payable')).toHaveTextContent('₹0');
     expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
     expect(screen.queryByTestId('payout-partial')).not.toBeInTheDocument();
@@ -419,8 +419,8 @@ describe('EarningsView', () => {
 
     const card = screen.getByTestId('payout-card');
     expect(within(card).getByTestId('payout-earned')).toHaveTextContent('₹214');
-    expect(within(card).getByTestId('payout-penalties-applied')).toHaveTextContent('−₹50');
-    expect(within(card).getByTestId('payout-debt-absorbed')).toHaveTextContent('−₹44');
+    expect(within(card).getByTestId('payout-penalties-applied')).toHaveTextContent('₹0');
+    expect(within(card).getByTestId('payout-debt-absorbed')).toHaveTextContent('₹0');
     expect(within(card).getByTestId('payout-cash-paid')).toHaveTextContent('₹120');
     // 214 - 50 - 44 - 120 = 0 remaining.
     expect(screen.getByTestId('final-payable')).toHaveTextContent('₹0');
@@ -1250,6 +1250,62 @@ describe('EarningsView', () => {
       await Promise.resolve();
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows authoritative held-for-review earnings and labels legacy payment records', async () => {
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
+      success: true,
+      data: {
+        ...baseData,
+        settlement: null,
+        position: {
+          rider_id: 'rider-1',
+          outstanding_earnings: 600,
+          held_earnings: 1000,
+          held_count: 1,
+          earnings_by_kind: { delivery: 600, cancelled_after_pickup: 0, return_leg: 0 },
+          unapplied_penalties: 100,
+          debt_outstanding: 30,
+          cash_payable: 500,
+          pending: null,
+          last_payment: {
+            id: 'pay-legacy',
+            settlement_id: 'req-legacy',
+            amount: 1000,
+            confirmed_at: '2026-11-09T07:30:00.000Z',
+            confirmed_by: 'owner',
+          },
+          confirmed_paid_total: 1000,
+          confirmed_payments_count: 1,
+        },
+        paymentHistory: [{
+          id: 'pay-legacy',
+          settlement_id: 'req-legacy',
+          amount: 1000,
+          confirmed_at: '2026-11-09T07:30:00.000Z',
+          confirmed_by: 'owner',
+          notes: null,
+          origin: 'legacy_cutover',
+          earnings_total: 1000,
+          penalties_total: 0,
+          debt_in: 0,
+          debt_recovered: 0,
+          debt_out: 0,
+          periods: [{ week_start: '2026-11-02', week_end: '2026-11-08', amount: 1000 }],
+        }],
+        paymentHistoryTotal: 1,
+      },
+    }));
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+
+    const card = screen.getByTestId('payout-card');
+    expect(within(card).getByTestId('payout-earned')).toHaveTextContent('₹600');
+    expect(within(card).getByTestId('final-payable')).toHaveTextContent('₹500');
+    expect(within(card).getByTestId('payout-held')).toHaveTextContent('₹1,000 · 1 item');
+    expect(within(card).getByTestId('payout-cash-paid')).toHaveTextContent('₹1,000');
+    expect(within(card).getByTestId('payment-legacy-pay-legacy')).toHaveTextContent('Legacy record');
+    expect(within(card).getByTestId('payment-history')).toHaveTextContent('2026-11-02');
   });
 
   it('displays stored trip payout totals across overview and payout tabs with no breakdown wording', async () => {

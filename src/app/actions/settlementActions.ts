@@ -11,8 +11,12 @@ import {
   type SettlementReturnRow,
 } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
-import { isMondayDate } from '@/lib/weekRange';
+import { getCurrentWeekRange, isMondayDate } from '@/lib/weekRange';
 import { logger } from '@/lib/logger';
+import type {
+  OwnerSettlementRow,
+  SettlementRequestSnapshot,
+} from '@/lib/settlementLedger';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -58,6 +62,114 @@ export async function settleWeeklyPayout(payload: SettlePayload) {
 
   inFlightSettlements.set(flightKey, execPromise);
   return execPromise;
+}
+
+export type {
+  SettlementItem,
+  SettlementPeriodCoverage,
+  SettlementRequestSnapshot,
+  OwnerSettlementRow,
+} from '@/lib/settlementLedger';
+
+function rpcErrorMessage(error: { message?: string } | null, fallback: string): string {
+  return error?.message || fallback;
+}
+
+export async function getRiderSettlementOverview() {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+
+  const { weekStart, weekEnd } = getCurrentWeekRange();
+  const periodStart = new Date(`${weekStart}T00:00:00+05:30`).toISOString();
+  const periodEnd = new Date(new Date(`${weekEnd}T00:00:00+05:30`).getTime() + 24 * 60 * 60 * 1000).toISOString();
+
+  const { data, error } = await supabaseAdmin.rpc('list_rider_settlement_positions', {
+    p_period_start: periodStart,
+    p_period_end: periodEnd,
+  });
+  if (error) {
+    logger.error('[SettlementActions] list_rider_settlement_positions failed', error);
+    return { success: false, error: 'Could not load rider settlement positions' };
+  }
+
+  const rows = (data ?? []) as unknown as OwnerSettlementRow[];
+  const pendingIds = rows.map((r) => r.pending_settlement_id).filter((id): id is string => Boolean(id));
+  const pendingById = new Map<string, SettlementRequestSnapshot>();
+  if (pendingIds.length > 0) {
+    const snapshots = await Promise.all(
+      pendingIds.map((id) => supabaseAdmin.rpc('get_rider_settlement_request_snapshot', { p_settlement_id: id })),
+    );
+    for (const snap of snapshots) {
+      if (snap.error || !snap.data) {
+        logger.error(
+          '[SettlementActions] get_rider_settlement_request_snapshot failed',
+          snap.error ?? { message: 'missing snapshot' },
+        );
+        return { success: false, error: 'Could not load pending settlement details' };
+      }
+      const snapshot = snap.data as unknown as SettlementRequestSnapshot;
+      pendingById.set(snapshot.id, snapshot);
+    }
+  }
+  const enriched = rows.map((row) => ({
+    ...row,
+    pending: row.pending_settlement_id ? pendingById.get(row.pending_settlement_id) ?? null : null,
+  }));
+  return { success: true, data: enriched };
+}
+
+export async function reserveRiderSettlement(payload: { riderId: string; notes?: string }) {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+  if (!payload?.riderId || !isValidUUID(payload.riderId)) {
+    return { success: false, error: 'Invalid rider ID' };
+  }
+
+  const { data, error } = await supabaseAdmin.rpc('reserve_rider_settlement', {
+    p_rider_id: payload.riderId,
+    p_notes: payload.notes?.trim() || null,
+  });
+  if (error) {
+    logger.error('[SettlementActions] reserve_rider_settlement failed', error);
+    return { success: false, error: rpcErrorMessage(error, 'Failed to reserve settlement') };
+  }
+  return { success: true, data: data as unknown as SettlementRequestSnapshot };
+}
+
+export async function confirmRiderSettlement(payload: { settlementId: string; notes?: string }) {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+  if (!payload?.settlementId || !isValidUUID(payload.settlementId)) {
+    return { success: false, error: 'Invalid settlement ID' };
+  }
+
+  const { data, error } = await supabaseAdmin.rpc('confirm_rider_settlement', {
+    p_settlement_id: payload.settlementId,
+    p_confirmed_by: 'owner',
+    p_notes: payload.notes?.trim() || null,
+  });
+  if (error) {
+    logger.error('[SettlementActions] confirm_rider_settlement failed', error);
+    return { success: false, error: rpcErrorMessage(error, 'Failed to confirm settlement') };
+  }
+  return { success: true, data: data as unknown as SettlementRequestSnapshot };
+}
+
+export async function cancelRiderSettlement(payload: { settlementId: string }) {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+  if (!payload?.settlementId || !isValidUUID(payload.settlementId)) {
+    return { success: false, error: 'Invalid settlement ID' };
+  }
+
+  const { data, error } = await supabaseAdmin.rpc('cancel_rider_settlement', {
+    p_settlement_id: payload.settlementId,
+  });
+  if (error) {
+    logger.error('[SettlementActions] cancel_rider_settlement failed', error);
+    return { success: false, error: rpcErrorMessage(error, 'Failed to cancel settlement') };
+  }
+  return { success: true, data: data as unknown as SettlementRequestSnapshot };
 }
 
 export type { SettlementBreakdown, SettlementReturnRow } from '@/lib/riderPayout';
@@ -293,42 +405,131 @@ interface SettlementHistoryEntry extends SettlementHistoryRow {
   penalties_applied: number;
   /** Shortfall this settlement could not absorb, carried into later weeks. */
   debt_carried: number;
-  delivered_base_pay: number;
-  delivered_return_pay: number;
-  delivered_peak_pay: number;
+  delivered_base_pay: number | null;
+  delivered_return_pay: number | null;
+  delivered_peak_pay: number | null;
+  /** IST Monday–Sunday periods covered by the earning allocations. */
+  periods?: Array<{ week_start: string; week_end: string; amount: number }>;
+}
+
+function istDateKey(value: string): string {
+  return new Date(new Date(value).getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function istWeekStart(dateKey: string): string {
+  const date = new Date(`${dateKey}T00:00:00Z`);
+  const offset = (date.getUTCDay() + 6) % 7;
+  date.setUTCDate(date.getUTCDate() - offset);
+  return date.toISOString().slice(0, 10);
+}
+
+function addIsoDays(dateKey: string, days: number): string {
+  const date = new Date(`${dateKey}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+const SETTLEMENT_HISTORY_PAGE_SIZE = 200;
+const SETTLEMENT_HISTORY_ID_CHUNK_SIZE = 100;
+
+type SettlementQueryResult = { data: unknown; error: { message: string } | null };
+
+async function fetchPagedSettlementRows<T>(
+  fetchPage: (from: number, to: number) => PromiseLike<SettlementQueryResult>,
+): Promise<{ data: T[]; error: { message: string } | null }> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += SETTLEMENT_HISTORY_PAGE_SIZE) {
+    const { data, error } = await fetchPage(from, from + SETTLEMENT_HISTORY_PAGE_SIZE - 1);
+    if (error) return { data: [], error };
+    const page = (data ?? []) as T[];
+    rows.push(...page);
+    if (page.length < SETTLEMENT_HISTORY_PAGE_SIZE) break;
+  }
+  return { data: rows, error: null };
+}
+
+function chunkSettlementIds(ids: string[]): string[][] {
+  const chunks: string[][] = [];
+  for (let index = 0; index < ids.length; index += SETTLEMENT_HISTORY_ID_CHUNK_SIZE) {
+    chunks.push(ids.slice(index, index + SETTLEMENT_HISTORY_ID_CHUNK_SIZE));
+  }
+  return chunks;
+}
+
+interface SettlementRequestHistoryRow {
+  id: string;
+  rider_id: string;
+  origin: string;
+  legacy_settlement_id: string | null;
+  earnings_total: number;
+  penalties_total: number;
+  debt_in: number;
+  debt_recovered: number;
+  debt_out: number;
+  cash_amount: number;
+  notes: string | null;
+  confirmed_at: string | null;
+  riders?: { name: string | null; phone: string | null } | Array<{ name: string | null; phone: string | null }> | null;
+}
+
+interface LegacySettlementDetail {
+  id: string;
+  week_start: string;
+  week_end: string;
+  total_deliveries: number;
+  delivered_base_pay: number | null;
+  delivered_return_pay: number | null;
+  delivered_peak_pay: number | null;
+}
+
+interface AppliedPenaltyHistoryRow {
+  id: string;
+  penalty_applied_settlement_id: string | null;
+  penalty_amount: number | string | null;
+}
+
+interface EarningAllocationHistoryRow {
+  id: string;
+  settlement_id: string;
+  amount: number | string | null;
+  rider_earnings:
+    | { earned_at?: string | null; source_kind?: string | null; base_pay?: number | string | null; return_pay?: number | string | null; peak_pay?: number | string | null }
+    | Array<{ earned_at?: string | null; source_kind?: string | null; base_pay?: number | string | null; return_pay?: number | string | null; peak_pay?: number | string | null }>
+    | null;
 }
 
 export async function getSettlementHistory(riderId?: string) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
-  let query = supabaseAdmin
-    .from('rider_settlements')
-    .select('*, riders(name, phone)')
-    .order('week_start', { ascending: false });
+  const legacyResult = await fetchPagedSettlementRows<SettlementHistoryRow>((from, to) => {
+    let query = supabaseAdmin
+      .from('rider_settlements')
+      .select('*, riders(name, phone)')
+      .order('week_start', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, to);
+    if (riderId) query = query.eq('rider_id', riderId);
+    return query;
+  });
+  if (legacyResult.error) return { success: false, error: legacyResult.error.message };
 
-  if (riderId) {
-    query = query.eq('rider_id', riderId);
-  }
+  const rows = legacyResult.data;
+  const settlementIds = Array.from(new Set(rows.map((row) => row.id)));
 
-  const { data, error } = await query;
-  if (error) return { success: false, error: error.message };
-
-  const rows = (data ?? []) as unknown as SettlementHistoryRow[];
-  const settlementIds = rows.map((row) => row.id);
-
-  // Penalty amounts live on order_returns, linked by the applied marker. Sum
-  // them per settlement so the history can show what was deducted.
   const penaltiesBySettlement = new Map<string, number>();
-  if (settlementIds.length > 0) {
-    const { data: appliedPenalties, error: penaltiesError } = await supabaseAdmin
-      .from('order_returns')
-      .select('penalty_applied_settlement_id, penalty_amount')
-      .in('penalty_applied_settlement_id', settlementIds);
+  for (const idsChunk of chunkSettlementIds(settlementIds)) {
+    const penaltiesResult = await fetchPagedSettlementRows<AppliedPenaltyHistoryRow>((from, to) =>
+      supabaseAdmin
+        .from('order_returns')
+        .select('id, penalty_applied_settlement_id, penalty_amount')
+        .in('penalty_applied_settlement_id', idsChunk)
+        .order('id', { ascending: true })
+        .range(from, to),
+    );
+    if (penaltiesResult.error) return { success: false, error: penaltiesResult.error.message };
 
-    if (penaltiesError) return { success: false, error: penaltiesError.message };
-
-    for (const penalty of appliedPenalties ?? []) {
+    for (const penalty of penaltiesResult.data) {
       const settlementId = penalty.penalty_applied_settlement_id;
       if (!settlementId) continue;
       penaltiesBySettlement.set(
@@ -338,8 +539,6 @@ export async function getSettlementHistory(riderId?: string) {
     }
   }
 
-  // Replay each rider's settlements oldest-first to recover the debt carried
-  // out of every week: net = earnings - penalties - debt carried in.
   const debtCarriedBySettlement = new Map<string, number>();
   const byRider = new Map<string, SettlementHistoryRow[]>();
   for (const row of rows) {
@@ -359,15 +558,183 @@ export async function getSettlementHistory(riderId?: string) {
     }
   }
 
-  const entries: SettlementHistoryEntry[] = rows.map((row) => ({
-    ...row,
-    cash_paid: Number(row.total_amount ?? 0),
-    penalties_applied: penaltiesBySettlement.get(row.id) ?? 0,
-    debt_carried: debtCarriedBySettlement.get(row.id) ?? 0,
-    delivered_base_pay: Number(row.delivered_base_pay ?? 0),
-    delivered_return_pay: Number(row.delivered_return_pay ?? 0),
-    delivered_peak_pay: Number(row.delivered_peak_pay ?? 0),
-  }));
+  // Confirmed settlements from the ledger are merged with preserved legacy
+  // weekly rows. A legacy row mirrored by a cutover settlement is shown once
+  // through the ledger entry.
+  const requestResult = await fetchPagedSettlementRows<SettlementRequestHistoryRow>((from, to) => {
+    let query = supabaseAdmin
+      .from('rider_settlement_requests')
+      .select('*, riders(name, phone)')
+      .eq('status', 'confirmed')
+      .order('confirmed_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, to);
+    if (riderId) query = query.eq('rider_id', riderId);
+    return query;
+  });
+  if (requestResult.error) return { success: false, error: requestResult.error.message };
+
+  const requestRows = requestResult.data;
+  const mirroredLegacyIds = new Set(
+    requestRows.map((r) => r.legacy_settlement_id).filter((id): id is string => Boolean(id)),
+  );
+
+  const legacyIds = Array.from(new Set(
+    requestRows
+      .map((r) => r.legacy_settlement_id)
+      .filter((id): id is string => Boolean(id)),
+  ));
+  const legacyRowsById = new Map<string, LegacySettlementDetail>();
+  for (const idsChunk of chunkSettlementIds(legacyIds)) {
+    const legacyRowsResult = await fetchPagedSettlementRows<LegacySettlementDetail>((from, to) =>
+      supabaseAdmin
+        .from('rider_settlements')
+        .select('id, week_start, week_end, total_deliveries, delivered_base_pay, delivered_return_pay, delivered_peak_pay')
+        .in('id', idsChunk)
+        .order('id', { ascending: true })
+        .range(from, to),
+    );
+    if (legacyRowsResult.error) return { success: false, error: legacyRowsResult.error.message };
+    for (const legacy of legacyRowsResult.data) {
+      legacyRowsById.set(legacy.id, legacy);
+    }
+  }
+
+  const requestedIds = Array.from(new Set(requestRows.map((r) => r.id)));
+  const statsByRequest = new Map<
+    string,
+    {
+      periods: Map<string, number>;
+      deliveries: number;
+      basePay: number;
+      returnPay: number;
+      peakPay: number;
+      baseUnknown: boolean;
+      returnUnknown: boolean;
+      peakUnknown: boolean;
+    }
+  >();
+  for (const idsChunk of chunkSettlementIds(requestedIds)) {
+    const allocsResult = await fetchPagedSettlementRows<EarningAllocationHistoryRow>((from, to) =>
+      supabaseAdmin
+        .from('rider_settlement_allocations')
+        .select('id, settlement_id, amount, rider_earnings(earned_at, source_kind, base_pay, return_pay, peak_pay)')
+        .in('settlement_id', idsChunk)
+        .eq('kind', 'earning')
+        .order('id', { ascending: true })
+        .range(from, to),
+    );
+    if (allocsResult.error) return { success: false, error: allocsResult.error.message };
+
+    for (const alloc of allocsResult.data) {
+      const joined = Array.isArray(alloc.rider_earnings) ? alloc.rider_earnings[0] : alloc.rider_earnings;
+      let stats = statsByRequest.get(alloc.settlement_id);
+      if (!stats) {
+        stats = {
+          periods: new Map(),
+          deliveries: 0,
+          basePay: 0,
+          returnPay: 0,
+          peakPay: 0,
+          baseUnknown: false,
+          returnUnknown: false,
+          peakUnknown: false,
+        };
+        statsByRequest.set(alloc.settlement_id, stats);
+      }
+      if (joined?.source_kind === 'delivery') {
+        stats.deliveries += 1;
+        if (joined.base_pay == null) stats.baseUnknown = true;
+        else stats.basePay += Number(joined.base_pay);
+        if (joined.return_pay == null) stats.returnUnknown = true;
+        else stats.returnPay += Number(joined.return_pay);
+        if (joined.peak_pay == null) stats.peakUnknown = true;
+        else stats.peakPay += Number(joined.peak_pay);
+      }
+      const earnedAt = joined?.earned_at;
+      if (!earnedAt) continue;
+      const weekStart = istWeekStart(istDateKey(earnedAt));
+      stats.periods.set(
+        weekStart,
+        (stats.periods.get(weekStart) ?? 0) + Number(alloc.amount ?? 0),
+      );
+    }
+  }
+
+  const legacyEntries: SettlementHistoryEntry[] = rows
+    .filter((row) => !mirroredLegacyIds.has(row.id))
+    .map((row) => ({
+      ...row,
+      cash_paid: Number(row.total_amount ?? 0),
+      penalties_applied: penaltiesBySettlement.get(row.id) ?? 0,
+      debt_carried: debtCarriedBySettlement.get(row.id) ?? 0,
+      delivered_base_pay: row.delivered_base_pay == null ? null : Number(row.delivered_base_pay),
+      delivered_return_pay: row.delivered_return_pay == null ? null : Number(row.delivered_return_pay),
+      delivered_peak_pay: row.delivered_peak_pay == null ? null : Number(row.delivered_peak_pay),
+    }));
+
+  const ledgerEntries = requestRows.map((req) => {
+    const rider = Array.isArray(req.riders) ? req.riders[0] : req.riders;
+    const stats = statsByRequest.get(req.id);
+    const periods = Array.from(stats?.periods.entries() ?? [])
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([weekStart, amount]) => ({
+        week_start: weekStart,
+        week_end: addIsoDays(weekStart, 6),
+        amount,
+      }));
+    const legacy = req.legacy_settlement_id ? legacyRowsById.get(req.legacy_settlement_id) : undefined;
+    const confirmedDate = req.confirmed_at ? istDateKey(req.confirmed_at) : '';
+    const fallbackStart = periods[0]?.week_start ?? confirmedDate;
+    const fallbackEnd = periods[periods.length - 1]?.week_end ?? confirmedDate;
+    const legacyPeriods = legacy
+      ? [{
+          week_start: legacy.week_start,
+          week_end: legacy.week_end,
+          amount: Number(req.earnings_total ?? 0),
+        }]
+      : periods;
+    const deliveredBasePay = stats?.baseUnknown
+      ? null
+      : legacy?.delivered_base_pay != null
+        ? Number(legacy.delivered_base_pay)
+        : (stats?.basePay ?? 0);
+    const deliveredReturnPay = stats?.returnUnknown
+      ? null
+      : legacy?.delivered_return_pay != null
+        ? Number(legacy.delivered_return_pay)
+        : (stats?.returnPay ?? 0);
+    const deliveredPeakPay = stats?.peakUnknown
+      ? null
+      : legacy?.delivered_peak_pay != null
+        ? Number(legacy.delivered_peak_pay)
+        : (stats?.peakPay ?? 0);
+    return {
+      id: req.id,
+      rider_id: req.rider_id,
+      week_start: legacy?.week_start ?? fallbackStart,
+      week_end: legacy?.week_end ?? fallbackEnd,
+      total_deliveries: Number(legacy?.total_deliveries ?? stats?.deliveries ?? 0),
+      total_earnings: Number(req.earnings_total ?? 0),
+      total_amount: Number(req.cash_amount ?? 0),
+      delivered_base_pay: deliveredBasePay,
+      delivered_return_pay: deliveredReturnPay,
+      delivered_peak_pay: deliveredPeakPay,
+      settled_at: req.confirmed_at,
+      notes: req.notes,
+      origin: req.origin,
+      riders: rider ? { name: rider.name, phone: rider.phone } : null,
+      cash_paid: Number(req.cash_amount ?? 0),
+      penalties_applied: Number(req.penalties_total ?? 0),
+      debt_carried: Number(req.debt_out ?? 0),
+      periods: legacyPeriods,
+    } as unknown as SettlementHistoryEntry;
+  });
+
+  const entries = [...legacyEntries, ...ledgerEntries].sort((a, b) => {
+    const byDate = String(b.settled_at ?? '').localeCompare(String(a.settled_at ?? ''));
+    return byDate !== 0 ? byDate : String(b.id).localeCompare(String(a.id));
+  });
 
   return { success: true, data: entries };
 }

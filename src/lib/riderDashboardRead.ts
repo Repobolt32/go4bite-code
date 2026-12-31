@@ -1,5 +1,5 @@
+import type { RiderPayoutConfig } from '@/lib/riderPayout';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { computeSettlementBreakdown, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { logger } from '@/lib/logger';
 import { withTimeout } from '@/lib/withTimeout';
@@ -117,7 +117,7 @@ export async function computeRiderStats(riderId: string): Promise<RiderDashboard
   const nextWeekStartMs = weekStartMs + 7 * 24 * 60 * 60 * 1000;
   const nextWeekStartIso = new Date(nextWeekStartMs).toISOString();
 
-  const [deliveredRes, cancelledRes, returnsRes] = await Promise.all([
+  const [deliveredRes, activityRes] = await Promise.all([
     supabaseAdmin
       .from('orders')
       .select('rider_earning, distance_km, delivered_at')
@@ -126,106 +126,60 @@ export async function computeRiderStats(riderId: string): Promise<RiderDashboard
       .eq('order_status', 'delivered')
       .lt('delivered_at', nextWeekStartIso)
       .gte('delivered_at', weekStartIso),
-    supabaseAdmin
-      .from('orders')
-      .select('rider_earning, updated_at')
-      .is('deleted_at', null)
-      .eq('rider_id', riderId)
-      .eq('order_status', 'cancelled')
-      .not('cancellation_stage', 'is', null)
-      .lt('updated_at', nextWeekStartIso)
-      .gte('updated_at', weekStartIso),
-    supabaseAdmin
-      .from('order_returns')
-      .select('status, return_leg_earning, confirmed_at')
-      .eq('rider_id', riderId)
-      .eq('status', 'returned')
-      .lt('confirmed_at', nextWeekStartIso)
-      .gte('confirmed_at', weekStartIso),
+    supabaseAdmin.rpc('get_rider_earning_activity_summary', {
+      p_rider_id: riderId,
+      p_start: weekStart,
+      p_end: todayKey,
+    }),
   ]);
 
   if (deliveredRes.error) {
     throw new Error(`rider stats: week delivered orders read failed: ${deliveredRes.error.message}`);
   }
-  if (cancelledRes.error) {
-    throw new Error(`rider stats: week cancelled orders read failed: ${cancelledRes.error.message}`);
+  if (activityRes.error) {
+    throw new Error(`rider stats: earning activity summary failed: ${activityRes.error.message}`);
   }
-  if (returnsRes.error) {
-    throw new Error(`rider stats: week returns read failed: ${returnsRes.error.message}`);
-  }
-
-  const inWeek = (iso: string | null | undefined): boolean => {
-    if (!iso) return false;
-    const ms = Date.parse(iso);
-    return !Number.isNaN(ms) && ms >= weekStartMs && ms < nextWeekStartMs;
-  };
-  const isToday = (iso: string | null | undefined): boolean => {
-    if (!iso) return false;
-    const ms = Date.parse(iso);
-    return !Number.isNaN(ms) && ms >= todayStartMs && ms < nextWeekStartMs && istDateKey(iso) === todayKey;
-  };
 
   type StatsDeliveredRow = {
     rider_earning: number | null;
     distance_km: number | null;
     delivered_at: string | null;
   };
-  type StatsCancelledRow = {
-    rider_earning: number | null;
-    updated_at: string | null;
-  };
-  type StatsReturnRow = {
-    status: string | null;
-    return_leg_earning: number | null;
-    confirmed_at: string | null;
-  };
 
   const weekDelivered = (deliveredRes.data ?? []) as StatsDeliveredRow[];
-  const weekCancelled = ((cancelledRes.data ?? []) as StatsCancelledRow[]).filter(
-    (o) => Number(o.rider_earning ?? 0) > 0 && inWeek(o.updated_at),
-  );
-  const weekReturns = ((returnsRes.data ?? []) as StatsReturnRow[]).filter(
-    (r) => r.status === 'returned' && inWeek(r.confirmed_at),
-  );
-
+  const isToday = (iso: string | null | undefined): boolean => {
+    if (!iso) return false;
+    const ms = Date.parse(iso);
+    return !Number.isNaN(ms) && ms >= todayStartMs && ms < nextWeekStartMs && istDateKey(iso) === todayKey;
+  };
   const todayDelivered = weekDelivered.filter((o) => isToday(o.delivered_at));
-  const todayCancelled = weekCancelled.filter((o) => isToday(o.updated_at));
-  const todayReturns = weekReturns.filter((r) => isToday(r.confirmed_at));
-
-  const needsPayoutFallback = weekDelivered.some(
-    (o) => o.rider_earning == null && o.distance_km != null,
-  );
-  const payoutConfig = needsPayoutFallback ? await getRiderPayoutConfig() : undefined;
-
-  const weekBreakdown = computeSettlementBreakdown(
-    weekDelivered,
-    weekCancelled,
-    weekReturns,
-    payoutConfig,
-  );
-  const todayBreakdown = computeSettlementBreakdown(
-    todayDelivered,
-    todayCancelled,
-    todayReturns,
-    payoutConfig,
-  );
 
   const todayDistance = todayDelivered.reduce((sum, o) => sum + (o.distance_km || 0), 0);
+
+  const activityDays = (
+    (activityRes.data ?? { days: [] }) as unknown as {
+      days: Array<{
+        date: string;
+        deliveredEarnings: number;
+        cancelledEarnings: number;
+        otherEarnings: number;
+      }>;
+    }
+  ).days ?? [];
+  const grossOf = (day: { deliveredEarnings: number; cancelledEarnings: number; otherEarnings: number }) =>
+    Number(day.deliveredEarnings ?? 0) + Number(day.cancelledEarnings ?? 0) + Number(day.otherEarnings ?? 0);
+  const weekEarnings = activityDays.reduce((sum, day) => sum + grossOf(day), 0);
+  const todayDay = activityDays.find((day) => day.date === todayKey);
+  const todayEarnings = todayDay ? grossOf(todayDay) : 0;
 
   return {
     totalDeliveries: rider?.total_deliveries || 0,
     totalEarnings: rider?.total_earnings || 0,
     todayDeliveries: todayDelivered.length,
-    todayEarnings:
-      todayBreakdown.deliveredEarnings +
-      todayBreakdown.cancelledLegEarnings +
-      todayBreakdown.returnLegEarnings,
+    todayEarnings,
     todayDistanceKm: Math.round(todayDistance * 10) / 10,
     weekDeliveries: weekDelivered.length,
-    weekEarnings:
-      weekBreakdown.deliveredEarnings +
-      weekBreakdown.cancelledLegEarnings +
-      weekBreakdown.returnLegEarnings,
+    weekEarnings,
     outstandingPenaltyDebt: Number(rider?.outstanding_penalty_debt ?? 0),
   };
 }
@@ -292,7 +246,8 @@ export interface UnappliedPenaltyReadResult {
 
 /**
  * Every penalty the next settlement will apply. Mirrors the settlement RPC:
- * rider-wide (not week-scoped) and only rows without an applied marker.
+ * rider-wide (not week-scoped) and only rows without an applied or pending
+ * reservation marker.
  */
 export async function fetchUnappliedPenalties(riderId: string): Promise<UnappliedPenaltyReadResult> {
   const { data, error } = await supabaseAdmin
@@ -300,7 +255,9 @@ export async function fetchUnappliedPenalties(riderId: string): Promise<Unapplie
     .select('id, penalty_amount')
     .eq('rider_id', riderId)
     .gt('penalty_amount', 0)
-    .is('penalty_applied_at', null);
+    .is('penalty_applied_at', null)
+    .is('penalty_applied_settlement_id', null)
+    .is('penalty_reserved_settlement_id', null);
 
   if (error) return { rows: [], error };
   return { rows: (data ?? []) as unknown as UnappliedPenaltyRow[], error: null };

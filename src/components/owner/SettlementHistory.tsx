@@ -12,9 +12,9 @@ interface Settlement {
   total_deliveries: number;
   total_earnings: number;
   total_amount: number;
-  delivered_base_pay?: number;
-  delivered_return_pay?: number;
-  delivered_peak_pay?: number;
+  delivered_base_pay?: number | null;
+  delivered_return_pay?: number | null;
+  delivered_peak_pay?: number | null;
   settled_at: string;
   notes: string | null;
   riders: { name: string; phone: string } | null;
@@ -24,12 +24,20 @@ interface Settlement {
   penalties_applied?: number;
   /** Shortfall this settlement could not absorb, carried forward as debt. */
   debt_carried?: number;
+  /** Ledger origin — legacy rows are recorded history, not a new transfer. */
+  origin?: string | null;
+  /** IST periods covered by the settled earnings. */
+  periods?: Array<{ week_start: string; week_end: string; amount: number }>;
 }
 
 function formatCurrency(amount: number): string {
   return new Intl.NumberFormat('en-IN', {
     style: 'currency', currency: 'INR', maximumFractionDigits: 0,
   }).format(amount);
+}
+
+function formatMaybeCurrency(amount: number | null | undefined): string {
+  return amount == null ? '—' : formatCurrency(Number(amount));
 }
 
 function formatDate(dateStr: string | null): string {
@@ -131,25 +139,35 @@ export default function SettlementHistory() {
                     <p className="text-sm font-bold text-slate-800">{s.riders?.name || 'Unknown'}</p>
                     <p className="text-[10px] text-slate-400 font-bold">{s.riders?.phone}</p>
                   </td>
-                  <td className="px-4 py-3 text-xs font-bold text-slate-600">{formatWeek(s.week_start, s.week_end)}</td>
+                  <td data-testid={`settlement-periods-${s.id}`} className="px-4 py-3 text-xs font-bold text-slate-600">
+                    {s.periods && s.periods.length > 0 ? (
+                      s.periods.map((period) => (
+                        <span key={period.week_start} className="block">
+                          {formatWeek(period.week_start, period.week_end)}
+                        </span>
+                      ))
+                    ) : (
+                      formatWeek(s.week_start, s.week_end)
+                    )}
+                  </td>
                   <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">{s.total_deliveries}</td>
                   <td
                     data-testid={`settlement-base-pay-${s.id}`}
                     className="text-right px-4 py-3 text-sm font-bold text-slate-600"
                   >
-                    {formatCurrency(s.delivered_base_pay ?? 0)}
+                    {formatMaybeCurrency(s.delivered_base_pay)}
                   </td>
                   <td
                     data-testid={`settlement-return-pay-${s.id}`}
                     className="text-right px-4 py-3 text-sm font-bold text-slate-600"
                   >
-                    {formatCurrency(s.delivered_return_pay ?? 0)}
+                    {formatMaybeCurrency(s.delivered_return_pay)}
                   </td>
                   <td
                     data-testid={`settlement-peak-pay-${s.id}`}
                     className="text-right px-4 py-3 text-sm font-bold text-slate-600"
                   >
-                    {formatCurrency(s.delivered_peak_pay ?? 0)}
+                    {formatMaybeCurrency(s.delivered_peak_pay)}
                   </td>
                   <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">{formatCurrency(s.total_earnings)}</td>
                   <td
@@ -172,7 +190,17 @@ export default function SettlementHistory() {
                   >
                     {formatCurrency(s.debt_carried ?? 0)}
                   </td>
-                  <td className="px-4 py-3 text-xs font-bold text-slate-500">{formatDate(s.settled_at)}</td>
+                  <td className="px-4 py-3 text-xs font-bold text-slate-500">
+                    {formatDate(s.settled_at)}
+                    {s.origin === 'legacy_cutover' && (
+                      <span
+                        data-testid={`settlement-legacy-${s.id}`}
+                        className="ml-2 inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-slate-500"
+                      >
+                        Legacy record
+                      </span>
+                    )}
+                  </td>
                   <td className="px-6 py-3 text-xs text-slate-400">{s.notes || '—'}</td>
                 </tr>
               ))}

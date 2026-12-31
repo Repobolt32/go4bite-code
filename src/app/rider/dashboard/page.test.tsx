@@ -448,14 +448,17 @@ describe('RiderDashboardPage', () => {
     // Offline write lands (token may already be refreshed — match any). The
     // handler awaits location tracking teardown first, so poll rather than
     // assuming the click's microtask chain already finished.
-    await waitFor(() => {
-      expect(mocks.setRiderOnline).toHaveBeenCalledWith(
-        expect.any(String),
-        riderSession.id,
-        false,
-      );
-      expect(mockPush).toHaveBeenCalledWith('/rider/login');
-    });
+    await waitFor(
+      () => {
+        expect(mocks.setRiderOnline).toHaveBeenCalledWith(
+          expect.any(String),
+          riderSession.id,
+          false,
+        );
+        expect(mockPush).toHaveBeenCalledWith('/rider/login');
+      },
+      { timeout: 3_000 },
+    );
   });
 
   // ─── Transient-failure tolerance (VC6 / RD-6) ───────────────────

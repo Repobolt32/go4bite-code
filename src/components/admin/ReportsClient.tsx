@@ -345,8 +345,11 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
                 <th className="text-right px-6 py-4 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                   Revenue
                 </th>
-                <th className="text-right px-6 py-4 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                  Rider Payout
+                <th
+                  title="Rider earnings on delivered orders, counted by order date — not confirmed cash paid to riders"
+                  className="text-right px-6 py-4 text-[10px] font-semibold uppercase tracking-wide text-slate-400"
+                >
+                  Rider earnings (order date)
                 </th>
                 <th className="text-right px-6 py-4 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                   Net Margin
