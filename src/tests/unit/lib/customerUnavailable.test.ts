@@ -26,6 +26,9 @@ describe('customerUnavailable shared rules (#237-#241)', () => {
     expect(evidenceObjectPath('order-1', 'case-2', 'png')).toBe(
       'customer-unavailable/order-1/case-2/evidence.png',
     );
+    expect(evidenceObjectPath('order-1', 'case-2', 'png', 'tok-1')).toBe(
+      'customer-unavailable/order-1/case-2/evidence-tok-1.png',
+    );
   });
 
   it.each([

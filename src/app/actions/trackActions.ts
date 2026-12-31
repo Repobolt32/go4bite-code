@@ -16,6 +16,7 @@ import { round2 } from '@/lib/billMath';
 import { headers } from 'next/headers';
 import { getClientIp } from '@/lib/clientIp';
 import { decryptDeliveryCode } from '@/lib/deliveryCode';
+import { alertStateFor } from '@/lib/customerUnavailable';
 
 // BUG-064 follow-up: rate limits are scoped per (client, order) so independent
 // viewers of one shared tracking link never starve each other. The legacy
@@ -490,8 +491,7 @@ async function readCustomerUnavailableTrackerInfo(
     } catch {
       alertStatus = null;
     }
-    const alertState: CustomerUnavailableTrackerInfo['alertState'] =
-      alertStatus === 'sent' ? 'sent' : alertStatus === 'failed' || alertStatus === 'skipped' ? 'not_sent' : 'queued';
+    const alertState = alertStateFor(alertStatus);
     return {
       status: c.status as CustomerUnavailableTrackerInfo['status'],
       outcome: c.outcome ?? null,

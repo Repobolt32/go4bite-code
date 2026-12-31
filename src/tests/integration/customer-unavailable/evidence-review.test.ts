@@ -11,7 +11,7 @@ import {
   uploadCustomerUnavailableEvidence,
 } from '@/app/actions/customerUnavailableActions';
 import { getTodayCancelledOrders } from '@/app/actions/adminActions';
-import { CUSTOMER_UNAVAILABLE_EVIDENCE_BUCKET, evidenceObjectPath } from '@/lib/customerUnavailable';
+import { CUSTOMER_UNAVAILABLE_EVIDENCE_BUCKET } from '@/lib/customerUnavailable';
 import { resetRateLimits } from '@/lib/rateLimit';
 import { getRestoCoordinates } from '@/lib/validation';
 import { mintAdminToken, mintRiderToken } from '../support/auth';
@@ -42,6 +42,7 @@ import {
   pngFile,
   removeStorageObjectsForOrders,
   setRiderAt,
+  listStorageFolder,
   storageObjectInfo,
 } from './helpers';
 
@@ -162,7 +163,7 @@ describe('customer unavailable evidence and review #239 against hosted DB', () =
     const rider = await newRider();
     const token = await mintRiderToken(rider);
     const { id: orderId } = await newOrder(rider.id);
-    const caseId = await startCase(orderId, rider.id, token);
+    await startCase(orderId, rider.id, token);
     await elapseWait(orderId, 8);
 
     const upload = await uploadCustomerUnavailableEvidence(evidenceForm(token, orderId, rider.id));
@@ -174,12 +175,13 @@ describe('customer unavailable evidence and review #239 against hosted DB', () =
     expect(bucketError).toBeNull();
     expect(bucket?.public).toBe(false);
 
-    const path = evidenceObjectPath(orderId, caseId, 'png');
+    const row = await getCaseByOrder(orderId);
+    const path = row?.evidence_object_path ?? '';
+    expect(path).toMatch(/^customer-unavailable\//);
     const stored = await storageObjectInfo(path);
     expect(stored.exists).toBe(true);
     expect(stored.bytes).toEqual(PNG_BYTES);
 
-    const row = await getCaseByOrder(orderId);
     expect(row?.evidence_object_path).toBe(path);
     expect(row?.evidence_content_type).toBe('image/png');
     expect(row?.evidence_size).toBe(PNG_BYTES.length);
@@ -212,7 +214,7 @@ describe('customer unavailable evidence and review #239 against hosted DB', () =
     const otherToken = await mintRiderToken(other);
     const { id: orderId } = await newOrder(rider.id);
     const caseId = await startCase(orderId, rider.id, token);
-    const expectedPath = evidenceObjectPath(orderId, caseId, 'png');
+    const folder = `customer-unavailable/${orderId}/${caseId}`;
 
     // Before the 7-minute wait elapses: refused and nothing stored.
     const early = await uploadCustomerUnavailableEvidence(evidenceForm(token, orderId, rider.id));
@@ -220,7 +222,7 @@ describe('customer unavailable evidence and review #239 against hosted DB', () =
     expect(early.reason).toBe('wait_not_elapsed');
     expect(early.error).toContain('7-minute wait');
     expect((await getCaseByOrder(orderId))?.evidence_object_path).toBeNull();
-    expect((await storageObjectInfo(expectedPath)).exists).toBe(false);
+    expect(await listStorageFolder(folder)).toEqual([]);
 
     await elapseWait(orderId, 8);
 
@@ -295,7 +297,7 @@ describe('customer unavailable evidence and review #239 against hosted DB', () =
     expect(row?.evidence_content_type).toBeNull();
     expect(row?.evidence_size).toBeNull();
     expect(row?.evidence_uploaded_at).toBeNull();
-    expect((await storageObjectInfo(expectedPath)).exists).toBe(false);
+    expect(await listStorageFolder(folder)).toEqual([]);
   });
 
   it('uploads cropped evidence at the keyed path and issues signed URLs only to the case rider and admin owner', async () => {
@@ -313,11 +315,12 @@ describe('customer unavailable evidence and review #239 against hosted DB', () =
     expect(upload.success, upload.success ? '' : upload.error).toBe(true);
     expect(upload.data?.caseId).toBe(caseId);
 
-    const path = evidenceObjectPath(orderId, caseId, 'png');
+    const row = await getCaseByOrder(orderId);
+    const path = row?.evidence_object_path ?? '';
+    expect(path).toMatch(/^customer-unavailable\//);
     const stored = await storageObjectInfo(path);
     expect(stored.exists).toBe(true);
     expect(stored.bytes).toEqual(PNG_BYTES);
-    const row = await getCaseByOrder(orderId);
     expect(row?.evidence_object_path).toBe(path);
     expect(row?.evidence_content_type).toBe('image/png');
     expect(row?.evidence_size).toBe(PNG_BYTES.length);

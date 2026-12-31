@@ -13,7 +13,6 @@ import {
   uploadCustomerUnavailableEvidence,
 } from '@/app/actions/customerUnavailableActions';
 import { purgeExpiredCustomerUnavailableEvidence } from '@/lib/customerUnavailableRetention';
-import { evidenceObjectPath } from '@/lib/customerUnavailable';
 import { resetRateLimits } from '@/lib/rateLimit';
 import { getRestoCoordinates } from '@/lib/validation';
 import { mintAdminToken, mintRiderToken } from '../support/auth';
@@ -39,6 +38,7 @@ import {
   pastIso,
   patchOrder,
   removeStorageObjectsForOrders,
+  listStorageFolder,
   setRiderAt,
   storageObjectInfo,
 } from './helpers';
@@ -124,7 +124,10 @@ async function caseWithEvidence(
   await elapseWait(orderId, 8);
   const upload = await uploadCustomerUnavailableEvidence(evidenceForm(token, orderId, riderId));
   expect(upload.success, upload.success ? '' : upload.error).toBe(true);
-  return { orderId, caseId, path: evidenceObjectPath(orderId, caseId, 'png') };
+  const row = await getCaseByOrder(orderId);
+  const path = row?.evidence_object_path ?? '';
+  expect(path).toMatch(/^customer-unavailable\//);
+  return { orderId, caseId, path };
 }
 
 async function resolveCase(orderId: string, daysAgo: number): Promise<void> {
@@ -269,7 +272,9 @@ describe('customer unavailable retention and disputes #240 against hosted DB', (
       expect(after?.evidence_purged_at).toBeTruthy();
       expect(after?.evidence_content_type).toBe('image/png');
       expect(after?.evidence_size).toBe(PNG_BYTES.length);
-      expect((await storageObjectInfo(eligible.path)).exists).toBe(false);
+      await expect
+        .poll(async () => (await storageObjectInfo(eligible.path)).exists, { timeout: 5000 })
+        .toBe(false);
     }
     const purged8 = await getCaseByOrder(eligible8d.orderId);
     expect(purged8?.status).toBe('resolved');
@@ -347,6 +352,8 @@ describe('customer unavailable retention and disputes #240 against hosted DB', (
     const rider = await newRider();
     const token = await mintRiderToken(rider);
     const target = await caseWithEvidence(rider.id, token);
+    const targetFolder = target.path.split('/').slice(0, 3).join('/');
+    const targetFilename = target.path.split('/').pop() ?? '';
     await resolveCase(target.orderId, 8);
 
     const noDispute = await caseWithEvidence(rider.id, token);
@@ -394,7 +401,7 @@ describe('customer unavailable retention and disputes #240 against hosted DB', (
     const pausedRow = await getCaseByOrder(target.orderId);
     expect(pausedRow?.evidence_object_path).toBe(target.path);
     expect(pausedRow?.evidence_purged_at).toBeNull();
-    expect((await storageObjectInfo(target.path)).exists).toBe(true);
+    expect(await listStorageFolder(targetFolder)).toContain(targetFilename);
 
     // Opening twice is idempotent and keeps the original opened instant.
     const openedAgain = await openCustomerUnavailableDispute(target.orderId);
@@ -421,7 +428,7 @@ describe('customer unavailable retention and disputes #240 against hosted DB', (
     const recentRow = await getCaseByOrder(target.orderId);
     expect(recentRow?.evidence_object_path).toBe(target.path);
     expect(recentRow?.evidence_purged_at).toBeNull();
-    expect((await storageObjectInfo(target.path)).exists).toBe(true);
+    expect(await listStorageFolder(targetFolder)).toContain(targetFilename);
 
     // Dispute closed yesterday is not eligible even though the case resolved long ago.
     await patchCase(target.orderId, {
@@ -439,7 +446,9 @@ describe('customer unavailable retention and disputes #240 against hosted DB', (
     expect(purgedRow?.evidence_object_path).toBeNull();
     expect(purgedRow?.evidence_purged_at).toBeTruthy();
     expect(purgedRow?.dispute_status).toBe('closed');
-    expect((await storageObjectInfo(target.path)).exists).toBe(false);
+    await expect
+      .poll(async () => (await storageObjectInfo(target.path)).exists, { timeout: 5000 })
+      .toBe(false);
 
     // Reopening after close clears closed_at and records a fresh opened_at.
     const reopened = await openCustomerUnavailableDispute(target.orderId);

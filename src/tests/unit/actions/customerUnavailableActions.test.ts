@@ -234,7 +234,14 @@ describe('customerUnavailableActions (#237-#241) unit refusals/idempotency', () 
     expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 440);
 
     mocks.rpc.mockResolvedValueOnce({
-      data: [{ ...declaredRow, result: 'already_declared', should_refund: false }],
+      data: [
+        {
+          ...declaredRow,
+          result: 'already_declared',
+          should_refund: false,
+          payment_status: 'refunded',
+        },
+      ],
       error: null,
     });
     mocks.ensureReturnOtp.mockClear();
@@ -243,6 +250,25 @@ describe('customerUnavailableActions (#237-#241) unit refusals/idempotency', () 
     expect(retry.success).toBe(true);
     expect(retry.data?.alreadyDeclared).toBe(true);
     expect(mocks.executeRefund).not.toHaveBeenCalled();
+    expect(mocks.ensureReturnOtp).not.toHaveBeenCalled();
+  });
+
+  it('retries an owed refund when a repeated declaration still requires refund', async () => {
+    mocks.rpc.mockResolvedValueOnce({
+      data: [
+        {
+          ...declaredRow,
+          result: 'already_declared',
+          should_refund: false,
+          payment_status: 'requires_refund',
+        },
+      ],
+      error: null,
+    });
+    const retry = await declareCustomerUnavailable(TOKEN, ORDER_ID, RIDER_ID);
+    expect(retry.success, retry.success ? '' : retry.error).toBe(true);
+    expect(retry.data?.alreadyDeclared).toBe(true);
+    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 440);
     expect(mocks.ensureReturnOtp).not.toHaveBeenCalled();
   });
 

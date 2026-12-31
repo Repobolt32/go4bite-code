@@ -79,8 +79,14 @@ export interface CustomerUnavailableCaseView {
   evidence: CustomerUnavailableEvidenceInfo;
 }
 
-export function evidenceObjectPath(orderId: string, caseId: string, ext: string): string {
-  return `customer-unavailable/${orderId}/${caseId}/evidence.${ext}`;
+export function evidenceObjectPath(
+  orderId: string,
+  caseId: string,
+  ext: string,
+  uploadToken?: string,
+): string {
+  const filename = uploadToken ? `evidence-${uploadToken}.${ext}` : `evidence.${ext}`;
+  return `customer-unavailable/${orderId}/${caseId}/${filename}`;
 }
 
 export function alertStateFor(status: string | null | undefined): CustomerUnavailableAlertState {

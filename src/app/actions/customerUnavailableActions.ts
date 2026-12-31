@@ -1,5 +1,6 @@
 'use server';
 
+import { randomUUID } from 'node:crypto';
 import { after } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
@@ -13,6 +14,7 @@ import { calculateRiderPayout } from '@/lib/riderPayout';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { executeRefund } from '@/lib/refundExecution';
 import { dissolveBatchForOrder } from '@/lib/batchDissolution';
+import { rateLimit } from '@/lib/rateLimit';
 import {
   CUSTOMER_UNAVAILABLE_ALERT_EVENT,
   CUSTOMER_UNAVAILABLE_EVIDENCE_BUCKET,
@@ -125,6 +127,11 @@ export async function recordCustomerCallAttempt(
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
   const auth = await authorizeRider(sessionToken, riderId);
   if (!auth.ok) return { success: false, error: auth.error };
+  const orderLimit = rateLimit(`customer_call_order_${orderId}`, 12);
+  const riderLimit = rateLimit(`customer_call_rider_${riderId}`, 12);
+  if (!orderLimit.allowed || !riderLimit.allowed) {
+    return { success: false, error: 'Too many attempts. Try again shortly.' };
+  }
   try {
     const { data, error } = await supabaseAdmin.rpc('record_customer_call_attempt', {
       p_order_id: orderId,
@@ -295,14 +302,14 @@ export async function uploadCustomerUnavailableEvidence(
       return { success: false, error: 'This customer-unavailable case is already closed' };
     }
     const caseId = (caseRow as { id: string }).id;
-    const path = evidenceObjectPath(orderId, caseId, detectedExt);
+    const path = evidenceObjectPath(orderId, caseId, detectedExt, randomUUID());
 
     const { error: uploadError } = await supabaseAdmin.storage
       .from(CUSTOMER_UNAVAILABLE_EVIDENCE_BUCKET)
       .upload(path, buffer, {
         contentType: detectedType,
-        cacheControl: '60',
-        upsert: true,
+        cacheControl: '0',
+        upsert: false,
       });
     if (uploadError) {
       logger.error('[uploadCustomerUnavailableEvidence] storage upload failed:', uploadError);
@@ -890,7 +897,11 @@ export async function declareCustomerUnavailable(
       }
     }
 
-    if (!alreadyDeclared && row.should_refund && Number(row.refund_amount ?? 0) > 0) {
+    const refundOwed =
+      !alreadyDeclared
+        ? Boolean(row.should_refund)
+        : row.payment_status === 'requires_refund';
+    if (refundOwed && Number(row.refund_amount ?? 0) > 0) {
       try {
         const refundRes = await executeRefund(orderId, Number(row.refund_amount ?? 0));
         if (!refundRes.success) {

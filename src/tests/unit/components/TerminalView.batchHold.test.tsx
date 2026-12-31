@@ -56,11 +56,11 @@ function makeOrder(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function renderTerminal(
+function terminalElement(
   activeOrders: ReturnType<typeof makeOrder>[],
   props: Partial<React.ComponentProps<typeof TerminalView>> = {},
 ) {
-  return render(
+  return (
     <TerminalView
       riderId="rider-1"
       sessionToken="rider-tok"
@@ -74,8 +74,15 @@ function renderTerminal(
       onDelivered={vi.fn().mockResolvedValue({ success: true })}
       onAcceptBroadcast={vi.fn()}
       {...props}
-    />,
+    />
   );
+}
+
+function renderTerminal(
+  activeOrders: ReturnType<typeof makeOrder>[],
+  props: Partial<React.ComponentProps<typeof TerminalView>> = {},
+) {
+  return render(terminalElement(activeOrders, props));
 }
 
 beforeEach(() => {
@@ -165,6 +172,42 @@ describe('TerminalView restaurant arrival and live batch hold', () => {
     expect(screen.getByText(BATCH_HOLD_LOCKED_PICKUP_MESSAGE)).toBeTruthy();
     expect(screen.queryByTestId('pickup-code-entry')).toBeNull();
     expect(screen.queryByRole('button', { name: /Cannot collect/i })).toBeNull();
+  });
+
+  it('syncs the server clock offset when serverNow arrives after mount', async () => {
+    const realNow = Date.now();
+    const serverNowMs = realNow + 10 * 60_000;
+    const hold = {
+      id: 'hold-1',
+      batch_id: 'batch-1',
+      active_order_id: 'stop-1',
+      candidate_order_id: 'stop-2',
+      started_at: new Date(serverNowMs).toISOString(),
+      expires_at: new Date(serverNowMs + 60_000).toISOString(),
+    };
+    const orders = [
+      makeOrder({
+        id: 'stop-1',
+        batch_id: 'batch-1',
+        batch_index: 1,
+        order_status: 'ready',
+        batch_hold: hold,
+      }),
+      makeOrder({
+        id: 'stop-2',
+        batch_id: 'batch-1',
+        batch_index: 2,
+        order_status: 'ready',
+      }),
+    ];
+    const view = renderTerminal(orders);
+    view.rerender(
+      terminalElement(orders, { serverNow: new Date(serverNowMs).toISOString() }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('batch-hold-remaining').textContent).toBe('1:00');
+    });
   });
 
   it('restores pickup actions once the hold expires', () => {

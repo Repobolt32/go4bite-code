@@ -107,12 +107,19 @@ export default function TerminalView({
   const [pickupIssueError, setPickupIssueError] = useState<{ orderId: string; message: string } | null>(null);
   const [arrivingOrderId, setArrivingOrderId] = useState<string | null>(null);
   const [arrivalErrors, setArrivalErrors] = useState<Record<string, string>>({});
-  const [clockOffsetMs] = useState(() =>
+  const [clockOffsetMs, setClockOffsetMs] = useState(() =>
     serverNow ? new Date(serverNow).getTime() - Date.now() : 0,
   );
   const [nowMs, setNowMs] = useState(() => Date.now() + clockOffsetMs);
 
   useEffect(() => {
+    if (!serverNow) return;
+    const parsed = Date.parse(serverNow);
+    if (Number.isFinite(parsed)) setClockOffsetMs(parsed - Date.now());
+  }, [serverNow]);
+
+  useEffect(() => {
+    setNowMs(Date.now() + clockOffsetMs);
     const tick = setInterval(() => setNowMs(Date.now() + clockOffsetMs), 1000);
     return () => clearInterval(tick);
   }, [clockOffsetMs]);

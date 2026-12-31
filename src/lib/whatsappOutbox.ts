@@ -175,10 +175,11 @@ export async function runWhatsAppOutbox(limit: number = 5): Promise<WhatsAppOutb
         if (!process.env.WHATSAPP_TEMPLATE_NAME || !getTrackingBaseUrl()) {
           await supabaseAdmin.rpc('finish_whatsapp_outbox', {
             p_id: row.id,
-            p_status: 'failed',
-            p_error: 'Missing required WhatsApp template configuration',
+            p_status: 'pending',
+            p_error: 'Confirmation template configuration not available',
+            p_next_attempt_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
           });
-          failed++;
+          skipped++;
           continue;
         }
         // Generate tracking URL

@@ -4,11 +4,14 @@ const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   storageFrom: vi.fn(),
   remove: vi.fn(),
+  from: vi.fn(),
+  update: vi.fn(),
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     rpc: mocks.rpc,
+    from: mocks.from,
     storage: { from: mocks.storageFrom },
   },
 }));
@@ -23,6 +26,10 @@ describe('purgeExpiredCustomerUnavailableEvidence (#240)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.storageFrom.mockReturnValue({ remove: mocks.remove });
+    mocks.update.mockReturnValue({
+      eq: () => ({ is: () => ({ not: () => Promise.resolve({ error: null }) }) }),
+    });
+    mocks.from.mockReturnValue({ update: mocks.update });
   });
 
   it('deletes expired objects and clears the DB reference while keeping rows', async () => {
@@ -92,7 +99,7 @@ describe('purgeExpiredCustomerUnavailableEvidence (#240)', () => {
     });
   });
 
-  it('keeps the DB reference when storage deletion fails for another reason', async () => {
+  it('restores the DB reference when storage deletion fails after marking', async () => {
     mocks.rpc.mockImplementation(async (fn: string) => {
       if (fn === 'list_expired_customer_unavailable_evidence') {
         return {
@@ -117,10 +124,16 @@ describe('purgeExpiredCustomerUnavailableEvidence (#240)', () => {
 
     const summary = await purgeExpiredCustomerUnavailableEvidence(50);
     expect(summary).toEqual({ listed: 1, purged: 0, skipped: 0, failed: 1 });
-    expect(mocks.rpc).not.toHaveBeenCalledWith(
-      'mark_customer_unavailable_evidence_purged',
-      expect.anything(),
-    );
+    expect(mocks.rpc).toHaveBeenCalledWith('mark_customer_unavailable_evidence_purged', {
+      p_case_id: 'case-err',
+      p_expected_path: 'customer-unavailable/order-1/case-err/evidence.jpg',
+    });
+    expect(mocks.from).toHaveBeenCalledWith('customer_unavailable_cases');
+    expect(mocks.update).toHaveBeenCalledWith({
+      evidence_object_path: 'customer-unavailable/order-1/case-err/evidence.jpg',
+      evidence_purged_at: null,
+      updated_at: expect.any(String),
+    });
   });
 
   it('does not count a dispute-opened race as purged and is idempotent on rerun', async () => {
@@ -146,6 +159,7 @@ describe('purgeExpiredCustomerUnavailableEvidence (#240)', () => {
 
     const first = await purgeExpiredCustomerUnavailableEvidence(50);
     expect(first).toEqual({ listed: 1, purged: 0, skipped: 1, failed: 0 });
+    expect(mocks.remove).not.toHaveBeenCalled();
 
     listed = [];
     const second = await purgeExpiredCustomerUnavailableEvidence(50);

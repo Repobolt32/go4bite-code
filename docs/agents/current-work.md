@@ -3,14 +3,19 @@
 Last updated: 2026-12-31 · `main` at `08758373` (PR #246 merge) · repository public at `https://github.com/Repobolt32/go4bite-code`.
 Read this first; update it at the end of each batch instead of re-deriving state from `git log` / `gh issue list`.
 
-## Active specs — rider handoff
+## Active specs — rider handoff — IMPLEMENTED LOCALLY 2026-12-31 (not pushed/merged)
 
-- [Spec #226](https://github.com/Repobolt32/go4bite-code/issues/226): owner switch to disable automatic batching. Tickets `#227` (owner setting) → `#228` (offers/acceptance honour switch) → `#229` (DB active-order cap) → `#230` (E2E/ADR/sweep), all `ready-for-agent`, none started.
-- [Spec #225](https://github.com/Repobolt32/go4bite-code/issues/225): rider app handoff, 15 `ready-for-agent` tickets, none started.
-  - A. Restaurant batch holds `#231`–`#236` (depends on the `#226` switch).
-  - B. Customer unavailable `#237`–`#242`.
-  - C. Owner debt adjustments `#243`–`#245` (depends on `#219` landing — now satisfied).
-- Next step: implement `#227`.
+Local integration branch `feat/225-226-rider-handoff` in `.claude/worktrees/spec-225b`, 17 commits ahead of `origin/main` (`0ab7b52`), with `origin/main` merged at `cc23591` and review fixes committed on top. All 19 tickets are implemented; GitHub issues remain open because external writes (push, PR, comments, issue closes) were not authorized.
+
+- [Spec #226](https://github.com/Repobolt32/go4bite-code/issues/226): owner switch to disable automatic batching — tickets `#227` (owner setting + settings UI), `#228` (offers/acceptance honour switch), `#229` (DB active-order cap allows one order when off), `#230` (E2E `batching-switch.spec.ts`, ADR 0005 amendment, regression sweep).
+- [Spec #225](https://github.com/Repobolt32/go4bite-code/issues/225): rider app handoff — all 15 tickets implemented.
+  - A. Restaurant batch holds `#231`–`#236`: arrival trigger, hold offers/acceptance, 5-minute hold, outcomes, snapshot payout restore, hold guards, cron `/api/cron/batch-hold-eligibility`, suppression, alerts/dedupe, ADR 0007, migrations `20261231040000`/`20261231040100`/`20261231040200`, E2E `restaurant-batch-hold.spec.ts`.
+  - B. Customer unavailable `#237`–`#242`: rider arrival/customer phone/call attempts, 7-minute wait, urgent WhatsApp via outbox + `after()`, private evidence bucket `customer-unavailable-evidence` with cropped upload/signed URLs/owner review, retention purge cron `/api/cron/customer-unavailable-retention`, atomic declaration stage 3, disputes, ADR 0008, migrations `20261231020000`/`20261231020100`/`20261231020200`/`20261231020300`/`20261231020400`, E2E `customer-unavailable.spec.ts`.
+  - C. Owner debt adjustments `#243`–`#245`: immutable `rider_debt_movements`, authoritative `riders.outstanding_penalty_debt`, pending settlement `debt_reserved`, idempotency `(rider_id, client_request_id)`, row locking, owner actions, owner/rider parity, ADR 0009, migrations `20261231030000`/`20261231030100`, E2E `owner-debt-adjustments.spec.ts`.
+- Independent review (`code-review`) raised 10 findings; all fixed (late `serverNow` clock offset, refund retry status, retention mark-before-delete + restore, hold-alert dedupe release on notify failure, WhatsApp config deferral, shared `alertStateFor`, canonical hold replay payouts, collision-safe evidence path, IST deadline display, call-attempt rate limits).
+- Verification (final tree, 2026-12-31): `lint` PASS (0 errors; 1 pre-existing `<img>` warning), `typecheck` PASS, `verify:static` PASS, full unit **459 files / 4,413 tests**, hosted integration new suites **7 files / 64 tests** + regression chunks PASS, prod-build Playwright **4 files / 5 tests PASS**, `next build` PASS. Hosted test DB migrations through `20261231040200` applied and recorded. Details in TEST-PLAN Results (`docs/plans/2026-12-31-spec-225c-debt-adjustments-TEST-PLAN.md` and the 225/225B plans).
+- Remaining: authorize push + PR/issue closure; review/remove merged worktrees (`spec-225c`, `spec-226`, `ci-246`, `spec-225b`) and untracked build dirs (`.next-225a-prod/`, `.next-e2e-bh/`) after confirmation. One pre-existing `IT-CU` hosted fixture order/rider remains untouched.
+- Next step: await user authorization to push `feat/225-226-rider-handoff`, open PR(s), close `#225`–`#245` per tracker, and clean up worktrees.
 
 ## Spec #219 — Rider settlement financial correctness (Phase 1) — MERGED 2026-12-31 (PR #246, `08758373`)
 
@@ -34,6 +39,7 @@ Verified post-merge (2026-12-26): `npm run lint`, `npm run typecheck`, `npm run 
 
 ## Live state
 
+- **Spec #225 / #226 — rider handoff and automatic batching switch — implemented locally 2026-12-31 on `feat/225-226-rider-handoff`** (worktree `.claude/worktrees/spec-225b`), 17 commits ahead of `origin/main`, not pushed/merged; GitHub issues `#225`–`#245` remain open pending authorization for external writes. All 13 new `20261231*` migrations are applied and recorded on the hosted test DB; final-tree verification (lint, typecheck, all static gates, full unit 459 files / 4,413 tests, new + regression hosted integration, prod-build Playwright 4 files / 5 tests, `next build`) is green. Independent-review fixes are in the local review-fix commit. See section above and TEST-PLAN Results.
 - **Spec #219 — Rider settlement financial correctness (Phase 1) — merged to `main` 2026-12-31 via PR #246 (`08758373`):** issues `#219`–`#224` closed at merge; hosted test DB migrations `20261230000000`/`20261230000001` applied before merge. See section above.
 - **Spec #208 — Automatic ready-only order batching — merged to `main` 2026-12-29 via PR #218 (`47e3b0ae`):** tickets `#209`–`#215` closed; hosted additive migrations applied through `20261229000000`, destructive `20261228000006` applied to the hosted test DB only. `#216` open pending issue closure. See section above.
 - **Spec #185 — Owner Orders redesign + Rapido booked flow/tracker — merged to `main` 2026-12-26 via PR #205 (`92cc9f4`):** worktree `.claude/worktrees/spec-c`, branch `feat/185-owner-orders-redesign` (now merged). Issues #185, #195–#203 closed at merge. See the merged section above for what landed, verification, and the CI billing caveat. Independent-review fixes (authoritative active poll, filtered All Orders pagination, owner-cancel late-capture refund race, ReturnOtpPanel expired-rotation retry, narrow cancelled fingerprint, load-more search/range race, empty/zero custom penalty validation) and the post-merge StrictMode mount-refetch fix (`26d67af`) are part of the merge.
@@ -60,7 +66,7 @@ Verified post-merge (2026-12-26): `npm run lint`, `npm run typecheck`, `npm run 
 ## Ticket frontier
 
 - **Rider settlement financial correctness (spec #219):** **merged to `main`** via PR #246 (`08758373`, 2026-12-31); issues `#219`–`#224` closed. Hosted test DB additive migrations applied; no production deploy.
-- **Automatic batching switch (spec #226):** tickets `#227`–`#230`, `ready-for-agent`, none started. **Rider app handoff (spec #225):** tickets `#231`–`#245`, `ready-for-agent`, none started (track C unblocked by #219).
+- **Automatic batching switch (spec #226) and rider app handoff (spec #225):** tickets `#227`–`#245` implemented on local integration branch `feat/225-226-rider-handoff` (worktree `.claude/worktrees/spec-225b`), verified; GitHub issues still open — pending push/PR/closure authorization.
 - **Automatic ready-only order batching (spec #208):** `#209`–`#215` merged to `main` via PR #218 (`47e3b0ae`) and closed; `#216` remains open pending issue closure after the destructive contract cleanup.
 - **Owner Orders redesign + Rapido booked flow/tracker (spec #185):** **closed / merged to `main`** via PR #205 (`92cc9f4`); issues #185 and #195–#203 auto-closed at merge. See merged section above.
 - **Split customer delivery charge / rider payout (spec #183):** tickets `#186`–`#189` merged to `main` via PR #204 (`7c8a0e9`); issues #183 and #186–#189 closed. Migration `20261224000000_split_delivery_charge_rider_payout.sql` applied to hosted test DB; pending deploy verification.
@@ -77,7 +83,7 @@ Verified post-merge (2026-12-26): `npm run lint`, `npm run typecheck`, `npm run 
 
 ## Next step
 
-0. **Spec #226 (automatic batching switch):** implement `#227` → `#228` → `#229` → `#230` (spec #225 track A depends on it). **Spec #225 (rider app handoff):** implement track A `#231`–`#236`, track B `#237`–`#242`, track C `#243`–`#245`; all `ready-for-agent`, none started.
+0. **Spec #226 (automatic batching switch) + Spec #225 (rider app handoff):** implemented and verified on local integration branch `feat/225-226-rider-handoff` (`cc23591` + review-fix commit) in `.claude/worktrees/spec-225b`; next user-authorized steps: push, open PR(s), close `#225`–`#245` per tracker, then delete merged worktrees/build dirs after confirmation.
 0. **Spec #219 (rider settlement Phase 1):** merged to `main` via PR #246 (`08758373`, 2026-12-31); issues `#219`–`#224` closed. Production migrations/deploy not performed or authorized.
 0. **Spec #208 (automatic ready-only order batching):** merged to `main` via PR #218 (`47e3b0ae`); close `#216` now that the destructive contract cleanup has been applied to the hosted test DB. Runbook: `docs/plans/2026-12-28-spec-208-batch-rpc-contract-RUNBOOK.md`.
 1. **Spec #185 (owner orders redesign + Rapido booked flow/tracker):** merged to `main` via PR #205 (`92cc9f4`) on 2026-12-26; issues closed. GitHub Actions checks stay red until the owner resolves account billing (job annotation: recent account payments failed / spending limit). Optional: rerun targeted hosted-DB integration before money/order/payout work if desired (full integration suite not rerun since #183 merged).

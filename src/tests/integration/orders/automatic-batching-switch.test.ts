@@ -58,7 +58,6 @@ import {
 } from '../support/db';
 
 const TAG = `IT-BATCH-SWITCH-${uniqueSuffix()}`;
-const CREATED_BY = 'automatic_batch';
 
 let restoreBaseline: () => Promise<void>;
 let appSettingsSnapshot: Array<Record<string, unknown>> = [];

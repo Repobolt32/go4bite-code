@@ -56,18 +56,6 @@ export async function purgeExpiredCustomerUnavailableEvidence(
       continue;
     }
     try {
-      const { error: removeError } = await supabaseAdmin.storage
-        .from(CUSTOMER_UNAVAILABLE_EVIDENCE_BUCKET)
-        .remove([path]);
-      if (removeError && !isMissingObjectError(removeError)) {
-        logger.error(
-          `[customerUnavailableRetention] storage remove failed for case ${caseId}:`,
-          removeError,
-        );
-        summary.failed += 1;
-        continue;
-      }
-
       const { data: markData, error: markError } = await supabaseAdmin.rpc(
         'mark_customer_unavailable_evidence_purged',
         { p_case_id: caseId, p_expected_path: path },
@@ -83,12 +71,40 @@ export async function purgeExpiredCustomerUnavailableEvidence(
       const markRow = Array.isArray(markData)
         ? (markData[0] as { purged?: boolean } | undefined)
         : null;
-      if (markRow?.purged) {
-        summary.purged += 1;
-      } else {
+      if (!markRow?.purged) {
         // Dispute opened or path changed between list and mark — leave rows.
         summary.skipped += 1;
+        continue;
       }
+
+      const { error: removeError } = await supabaseAdmin.storage
+        .from(CUSTOMER_UNAVAILABLE_EVIDENCE_BUCKET)
+        .remove([path]);
+      if (removeError && !isMissingObjectError(removeError)) {
+        logger.error(
+          `[customerUnavailableRetention] storage remove failed for case ${caseId}:`,
+          removeError,
+        );
+        const { error: restoreError } = await supabaseAdmin
+          .from('customer_unavailable_cases')
+          .update({
+            evidence_object_path: path,
+            evidence_purged_at: null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', caseId)
+          .is('evidence_object_path', null)
+          .not('evidence_purged_at', 'is', null);
+        if (restoreError) {
+          logger.error(
+            `[customerUnavailableRetention] restore DB reference failed for case ${caseId}:`,
+            restoreError,
+          );
+        }
+        summary.failed += 1;
+        continue;
+      }
+      summary.purged += 1;
     } catch (err) {
       logger.error(`[customerUnavailableRetention] purge threw for case ${caseId}:`, err);
       summary.failed += 1;

@@ -21,6 +21,7 @@ import {
   isRiderLocationFresh,
   resolveCachedOrEstimatedLeg,
   selectBestSecondOrderOffer,
+  type AutomaticBatchPayout,
   type SecondOrderOffer,
 } from '@/lib/automaticBatch';
 import {
@@ -33,6 +34,7 @@ import {
   secondOrderOfferDeadlinesEqual,
   secondOrderOfferQuoteMatches,
   secondOrderOfferRouteEqual,
+  toNumberOrNull,
   toOrderSnapshot,
   toRiderLocationSnapshot,
   type ClosedPickupCodeRow,
@@ -68,6 +70,7 @@ import {
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { withTimeout } from '@/lib/withTimeout';
 import { resolveRiderProfileLock, RIDER_PROFILE_LOCK_ERROR } from '@/lib/cancellation';
+import { round2 } from '@/lib/billMath';
 import {
   RIDER_ACTIVE_ORDER_COLUMNS,
   RIDER_DB_TIMEOUT_MS,
@@ -1924,6 +1927,24 @@ interface AcceptSecondOrderRpcRow {
   hold_outcome?: string | null;
 }
 
+interface HoldOrderPayoutRow {
+  id: string;
+  rider_earning: number | string | null;
+  rider_base_pay: number | string | null;
+  rider_return_pay: number | string | null;
+  rider_peak_pay: number | string | null;
+  distance_km: number | string | null;
+  created_at: string | null;
+}
+
+function holdStopPayoutFromRow(row: HoldOrderPayoutRow): AutomaticBatchPayout {
+  const basePay = toNumberOrNull(row.rider_base_pay) ?? 0;
+  const returnPay = toNumberOrNull(row.rider_return_pay) ?? 0;
+  const peakPay = toNumberOrNull(row.rider_peak_pay) ?? 0;
+  const total = toNumberOrNull(row.rider_earning) ?? round2(basePay + returnPay + peakPay);
+  return { orderId: row.id, basePay, returnPay, peakPay, total };
+}
+
 /**
  * Explicit second-order acceptance contract. Recomputes compatibility and
  * quote against current DB state, compares them with the displayed offer, and
@@ -1982,7 +2003,7 @@ export async function acceptSecondOrderOffer(
 
     const { data: existingHoldRaw } = await supabaseAdmin
       .from('batch_holds')
-      .select('id, batch_id, first_order_id, second_order_id, expires_at, outcome')
+      .select('id, batch_id, active_order_id, first_order_id, second_order_id, expires_at, outcome, active_snapshot')
       .eq('rider_id', riderId)
       .eq('active_order_id', offeredOffer.activeOrderId)
       .eq('candidate_order_id', offeredOffer.candidateOrderId)
@@ -1993,10 +2014,12 @@ export async function acceptSecondOrderOffer(
       const existingHold = existingHoldRaw as {
         id: string;
         batch_id: string;
+        active_order_id: string;
         first_order_id: string;
         second_order_id: string;
         expires_at: string;
         outcome: string | null;
+        active_snapshot: { rider_earning?: unknown } | null;
       };
       const existingExpiresMs = Date.parse(existingHold.expires_at);
       const existingLive =
@@ -2010,17 +2033,60 @@ export async function acceptSecondOrderOffer(
         return staleOfferResult();
       }
       if (existingHold.outcome === 'succeeded' || existingLive) {
+        const orderIds: [string, string] = [
+          existingHold.first_order_id,
+          existingHold.second_order_id,
+        ];
+        const { data: holdOrdersRaw, error: holdOrdersErr } = await supabaseAdmin
+          .from('orders')
+          .select(
+            'id, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, distance_km, created_at',
+          )
+          .in('id', orderIds);
+        if (holdOrdersErr) {
+          logger.error(
+            '[acceptSecondOrderOffer] hold order payout fetch failed:',
+            holdOrdersErr,
+          );
+          return {
+            success: false,
+            code: 'CONFLICT',
+            refresh: true,
+            error: 'Could not verify the accepted batch. Please refresh.',
+          };
+        }
+        const holdOrders = (holdOrdersRaw as unknown as HoldOrderPayoutRow[] | null) ?? [];
+        const firstOrderRow = holdOrders.find((o) => o.id === existingHold.first_order_id);
+        const secondOrderRow = holdOrders.find((o) => o.id === existingHold.second_order_id);
+        const activeOrderRow = holdOrders.find((o) => o.id === existingHold.active_order_id);
+        if (!firstOrderRow || !secondOrderRow || !activeOrderRow) {
+          return staleOfferResult();
+        }
+        const firstStopPayout = holdStopPayoutFromRow(firstOrderRow);
+        const secondStopPayout = holdStopPayoutFromRow(secondOrderRow);
+        const combinedPayout = round2(firstStopPayout.total + secondStopPayout.total);
+        const snapshotEarning = toNumberOrNull(existingHold.active_snapshot?.rider_earning);
+        let currentEarning = snapshotEarning;
+        if (currentEarning == null) {
+          const distanceKm = toNumberOrNull(activeOrderRow.distance_km);
+          if (distanceKm == null) return staleOfferResult();
+          const payoutConfig = await getRiderPayoutConfig();
+          currentEarning = calculateTripPayout(distanceKm, payoutConfig, {
+            placedAt: activeOrderRow.created_at ?? undefined,
+            frozenPeakPay: toNumberOrNull(activeOrderRow.rider_peak_pay) ?? 0,
+          }).total;
+        }
         return {
           success: true,
           data: {
             batchId: existingHold.batch_id,
-            orderIds: [existingHold.first_order_id, existingHold.second_order_id],
-            stopOrder: offeredOffer.stopOrder,
-            combinedPayout: offeredOffer.combinedPayout,
-            currentEarning: offeredOffer.currentEarning,
-            additionalEarning: offeredOffer.additionalEarning,
-            firstStopPayout: offeredOffer.firstStopPayout,
-            secondStopPayout: offeredOffer.secondStopPayout,
+            orderIds,
+            stopOrder: orderIds,
+            combinedPayout,
+            currentEarning,
+            additionalEarning: round2(combinedPayout - currentEarning),
+            firstStopPayout,
+            secondStopPayout,
             holdId: existingHold.id,
             holdExpiresAt: existingHold.expires_at,
             holdOutcome: existingHold.outcome,

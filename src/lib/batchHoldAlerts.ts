@@ -232,13 +232,27 @@ export async function alertRiderOnHoldOffer(
         active_order_id: offer.activeOrderId,
         candidate_order_id: offer.candidateOrderId,
       });
+    let dedupeInserted = false;
     if (insertErr) {
       if ((insertErr as { code?: string }).code === '23505') {
         return { alertSent: false, eligible: true, deduped: true };
       }
       logger.warn('[batchHoldAlerts] alert dedupe insert failed:', insertErr);
+    } else {
+      dedupeInserted = true;
     }
     const alertSent = await notifyRiderOfHoldOffer(riderId, offer);
+    if (!alertSent && dedupeInserted) {
+      const { error: deleteErr } = await supabaseAdmin
+        .from('batch_hold_offer_alerts')
+        .delete()
+        .eq('rider_id', riderId)
+        .eq('active_order_id', offer.activeOrderId)
+        .eq('candidate_order_id', offer.candidateOrderId);
+      if (deleteErr) {
+        logger.warn('[batchHoldAlerts] alert dedupe release failed:', deleteErr);
+      }
+    }
     logger.log('[batchHoldAlerts] hold offer alert', {
       riderId,
       activeOrderId: offer.activeOrderId,

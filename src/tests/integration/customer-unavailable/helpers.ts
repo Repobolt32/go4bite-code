@@ -174,10 +174,18 @@ export async function storageObjectInfo(path: string): Promise<{
   exists: boolean;
   bytes: Uint8Array | null;
 }> {
-  const { data, error } = await supabaseAdmin.storage.from(CU_BUCKET).download(path);
+  const { data, error } = await supabaseAdmin.storage
+    .from(CU_BUCKET)
+    .download(path, {}, { cache: 'no-store' });
   if (error || !data) return { exists: false, bytes: null };
   const buffer = await data.arrayBuffer();
   return { exists: true, bytes: new Uint8Array(buffer) };
+}
+
+export async function listStorageFolder(folder: string): Promise<string[]> {
+  const { data, error } = await supabaseAdmin.storage.from(CU_BUCKET).list(folder);
+  if (error) throw new Error(`[integration] list storage folder ${folder}: ${error.message}`);
+  return (data ?? []).map((o) => o.name);
 }
 
 export async function removeStorageObjectsForOrders(orderIds: string[]): Promise<void> {

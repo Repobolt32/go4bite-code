@@ -3458,6 +3458,108 @@ describe('riderActions', () => {
       expect(distanceMocks.getGoogleMapsRouteMatrixData).not.toHaveBeenCalled();
     });
 
+    it('returns canonical stored payouts on an idempotent hold replay instead of echoed client values', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce(FULL_PAYOUT_CONFIG);
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce(FULL_PAYOUT_CONFIG);
+      programGetOffers();
+      const offer = (await getOffersForRider('valid_token')).secondOrderOffer!;
+      expect(offer).not.toBeNull();
+
+      const existingHold = {
+        id: 'hold-1',
+        batch_id: 'batch-1',
+        active_order_id: ACTIVE_ID,
+        first_order_id: offer.firstOrderId,
+        second_order_id: offer.secondOrderId,
+        expires_at: '2099-01-01T00:05:00.000Z',
+        outcome: 'succeeded',
+        active_snapshot: { rider_earning: 30 },
+      };
+      const holdOrders = [
+        {
+          id: ACTIVE_ID,
+          rider_base_pay: 20,
+          rider_return_pay: 5,
+          rider_peak_pay: 0,
+          rider_earning: 25,
+          distance_km: 1.0,
+          created_at: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          id: CANDIDATE_ID,
+          rider_base_pay: 18,
+          rider_return_pay: 2,
+          rider_peak_pay: 0,
+          rider_earning: 20,
+          distance_km: 1.5,
+          created_at: '2026-01-01T00:00:00.000Z',
+        },
+      ];
+
+      mocks.mockFrom
+        .mockReturnValueOnce({
+          select: () => ({
+            eq: () => ({ single: () => Promise.resolve({ data: riderRow(), error: null }) }),
+          }),
+        })
+        .mockReturnValueOnce({
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                eq: () => ({
+                  order: () => ({
+                    limit: () => ({
+                      maybeSingle: () => Promise.resolve({ data: existingHold, error: null }),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          select: () => ({
+            in: () => Promise.resolve({ data: holdOrders, error: null }),
+          }),
+        });
+
+      const tampered = {
+        ...offer,
+        combinedPayout: 9999,
+        currentEarning: 8888,
+        additionalEarning: 7777,
+        firstStopPayout: { ...offer.firstStopPayout, basePay: 444, total: 5555 },
+        secondStopPayout: { ...offer.secondStopPayout, basePay: 333, total: 4444 },
+      };
+      const replay = await acceptSecondOrderOffer('valid_token', VALID_RIDER_ID, tampered);
+      expect(replay.success, replay.success ? '' : replay.error).toBe(true);
+      expect(replay.data).toMatchObject({
+        batchId: 'batch-1',
+        orderIds: [offer.firstOrderId, offer.secondOrderId],
+        stopOrder: [offer.firstOrderId, offer.secondOrderId],
+        combinedPayout: 45,
+        currentEarning: 30,
+        additionalEarning: 15,
+        firstStopPayout: {
+          orderId: offer.firstOrderId,
+          basePay: offer.firstOrderId === ACTIVE_ID ? 20 : 18,
+          returnPay: offer.firstOrderId === ACTIVE_ID ? 5 : 2,
+          peakPay: 0,
+          total: offer.firstOrderId === ACTIVE_ID ? 25 : 20,
+        },
+        secondStopPayout: {
+          orderId: offer.secondOrderId,
+          basePay: offer.secondOrderId === ACTIVE_ID ? 20 : 18,
+          returnPay: offer.secondOrderId === ACTIVE_ID ? 5 : 2,
+          peakPay: 0,
+          total: offer.secondOrderId === ACTIVE_ID ? 25 : 20,
+        },
+        holdId: 'hold-1',
+        holdExpiresAt: '2099-01-01T00:05:00.000Z',
+        holdOutcome: 'succeeded',
+      });
+    });
+
     it('fast-fails with stale/refresh outcome when automatic batching is off', async () => {
       programGetOffers();
       const offer = (await getOffersForRider('valid_token')).secondOrderOffer!;

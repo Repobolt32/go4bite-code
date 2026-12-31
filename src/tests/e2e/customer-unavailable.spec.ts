@@ -430,7 +430,9 @@ test.describe('Customer unavailable cross-role journey', () => {
         .poll(async () => (await getCaseRow(orderId))?.evidence_object_path ?? null, {
           timeout: 30_000,
         })
-        .toMatch(/^customer-unavailable\/[^/]+\/[^/]+\/evidence\.jpe?g$/);
+        .toMatch(
+          /^customer-unavailable\/[^/]+\/[^/]+\/evidence(-[0-9a-f-]{36})?\.jpe?g$/,
+        );
       const uploadedCase = await getCaseRow(orderId);
       expect(uploadedCase?.evidence_content_type).toBe('image/jpeg');
       expect(Number(uploadedCase?.evidence_size)).toBeGreaterThan(0);

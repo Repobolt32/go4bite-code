@@ -65,4 +65,15 @@ Per-test `afterEach` deletes only fixture rows by tracked IDs/prefix; `deleteRid
 
 ## Results
 
-(filled after runs)
+Filled 2026-12-31 on integration branch `feat/225-226-rider-handoff` after merging `origin/main` (`cc23591`) and applying the independent-review fixes.
+
+- `npm run lint` — PASS (0 errors; 1 pre-existing warning: `<img>` in `src/components/rider/CustomerUnavailablePanel.tsx:465`).
+- `npm run typecheck` — PASS.
+- `npm run verify:static` — PASS (all 18 static gates).
+- `npm run test` (full unit suite) — PASS: 459 files / 4,413 tests.
+- Migrations applied and recorded on the hosted **test** DB: `20261231030000_debt_adjustments.sql`, `20261231030100_debt_adjustment_limits.sql`.
+- Hosted integration `src/tests/integration/settlement/debt-adjustments.test.ts` — PASS: 1 file / 13 tests.
+- New spec integration suites (`orders/automatic-batching-switch`, `orders/restaurant-batch-holds`, four `customer-unavailable/*`, `settlement/debt-adjustments`) — PASS: 7 files / 64 tests.
+- Hosted regression integration — PASS in chunks: `automatic-batch-acceptance`, `cancellation-batch-survivor`, `pickup-issue-recovery`, `legacy-invalid-batch-normalization`, `post-pickup-separation` (5 files / 53 tests); settlement + `orders/whatsapp-outbox` (8 files); `db/order-constraints` re-run after delivery-location fixture update (1 file / 8 tests); `cancel-refund`, `return-pay-batch`, `return-pay-solo`, `rider-handover`, `downstream-rider-payout`, `owner-lifecycle`, `owner-cancel` (7 files / 31 tests); `create-order`, `delivery-charge-rider-payout`, `owner-orders-reads`, `peak-pay`, `per-parcel-pickup-dispatch`, `rapido-lifecycle`, `survivor-metrics-hardening` (7 files / 31 tests).
+- Browser E2E against production build (`E2E_WEB_SERVER=prod`) — PASS: 4 specs / 5 tests (`batching-switch` 1, `restaurant-batch-hold` 2, `owner-debt-adjustments` 1, `customer-unavailable` 1; `customer-unavailable` re-run clean after updating its evidence-path regex for the collision-safe upload filename). `next build` passed inside the E2E webServer.
+- Cleanup query — `IT-DEBT-%` riders 0, `IT-DEBT-%` debt movements 0, `E2E Debt Rider%` riders 0, their debt movements 0, `IT-HOLD%` orders 0, `IT-BATCH-SWITCH%` orders 0. One pre-existing `IT-CU` order/rider (order `982018da-…`, created earlier) remains and was not touched.

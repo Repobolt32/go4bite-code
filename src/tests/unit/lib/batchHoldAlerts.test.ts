@@ -87,6 +87,7 @@ interface QueryResult {
 
 const queues = new Map<string, QueryResult[]>();
 const rpcQueue: Record<string, QueryResult[]> = {};
+const deletedFrom: string[] = [];
 
 function queue(table: string, ...results: QueryResult[]): void {
   const list = queues.get(table) ?? [];
@@ -110,6 +111,10 @@ function makeBuilder(table: string) {
   builder.single = () => Promise.resolve(result);
   builder.maybeSingle = () => Promise.resolve(result);
   builder.insert = () => Promise.resolve(result);
+  builder.delete = () => {
+    deletedFrom.push(table);
+    return builder;
+  };
   builder.then = (
     resolve: (value: QueryResult) => unknown,
     reject: (reason: unknown) => unknown,
@@ -200,6 +205,7 @@ function queueEvaluation(opts: {
 beforeEach(() => {
   vi.clearAllMocks();
   queues.clear();
+  deletedFrom.length = 0;
   for (const key of Object.keys(rpcQueue)) delete rpcQueue[key];
   mocks.from.mockImplementation((table: string) => makeBuilder(table));
   mocks.rpc.mockImplementation((name: string) => {
@@ -328,6 +334,26 @@ describe('alertRiderOnHoldOffer', () => {
     const result = await alertRiderOnHoldOffer('rider-1', 'scheduled');
     expect(result).toEqual({ alertSent: false, eligible: true, deduped: true });
     expect(mocks.notifyRiderOfHoldOffer).not.toHaveBeenCalled();
+  });
+
+  it('releases the dedupe row when the push fails so the next sweep retries', async () => {
+    mocks.notifyRiderOfHoldOffer.mockResolvedValueOnce(false);
+    queueEvaluation();
+    queue('batch_hold_offer_alerts', { data: null, error: null });
+    queue('batch_hold_offer_alerts', { data: null, error: null });
+    queue('batch_hold_offer_alerts', { data: null, error: null });
+
+    const first = await alertRiderOnHoldOffer('rider-1', 'scheduled');
+    expect(first).toEqual({ alertSent: false, eligible: true, deduped: false });
+    expect(deletedFrom).toContain('batch_hold_offer_alerts');
+
+    queueEvaluation();
+    queue('batch_hold_offer_alerts', { data: null, error: null });
+    queue('batch_hold_offer_alerts', { data: null, error: null });
+
+    const second = await alertRiderOnHoldOffer('rider-1', 'scheduled');
+    expect(second).toEqual({ alertSent: true, eligible: true, deduped: false });
+    expect(mocks.notifyRiderOfHoldOffer).toHaveBeenCalledTimes(2);
   });
 
   it('returns the ineligibility reason without pushing', async () => {
