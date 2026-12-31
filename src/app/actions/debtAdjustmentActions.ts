@@ -6,6 +6,7 @@ import { logger } from '@/lib/logger';
 import { isValidUUID } from '@/lib/validation';
 import {
   normalizeDebtHistory,
+  validateCorrectionInput,
   validateRepaymentInput,
   validateWaiverInput,
   type DebtAdjustmentEntrySnapshot,
@@ -77,6 +78,40 @@ export async function recordDebtWaiver(input: {
   if (error) {
     logger.error('[DebtAdjustmentActions] record waiver failed', error);
     return { success: false, error: rpcErrorMessage(error, 'Failed to record waiver') };
+  }
+  return { success: true, data: data as unknown as DebtAdjustmentEntrySnapshot };
+}
+
+export async function recordDebtCorrection(input: {
+  riderId: string;
+  amount: number | string;
+  reason: string;
+  referenceKind: 'entry' | 'penalty' | 'settlement';
+  referenceId: string;
+  reference?: string;
+  requestId: string;
+}) {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+
+  const validated = validateCorrectionInput(input);
+  if (!validated.ok) return { success: false, error: validated.error };
+  const value = validated.value;
+
+  const { data, error } = await supabaseAdmin.rpc('record_rider_debt_adjustment', {
+    p_rider_id: value.riderId,
+    p_movement_type: 'correction',
+    p_amount: value.amount,
+    p_reason: value.reason,
+    p_reference: value.reference,
+    p_reference_kind: value.referenceKind,
+    p_reference_id: value.referenceId,
+    p_client_request_id: value.requestId,
+    p_recorded_by_role: 'owner',
+  });
+  if (error) {
+    logger.error('[DebtAdjustmentActions] record correction failed', error);
+    return { success: false, error: rpcErrorMessage(error, 'Failed to record correction') };
   }
   return { success: true, data: data as unknown as DebtAdjustmentEntrySnapshot };
 }

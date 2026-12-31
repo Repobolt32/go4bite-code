@@ -87,7 +87,7 @@ export const PENDING_SETTLEMENT_ADJUSTMENT_ERROR =
 
 export const OUTSTANDING_DEBT_EXCEEDED_ERROR = 'Amount exceeds outstanding debt';
 
-const MAX_PAISE = 999_999_999_999; // NUMERIC(12,2) ceiling
+const MAX_PAISE = 9_999_999_999; // riders.outstanding_penalty_debt NUMERIC(10,2) ceiling
 
 export function toPaise(amount: number): number {
   return Math.round(amount * 100);

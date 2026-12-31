@@ -12,7 +12,11 @@ import type {
 import { getCurrentMonthRange, getCurrentWeekRange } from '@/lib/weekRange';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { formatPayoutDate, getNextPayoutDate, getPayoutWeekday } from '@/lib/payout';
-import { DEBT_MOVEMENT_LABELS } from '@/lib/debtAdjustments';
+import {
+  DEBT_MOVEMENT_LABELS,
+  type DebtReferenceOption,
+  type RiderDebtMovement,
+} from '@/lib/debtAdjustments';
 import { TimeoutError, withAbortTimeout } from '@/lib/withTimeout';
 import WeeklyChart, { type ChartBar } from './WeeklyChart';
 
@@ -122,6 +126,29 @@ function formatDebtCurrency(amount: number): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(Number(amount) || 0);
+}
+
+function debtMovementReferenceText(
+  movement: RiderDebtMovement,
+  references: DebtReferenceOption[],
+): string | null {
+  const kind = movement.reference_kind ?? (movement.original_entry_id ? 'entry' : null);
+  const id = movement.reference_id ?? movement.original_entry_id;
+  if (!kind || !id) return null;
+  const option = references.find((ref) => ref.kind === kind && ref.id === id);
+  if (!option) {
+    return kind === 'entry' ? 'Correction linked to original entry' : `Linked to ${kind}`;
+  }
+  if (option.kind === 'entry') {
+    const type = option.movement_type
+      ? DEBT_MOVEMENT_LABELS[option.movement_type] ?? option.label
+      : option.label;
+    return `Corrects ${type} ${formatDebtCurrency(Number(option.amount ?? 0))}`;
+  }
+  if (option.kind === 'penalty') {
+    return `Penalty · ${option.label} · ${formatDebtCurrency(Number(option.amount ?? 0))}`;
+  }
+  return `${option.label} · ${formatDebtCurrency(Number(option.amount ?? 0))}`;
 }
 
 function formatDayMonth(dateStr: string): string {
@@ -1044,6 +1071,11 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
                     >
                       <div className="flex justify-between gap-2">
                         <span>
+                          {movement.movement_type === 'correction' && (
+                            <span className="mr-1 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-700">
+                              Correction
+                            </span>
+                          )}
                           {DEBT_MOVEMENT_LABELS[movement.movement_type] ?? movement.movement_type}
                           {movement.reason ? ` · ${movement.reason}` : ''}
                         </span>
@@ -1059,7 +1091,11 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
                       <div className={`mt-0.5 flex justify-between gap-2 text-[10px] ${palette.muted}`}>
                         <span>
                           Balance {formatDebtCurrency(Number(movement.running_balance ?? movement.balance_after ?? 0))}
-                          {movement.original_entry_id ? ' · Correction linked to original entry' : ''}
+                          {debtMovementReferenceText(movement, debtHistory.references)
+                            ? ` · ${debtMovementReferenceText(movement, debtHistory.references)}`
+                            : movement.original_entry_id
+                              ? ' · Correction linked to original entry'
+                              : ''}
                           {movement.settlement_id ? ' · Settlement' : ''}
                         </span>
                         {movement.reference ? <span>{movement.reference}</span> : null}

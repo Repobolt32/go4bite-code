@@ -31,6 +31,8 @@ describe('debt adjustment arithmetic', () => {
     expect(normalizeDebtAmount(0, { allowNegative: true, allowZero: false }).ok).toBe(false);
     expect(normalizeDebtAmount(100.123, { allowNegative: false, allowZero: false }).ok).toBe(false);
     expect(normalizeDebtAmount(1e20, { allowNegative: false, allowZero: false }).ok).toBe(false);
+    expect(normalizeDebtAmount('99999999.99', { allowNegative: false, allowZero: false }).ok).toBe(true);
+    expect(normalizeDebtAmount('100000000', { allowNegative: false, allowZero: false }).ok).toBe(false);
   });
 
   it('computes adjustable debt as outstanding minus reserved, never negative', () => {

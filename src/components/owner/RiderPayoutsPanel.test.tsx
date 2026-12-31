@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   getRiderDebtHistory: vi.fn(),
   recordDebtRepayment: vi.fn(),
   recordDebtWaiver: vi.fn(),
+  recordDebtCorrection: vi.fn(),
 }));
 
 vi.mock('@/app/actions/settlementActions', () => ({
@@ -24,6 +25,7 @@ vi.mock('@/app/actions/debtAdjustmentActions', () => ({
   getRiderDebtHistory: mocks.getRiderDebtHistory,
   recordDebtRepayment: mocks.recordDebtRepayment,
   recordDebtWaiver: mocks.recordDebtWaiver,
+  recordDebtCorrection: mocks.recordDebtCorrection,
 }));
 
 const baseRow = (overrides: Partial<OwnerSettlementRow> = {}): OwnerSettlementRow => ({
@@ -150,7 +152,32 @@ const debtHistory = (overrides: Partial<import('@/lib/debtAdjustments').RiderDeb
       running_balance: 328,
     },
   ],
-  references: [],
+  references: [
+    {
+      kind: 'entry' as const,
+      id: 'm2',
+      label: 'repayment',
+      amount: 100,
+      at: '2026-12-31T09:00:00.000Z',
+      movement_type: 'repayment' as const,
+    },
+    {
+      kind: 'penalty' as const,
+      id: 'penalty-1',
+      label: 'Late handback',
+      amount: 150,
+      at: '2026-12-30T08:00:00.000Z',
+      movement_type: null,
+    },
+    {
+      kind: 'settlement' as const,
+      id: 'settlement-1',
+      label: 'Settlement confirmed',
+      amount: 600,
+      at: '2026-12-30T09:00:00.000Z',
+      movement_type: null,
+    },
+  ],
   ...overrides,
 });
 
@@ -160,6 +187,7 @@ describe('RiderPayoutsPanel', () => {
     mocks.getRiderDebtHistory.mockResolvedValue({ success: true, data: debtHistory() });
     mocks.recordDebtRepayment.mockResolvedValue({ success: true, data: { id: 'm-new' } });
     mocks.recordDebtWaiver.mockResolvedValue({ success: true, data: { id: 'm-new' } });
+    mocks.recordDebtCorrection.mockResolvedValue({ success: true, data: { id: 'm-new' } });
     mocks.reserveRiderSettlement.mockResolvedValue({ success: true });
     mocks.confirmRiderSettlement.mockResolvedValue({ success: true });
     mocks.cancelRiderSettlement.mockResolvedValue({ success: true });
@@ -660,5 +688,128 @@ describe('RiderPayoutsPanel', () => {
         requestId: expect.any(String),
       }),
     );
+  });
+
+  it('validates and submits a correction with reason and selected original entry reference', async () => {
+    mocks.getRiderSettlementOverview.mockResolvedValue({
+      success: true,
+      data: [baseRow({ debt_outstanding: 228, debt_adjustable: 228 })],
+    });
+
+    await act(async () => {
+      render(<RiderPayoutsPanel />);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('manage-debt-rider-1'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('debt-action-correction'));
+    });
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('debt-amount'), { target: { value: '-40' } });
+      fireEvent.click(screen.getByTestId('debt-submit'));
+    });
+    expect(mocks.recordDebtCorrection).not.toHaveBeenCalled();
+    expect(screen.getByTestId('debt-error')).toHaveTextContent('reason is required');
+
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('debt-reason'), { target: { value: 'Receipt was ₹60 not ₹100' } });
+      fireEvent.click(screen.getByTestId('debt-submit'));
+    });
+    expect(mocks.recordDebtCorrection).not.toHaveBeenCalled();
+    expect(screen.getByTestId('debt-error')).toHaveTextContent('Select an entry, penalty, or settlement');
+
+    const select = screen.getByTestId('debt-reference-select') as HTMLSelectElement;
+    expect(within(select).getByText(/Repayment ₹100\.00/)).toBeInTheDocument();
+    expect(within(select).getByText(/Penalty · Late handback/)).toBeInTheDocument();
+    expect(within(select).getByText(/Settlement confirmed/)).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.change(select, { target: { value: 'entry:m2' } });
+      fireEvent.click(screen.getByTestId('debt-submit'));
+    });
+
+    expect(mocks.recordDebtCorrection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        riderId: 'rider-1',
+        amount: '-40',
+        reason: 'Receipt was ₹60 not ₹100',
+        referenceKind: 'entry',
+        referenceId: 'm2',
+        requestId: expect.any(String),
+      }),
+    );
+    expect(screen.queryByTestId('debt-form')).not.toBeInTheDocument();
+  });
+
+  it('displays a correction distinctly with its running balance and link to the original entry', async () => {
+    mocks.getRiderSettlementOverview.mockResolvedValue({
+      success: true,
+      data: [baseRow({ debt_outstanding: 60, debt_adjustable: 60 })],
+    });
+    mocks.getRiderDebtHistory.mockResolvedValue({
+      success: true,
+      data: debtHistory({
+        balance: 60,
+        debt_outstanding: 60,
+        debt_adjustable: 60,
+        total: 3,
+        movements: [
+          {
+            id: 'm-corr',
+            rider_id: 'rider-1',
+            movement_type: 'correction',
+            amount: -40,
+            signed_amount: -40,
+            debt_delta: -40,
+            reason: 'Receipt was adjusted',
+            reference: 'RCPT-1',
+            reference_kind: 'entry',
+            reference_id: 'm2',
+            settlement_id: null,
+            original_entry_id: 'm2',
+            recorded_by_role: 'owner',
+            recorded_at: '2026-12-31T11:00:00.000Z',
+            client_request_id: null,
+            balance_after: 60,
+            running_balance: 60,
+          },
+          {
+            id: 'm2',
+            rider_id: 'rider-1',
+            movement_type: 'repayment',
+            amount: 100,
+            signed_amount: -100,
+            debt_delta: -100,
+            reason: 'Cash received',
+            reference: 'RCPT-1',
+            reference_kind: null,
+            reference_id: null,
+            settlement_id: null,
+            original_entry_id: null,
+            recorded_by_role: 'owner',
+            recorded_at: '2026-12-31T09:00:00.000Z',
+            client_request_id: null,
+            balance_after: 100,
+            running_balance: 100,
+          },
+        ],
+      }),
+    });
+
+    await act(async () => {
+      render(<RiderPayoutsPanel />);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('manage-debt-rider-1'));
+    });
+
+    const correction = screen.getByTestId('debt-movement-correction');
+    expect(correction).toHaveAttribute('data-original-entry-id', 'm2');
+    expect(correction).toHaveTextContent('Correction');
+    expect(correction).toHaveTextContent('Receipt was adjusted');
+    expect(correction).toHaveTextContent('Balance ₹60.00');
+    expect(correction).toHaveTextContent('Corrects Repayment ₹100.00');
+    expect(correction).toHaveTextContent('RCPT-1');
+    expect(screen.getByTestId('debt-movement-repayment')).toHaveTextContent('Balance ₹100.00');
   });
 });

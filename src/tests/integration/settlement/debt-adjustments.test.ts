@@ -7,6 +7,7 @@ import {
 } from '@/app/actions/settlementActions';
 import {
   getRiderDebtHistory,
+  recordDebtCorrection,
   recordDebtRepayment,
   recordDebtWaiver,
 } from '@/app/actions/debtAdjustmentActions';
@@ -581,5 +582,394 @@ describe('spec #225 workstream C debt adjustments (#243)', () => {
     const del = await supabaseAdmin.from('rider_debt_movements').delete().eq('id', repay.data.id);
     expect(del.error).not.toBeNull();
     expect(await debtRows(rider.id)).toHaveLength(1);
+  });
+});
+
+describe('spec #225 workstream C debt corrections (#244)', () => {
+  beforeAll(async () => {
+    await signInAdmin();
+  });
+
+  afterEach(async () => {
+    integrationRequest.reset();
+    await signInAdmin();
+    for (const id of createdReturnIds.splice(0)) {
+      await supabaseAdmin.from('order_returns').delete().eq('id', id);
+    }
+    for (const id of createdOrderIds.splice(0)) await deleteOrder(id);
+    for (const phone of phones.splice(0)) await deleteCustomerByPhones([phone]);
+    for (const riderId of createdRiderIds.splice(0)) await deleteRider(riderId);
+  });
+
+  afterAll(async () => {
+    for (const id of createdOrderIds) await deleteOrder(id);
+    for (const riderId of createdRiderIds) await deleteRider(riderId);
+  });
+
+  it('corrects a repayment with a signed negative adjustment, mandatory reason and original-entry link without changing the original row', async () => {
+    const rider = await newRider();
+    await setDebt(rider.id, 200);
+    await signInAdmin();
+
+    const repay = await recordDebtRepayment({
+      riderId: rider.id,
+      amount: 100,
+      note: 'Cash received',
+      requestId: requestId(),
+    });
+    expect(repay.success, repay.success ? '' : repay.error).toBe(true);
+    if (!repay.success) return;
+    const originalBefore = (await debtRows(rider.id)).find((row) => row.id === repay.data.id)!;
+    expect(originalBefore).toBeTruthy();
+
+    const correction = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: -40,
+      reason: 'Receipt was corrected at reconciliation',
+      referenceKind: 'entry',
+      referenceId: repay.data.id,
+      requestId: requestId(),
+    });
+    expect(correction.success, correction.success ? '' : correction.error).toBe(true);
+    if (!correction.success) return;
+    expectMoney(correction.data.balance_after, 60);
+    expectMoney(correction.data.amount, -40);
+    expectMoney(correction.data.signed_amount, -40);
+    expect(correction.data.original_entry_id).toBe(repay.data.id);
+    expect(correction.data.reference_kind).toBe('entry');
+    expect(correction.data.reference_id).toBe(repay.data.id);
+    expectMoney((await riderRow(rider.id)).outstanding_penalty_debt, 60);
+
+    const originalAfter = (await debtRows(rider.id)).find((row) => row.id === repay.data.id)!;
+    expect(originalAfter).toEqual(originalBefore);
+
+    const debtHistory = await history(rider.id);
+    expect(debtHistory.movements.map((m) => m.movement_type)).toEqual(['correction', 'repayment']);
+    expect(debtHistory.movements[0]).toMatchObject({
+      id: correction.data.id,
+      original_entry_id: repay.data.id,
+      reference_kind: 'entry',
+      reference_id: repay.data.id,
+      reason: 'Receipt was corrected at reconciliation',
+    });
+    expectMoney(debtHistory.movements[0].running_balance, 60);
+    expectMoney(debtHistory.movements[1].running_balance, 100);
+    const entryOption = debtHistory.references.find(
+      (ref) => ref.kind === 'entry' && ref.id === repay.data.id,
+    );
+    expect(entryOption).toBeTruthy();
+    expect(entryOption?.movement_type).toBe('repayment');
+    expectMoney(entryOption?.amount, 100);
+
+    // Rider read shows the same correction linked to the same original entry.
+    const token = await mintRiderToken(rider);
+    const riderRead = await getRiderEarningHistory(rider.id, token);
+    expect(riderRead.success, riderRead.success ? '' : riderRead.error).toBe(true);
+    if (riderRead.success) {
+      expect(riderRead.data.debtHistory.movements.map((m) => m.movement_type)).toEqual([
+        'correction',
+        'repayment',
+      ]);
+      expect(riderRead.data.debtHistory.movements[0].original_entry_id).toBe(repay.data.id);
+      expectMoney(riderRead.data.debtHistory.balance, 60);
+    }
+  });
+
+  it('positive correction increases debt after a confirmed settlement while leaving settlement and payment facts unchanged', async () => {
+    const rider = await newRider();
+    await setDebt(rider.id, 928);
+    await newEarning(rider.id, 600);
+    await signInAdmin();
+
+    const reserve = await reserveRiderSettlement({ riderId: rider.id });
+    expect(reserve.success, reserve.success ? '' : reserve.error).toBe(true);
+    if (!reserve.success) return;
+    const pending = reserve.data as { id: string };
+    const confirm = await confirmRiderSettlement({ settlementId: pending.id });
+    expect(confirm.success, confirm.success ? '' : confirm.error).toBe(true);
+    if (!confirm.success) return;
+    expectMoney((confirm.data as { debt_out: number }).debt_out, 328);
+
+    const snapshotBefore = await supabaseAdmin
+      .from('rider_settlement_requests')
+      .select('*')
+      .eq('id', pending.id)
+      .single();
+    const paymentsBefore = await supabaseAdmin
+      .from('rider_payments')
+      .select('*')
+      .eq('rider_id', rider.id);
+    expect(snapshotBefore.error).toBeNull();
+    expect(paymentsBefore.error).toBeNull();
+
+    const correction = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: 40,
+      reason: 'Earlier penalty was under-recorded',
+      referenceKind: 'settlement',
+      referenceId: pending.id,
+      requestId: requestId(),
+    });
+    expect(correction.success, correction.success ? '' : correction.error).toBe(true);
+    if (!correction.success) return;
+    expectMoney(correction.data.balance_after, 368);
+    expectMoney(correction.data.signed_amount, 40);
+    expect(correction.data.settlement_id).toBe(pending.id);
+    expectMoney((await riderRow(rider.id)).outstanding_penalty_debt, 368);
+
+    const snapshotAfter = await supabaseAdmin
+      .from('rider_settlement_requests')
+      .select('*')
+      .eq('id', pending.id)
+      .single();
+    const paymentsAfter = await supabaseAdmin
+      .from('rider_payments')
+      .select('*')
+      .eq('rider_id', rider.id);
+    expect(snapshotAfter.data).toEqual(snapshotBefore.data);
+    expect(paymentsAfter.data).toEqual(paymentsBefore.data);
+
+    const debtHistory = await history(rider.id);
+    expect(debtHistory.movements.map((m) => m.movement_type)).toEqual([
+      'correction',
+      'settlement_earnings_deduction',
+    ]);
+    expectMoney(debtHistory.movements[0].running_balance, 368);
+    expectMoney(debtHistory.movements[1].running_balance, 328);
+  });
+
+  it('negative corrections respect pending reservation and cannot reduce debt below zero', async () => {
+    const rider = await newRider();
+    await setDebt(rider.id, 928);
+    await newEarning(rider.id, 600);
+    await signInAdmin();
+
+    const reserve = await reserveRiderSettlement({ riderId: rider.id });
+    expect(reserve.success, reserve.success ? '' : reserve.error).toBe(true);
+    if (!reserve.success) return;
+    const pending = reserve.data as { id: string };
+
+    const refused = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: -400,
+      reason: 'Too large while reserved',
+      referenceKind: 'settlement',
+      referenceId: pending.id,
+      requestId: requestId(),
+    });
+    expect(refused.success).toBe(false);
+    if (!refused.success) expect(refused.error).toBe(PENDING_SETTLEMENT_ADJUSTMENT_ERROR);
+    expectMoney((await riderRow(rider.id)).outstanding_penalty_debt, 928);
+
+    const allowed = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: -328,
+      reason: 'Reduces only adjustable debt',
+      referenceKind: 'settlement',
+      referenceId: pending.id,
+      requestId: requestId(),
+    });
+    expect(allowed.success, allowed.success ? '' : allowed.error).toBe(true);
+    if (!allowed.success) return;
+    expectMoney(allowed.data.balance_after, 600);
+    expectMoney(allowed.data.debt_reserved, 600);
+    expectMoney(allowed.data.debt_adjustable, 0);
+
+    const blockedAgain = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: -0.01,
+      reason: 'Reserved debt is unavailable',
+      referenceKind: 'settlement',
+      referenceId: pending.id,
+      requestId: requestId(),
+    });
+    expect(blockedAgain.success).toBe(false);
+    if (!blockedAgain.success) expect(blockedAgain.error).toBe(PENDING_SETTLEMENT_ADJUSTMENT_ERROR);
+
+    // Positive corrections are additive and still leave the reservation intact.
+    const increase = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: 50,
+      reason: 'Additional penalty correction',
+      referenceKind: 'settlement',
+      referenceId: pending.id,
+      requestId: requestId(),
+    });
+    expect(increase.success, increase.success ? '' : increase.error).toBe(true);
+    if (increase.success) {
+      expectMoney(increase.data.balance_after, 650);
+      expectMoney(increase.data.debt_reserved, 600);
+      expectMoney(increase.data.debt_adjustable, 50);
+    }
+
+    const confirm = await confirmRiderSettlement({ settlementId: pending.id });
+    expect(confirm.success, confirm.success ? '' : confirm.error).toBe(true);
+    expectMoney((await riderRow(rider.id)).outstanding_penalty_debt, 50);
+
+    // Cannot reduce below zero after the settlement.
+    const belowZero = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: -50.01,
+      reason: 'Below zero',
+      referenceKind: 'settlement',
+      referenceId: pending.id,
+      requestId: requestId(),
+    });
+    expect(belowZero.success).toBe(false);
+    expectMoney((await riderRow(rider.id)).outstanding_penalty_debt, 50);
+  });
+
+  it('refuses corrections missing reason or reference, referencing another rider, or without owner auth', async () => {
+    const rider = await newRider();
+    const other = await newRider();
+    await setDebt(rider.id, 100);
+    await setDebt(other.id, 50);
+    await signInAdmin();
+
+    const otherRepay = await recordDebtRepayment({
+      riderId: other.id,
+      amount: 10,
+      requestId: requestId(),
+    });
+    expect(otherRepay.success, otherRepay.success ? '' : otherRepay.error).toBe(true);
+    if (!otherRepay.success) return;
+
+    const noReason = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: -10,
+      reason: '  ',
+      referenceKind: 'entry',
+      referenceId: otherRepay.data.id,
+      requestId: requestId(),
+    });
+    expect(noReason.success).toBe(false);
+    if (!noReason.success) expect(noReason.error).toMatch(/reason/i);
+
+    const noReference = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: -10,
+      reason: 'Missing reference',
+      referenceKind: '' as 'entry',
+      referenceId: '',
+      requestId: requestId(),
+    });
+    expect(noReference.success).toBe(false);
+
+    const otherRiderReference = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: -10,
+      reason: 'Wrong rider reference',
+      referenceKind: 'entry',
+      referenceId: otherRepay.data.id,
+      requestId: requestId(),
+    });
+    expect(otherRiderReference.success).toBe(false);
+    if (!otherRiderReference.success) expect(otherRiderReference.error).toMatch(/not found for this rider/i);
+
+    const zero = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: 0,
+      reason: 'Zero correction',
+      referenceKind: 'entry',
+      referenceId: otherRepay.data.id,
+      requestId: requestId(),
+    });
+    expect(zero.success).toBe(false);
+
+    // Unauthenticated and rider sessions are refused.
+    const entry = await recordDebtRepayment({ riderId: rider.id, amount: 10, requestId: requestId() });
+    expect(entry.success, entry.success ? '' : entry.error).toBe(true);
+    if (!entry.success) return;
+    const token = await mintRiderToken(rider);
+    integrationRequest.reset();
+    integrationRequest.setCookie('rider_session', token);
+    const riderPost = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: 5,
+      reason: 'Rider cannot post',
+      referenceKind: 'entry',
+      referenceId: entry.data.id,
+      requestId: requestId(),
+    });
+    expect(riderPost.success).toBe(false);
+
+    integrationRequest.reset();
+    const unauth = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: 5,
+      reason: 'No auth',
+      referenceKind: 'entry',
+      referenceId: entry.data.id,
+      requestId: requestId(),
+    });
+    expect(unauth.success).toBe(false);
+
+    expectMoney((await riderRow(rider.id)).outstanding_penalty_debt, 90);
+    expect((await debtRows(rider.id)).filter((r) => r.movement_type === 'correction')).toHaveLength(0);
+  });
+
+  it('deduplicates correction retries and serializes concurrent corrections on the rider balance', async () => {
+    const rider = await newRider();
+    await setDebt(rider.id, 100);
+    await signInAdmin();
+
+    const repay = await recordDebtRepayment({ riderId: rider.id, amount: 10, requestId: requestId() });
+    expect(repay.success, repay.success ? '' : repay.error).toBe(true);
+    if (!repay.success) return;
+    // Debt is now 90.
+
+    const correctionRequestId = requestId();
+    const first = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: 10,
+      reason: 'Restore under-recorded debt',
+      referenceKind: 'entry',
+      referenceId: repay.data.id,
+      requestId: correctionRequestId,
+    });
+    expect(first.success, first.success ? '' : first.error).toBe(true);
+    if (!first.success) return;
+    expect(first.data.duplicate).toBe(false);
+
+    const retry = await recordDebtCorrection({
+      riderId: rider.id,
+      amount: 10,
+      reason: 'Restore under-recorded debt',
+      referenceKind: 'entry',
+      referenceId: repay.data.id,
+      requestId: correctionRequestId,
+    });
+    expect(retry.success, retry.success ? '' : retry.error).toBe(true);
+    if (retry.success) {
+      expect(retry.data.duplicate).toBe(true);
+      expect(retry.data.id).toBe(first.data.id);
+    }
+    expectMoney((await riderRow(rider.id)).outstanding_penalty_debt, 100);
+    expect((await debtRows(rider.id)).filter((r) => r.movement_type === 'correction')).toHaveLength(1);
+
+    // Two simultaneous −60 corrections against ₹100: one succeeds (leaving 40),
+    // the other is refused because it would exceed the remaining balance.
+    const results = await Promise.all([
+      recordDebtCorrection({
+        riderId: rider.id,
+        amount: -60,
+        reason: 'Concurrent one',
+        referenceKind: 'entry',
+        referenceId: repay.data.id,
+        requestId: requestId(),
+      }),
+      recordDebtCorrection({
+        riderId: rider.id,
+        amount: -60,
+        reason: 'Concurrent two',
+        referenceKind: 'entry',
+        referenceId: repay.data.id,
+        requestId: requestId(),
+      }),
+    ]);
+    expect(results.filter((r) => r.success)).toHaveLength(1);
+    expect(results.filter((r) => !r.success)).toHaveLength(1);
+    expectMoney((await riderRow(rider.id)).outstanding_penalty_debt, 40);
+    expect((await debtRows(rider.id)).filter((r) => r.movement_type === 'correction')).toHaveLength(2);
   });
 });
