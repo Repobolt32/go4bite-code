@@ -55,12 +55,13 @@ at most two orders.
 Second-order offers are non-reserving. Ignoring an offer leaves the candidate
 available to other eligible riders. Declining suppresses that candidate for the
 rest of the rider's current active-order trip, using the existing rejection
-persistence; no new settings or tables are added.
+persistence; declining adds no new storage (the owner batching switch is
+covered in D3).
 
-### D3 — Route compatibility and fixed limits
+### D3 — Route compatibility, fixed limits, and the owner switch
 
-Compatibility is evaluated on the server with fixed constants, not owner
-settings or settings UI:
+Compatibility is evaluated on the server with compatibility constants that stay
+fixed server-side, not owner settings or settings UI:
 
 - maximum two orders per automatic batch;
 - maximum five minutes of travel between the two customers;
@@ -91,6 +92,36 @@ skipped and both orders remain normal independent deliveries.
 The best eligible sequence is chosen deterministically (minimizing added delay
 and preserving deadline slack) and is used consistently for the offer, the
 accepted stop order, pricing, and navigation.
+
+One explicit exception to "not owner settings" is permitted by Spec #226: a
+single default-on, reversible owner enable/disable switch for automatic
+batching (`app_settings.batching_enabled`, stored on the `'global'` settings
+row, boolean not null default true). The switch is not a compatibility constant
+and changes none of the fixed limits above. When it is off, no new second-order
+offer is generated and second-order acceptance is refused before any write;
+idle-rider first-order dispatch is unchanged, and trips already batched
+continue to completion. When it is on, the fixed rules above apply unchanged.
+A missing settings row or null flag is treated as enabled. Offer polling reads
+the switch fresh on every poll; both standalone second-order acceptance
+contracts (`accept_second_order_batch_v2` and
+`accept_second_order_batch_v2_core` behind v3) check it under the existing
+`app_settings` share lock; and the database active-order cap allows two active
+orders when on but one when off. The separate `delivery_enabled` restaurant
+delivery toggle remains independent and is not a batching switch.
+
+Spec #225's restaurant batch hold builds on this gate: its
+automatic-batching-enabled rule requires the switch for new second-order
+offers and hold acceptance under the same settings lock, while live holds
+existing when the switch changes resolve naturally.
+
+The active-order cap trigger runs only on assignment transitions (INSERT with
+a rider ID or UPDATE that changes rider_id to non-null); status-only updates
+skip it, so grandfathered pairs can still be delivered or cancelled. Two
+residuals are accepted: a non-assignment update that reactivated a terminal
+order would bypass the cap (no current application path does this), and a
+superseded `join_batch_held_pair` second update is not an assignment transition
+but cannot create a new pair because the rider must already hold exactly two
+active orders.
 
 ### D4 — Offer presentation and quoted payout
 
