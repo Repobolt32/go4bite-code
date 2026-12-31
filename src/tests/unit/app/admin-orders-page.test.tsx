@@ -66,7 +66,7 @@ function createDeferred<T>() {
 function createQueryRecorder(result: QueryResult | Promise<QueryResult>): QueryRecorder {
   const calls: QueryCall[] = [];
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'in', 'is', 'or', 'order', 'limit', 'single']) {
+  for (const method of ['select', 'eq', 'in', 'is', 'gt', 'or', 'order', 'limit', 'single']) {
     builder[method] = (...args: unknown[]) => {
       calls.push([method, ...args]);
       return builder;
@@ -269,7 +269,9 @@ describe('/admin/orders page data loader', () => {
       const result =
         table === 'orders'
           ? { data: rows, error: null }
-          : { data: { delivery_enabled: false }, error: null };
+          : table === 'batch_holds'
+            ? { data: [], error: null }
+            : { data: { delivery_enabled: false }, error: null };
       const query = createQueryRecorder(result);
       queries.set(table, query);
       return query.builder;
@@ -288,9 +290,9 @@ describe('/admin/orders page data loader', () => {
     const preparingOrder = props.initialOrders.find((order) => order.id === 'ord-preparing');
     expect(preparingOrder?.items).toEqual([{ name: 'Dosa', quantity: 2, price: 80 }]);
 
-    expect(mocks.from).toHaveBeenCalledTimes(2);
+    expect(mocks.from).toHaveBeenCalledTimes(3);
     expect(new Set(mocks.from.mock.calls.map((call) => call[0]))).toEqual(
-      new Set(['orders', 'app_settings']),
+      new Set(['orders', 'app_settings', 'batch_holds']),
     );
 
     const ordersQuery = queries.get('orders');
