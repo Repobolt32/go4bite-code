@@ -111,10 +111,17 @@ export async function getRiderSettlementOverview() {
       pendingById.set(snapshot.id, snapshot);
     }
   }
-  const enriched = rows.map((row) => ({
-    ...row,
-    pending: row.pending_settlement_id ? pendingById.get(row.pending_settlement_id) ?? null : null,
-  }));
+  const enriched = rows.map((row) => {
+    const pending = row.pending_settlement_id ? pendingById.get(row.pending_settlement_id) ?? null : null;
+    const debtReserved = pending ? Number(pending.debt_reserved ?? pending.debt_recovered ?? 0) : 0;
+    const debtOutstanding = Number(row.debt_outstanding ?? 0);
+    return {
+      ...row,
+      pending,
+      debt_reserved: debtReserved,
+      debt_adjustable: Math.max(0, Math.round((debtOutstanding - debtReserved) * 100) / 100),
+    };
+  });
   return { success: true, data: enriched };
 }
 

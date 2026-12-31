@@ -33,6 +33,7 @@ export interface SettlementRequestSnapshot {
   penalties_total: number;
   debt_in: number;
   debt_recovered: number;
+  debt_reserved?: number;
   debt_out: number;
   cash_amount: number;
   notes: string | null;
@@ -57,6 +58,8 @@ export interface RiderSettlementPosition {
   };
   unapplied_penalties: number;
   debt_outstanding: number;
+  debt_reserved?: number;
+  debt_adjustable?: number;
   cash_payable: number;
   pending: SettlementRequestSnapshot | null;
   last_payment: {
@@ -133,6 +136,8 @@ export interface OwnerSettlementRow {
   held_earnings: number;
   unapplied_penalties: number;
   debt_outstanding: number;
+  debt_reserved?: number;
+  debt_adjustable?: number;
   cash_payable: number;
   can_reserve: boolean;
   pending_settlement_id: string | null;

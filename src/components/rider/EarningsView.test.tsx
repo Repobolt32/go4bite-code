@@ -1325,4 +1325,181 @@ describe('EarningsView', () => {
     expect(within(card).getByTestId('final-payable')).toHaveTextContent('₹64');
     expect(card.textContent).not.toMatch(/\b(base pay|return pay|peak pay|bonus|peak window|rate)\b/i);
   });
+
+  it('shows the shared debt balance, reserved/adjustable debt, and read-only movement history', async () => {
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
+      success: true,
+      data: {
+        ...baseData,
+        outstandingPenaltyDebt: 328,
+        debtHistory: {
+          rider_id: 'rider-1',
+          balance: 328,
+          debt_outstanding: 328,
+          debt_reserved: 0,
+          debt_adjustable: 328,
+          total: 3,
+          movements: [
+            {
+              id: 'm1',
+              rider_id: 'rider-1',
+              movement_type: 'waiver',
+              amount: 228,
+              signed_amount: -228,
+              debt_delta: -228,
+              reason: 'Goodwill',
+              reference: null,
+              reference_kind: null,
+              reference_id: null,
+              settlement_id: null,
+              original_entry_id: null,
+              recorded_by_role: 'owner',
+              recorded_at: '2026-12-31T10:00:00.000Z',
+              client_request_id: null,
+              balance_after: 0,
+              running_balance: 0,
+            },
+            {
+              id: 'm2',
+              rider_id: 'rider-1',
+              movement_type: 'repayment',
+              amount: 100,
+              signed_amount: -100,
+              debt_delta: -100,
+              reason: 'Cash received',
+              reference: null,
+              reference_kind: null,
+              reference_id: null,
+              settlement_id: null,
+              original_entry_id: null,
+              recorded_by_role: 'owner',
+              recorded_at: '2026-12-30T10:00:00.000Z',
+              client_request_id: null,
+              balance_after: 228,
+              running_balance: 228,
+            },
+            {
+              id: 'm3',
+              rider_id: 'rider-1',
+              movement_type: 'settlement_earnings_deduction',
+              amount: 600,
+              signed_amount: -600,
+              debt_delta: -600,
+              reason: 'Settlement earnings deduction',
+              reference: null,
+              reference_kind: null,
+              reference_id: null,
+              settlement_id: 'settlement-1',
+              original_entry_id: null,
+              recorded_by_role: 'owner',
+              recorded_at: '2026-12-29T10:00:00.000Z',
+              client_request_id: null,
+              balance_after: 328,
+              running_balance: 328,
+            },
+          ],
+          references: [],
+        },
+      },
+    }));
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+
+    const card = screen.getByTestId('payout-card');
+    expect(within(card).getByTestId('payout-debt-absorbed')).toHaveTextContent('₹328');
+    expect(within(card).getByTestId('payout-debt-reserved')).toHaveTextContent('₹0.00');
+    expect(within(card).getByTestId('payout-debt-adjustable')).toHaveTextContent('₹328.00');
+    expect(within(card).getByTestId('debt-history')).toBeInTheDocument();
+    expect(within(card).getByTestId('debt-history-balance')).toHaveTextContent('₹328.00');
+    expect(within(card).getByTestId('debt-movement-waiver')).toHaveTextContent('Waiver');
+    expect(within(card).getByTestId('debt-movement-waiver')).toHaveTextContent('Balance ₹0.00');
+    expect(within(card).getByTestId('debt-movement-repayment')).toHaveTextContent('Repayment');
+    expect(within(card).getByTestId('debt-movement-repayment')).toHaveTextContent('Balance ₹228.00');
+    expect(within(card).getByTestId('debt-movement-settlement_earnings_deduction')).toHaveTextContent(
+      'Settlement earnings deduction',
+    );
+    expect(within(card).getByTestId('debt-movement-settlement_earnings_deduction')).toHaveTextContent(
+      'Balance ₹328.00',
+    );
+    // Rider surface is read-only: no adjustment controls.
+    expect(within(card).queryByTestId('debt-submit')).not.toBeInTheDocument();
+    expect(within(card).queryByTestId('debt-action-repayment')).not.toBeInTheDocument();
+  });
+
+  it('shows a correction distinctly and linked to its original entry in rider debt history', async () => {
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({
+      success: true,
+      data: {
+        ...baseData,
+        outstandingPenaltyDebt: 60,
+        debtHistory: {
+          rider_id: 'rider-1',
+          balance: 60,
+          debt_outstanding: 60,
+          debt_reserved: 0,
+          debt_adjustable: 60,
+          total: 2,
+          movements: [
+            {
+              id: 'm-corr',
+              rider_id: 'rider-1',
+              movement_type: 'correction',
+              amount: -40,
+              signed_amount: -40,
+              debt_delta: -40,
+              reason: 'Receipt was adjusted',
+              reference: null,
+              reference_kind: 'entry',
+              reference_id: 'm2',
+              settlement_id: null,
+              original_entry_id: 'm2',
+              recorded_by_role: 'owner',
+              recorded_at: '2026-12-31T11:00:00.000Z',
+              client_request_id: null,
+              balance_after: 60,
+              running_balance: 60,
+            },
+            {
+              id: 'm2',
+              rider_id: 'rider-1',
+              movement_type: 'repayment',
+              amount: 100,
+              signed_amount: -100,
+              debt_delta: -100,
+              reason: 'Cash received',
+              reference: null,
+              reference_kind: null,
+              reference_id: null,
+              settlement_id: null,
+              original_entry_id: null,
+              recorded_by_role: 'owner',
+              recorded_at: '2026-12-31T09:00:00.000Z',
+              client_request_id: null,
+              balance_after: 100,
+              running_balance: 100,
+            },
+          ],
+          references: [
+            {
+              kind: 'entry',
+              id: 'm2',
+              label: 'repayment',
+              amount: 100,
+              at: '2026-12-31T09:00:00.000Z',
+              movement_type: 'repayment',
+            },
+          ],
+        },
+      },
+    }));
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+
+    const correction = screen.getByTestId('debt-movement-correction');
+    expect(correction).toHaveTextContent('Correction');
+    expect(correction).toHaveTextContent('Receipt was adjusted');
+    expect(correction).toHaveTextContent('Balance ₹60.00');
+    expect(correction).toHaveTextContent('Corrects Repayment ₹100.00');
+    expect(screen.getByTestId('debt-movement-repayment')).toHaveTextContent('Balance ₹100.00');
+  });
 });

@@ -146,6 +146,8 @@ const files = [
   'supabase/migrations/20261231020200_delivery_db_location.sql',
   'supabase/migrations/20261231020300_customer_unavailable_fixes.sql',
   'supabase/migrations/20261231020400_customer_unavailable_call_attempt_fix.sql',
+  'supabase/migrations/20261231030000_debt_adjustments.sql',
+  'supabase/migrations/20261231030100_debt_adjustment_limits.sql',
   'supabase/migrations/20261231040000_restaurant_batch_holds.sql',
   'supabase/migrations/20261231040100_restaurant_batch_holds_fixes.sql',
   'supabase/migrations/20261231040200_restaurant_batch_holds_trigger_fix.sql',

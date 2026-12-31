@@ -44,6 +44,7 @@ export async function deleteLedgerRowsForRider(riderId: string): Promise<void> {
       [riderId],
     );
     await client.query('DELETE FROM public.rider_payments WHERE rider_id = $1', [riderId]);
+    await client.query('DELETE FROM public.rider_debt_movements WHERE rider_id = $1', [riderId]);
     await client.query('DELETE FROM public.rider_settlement_requests WHERE rider_id = $1', [riderId]);
     await client.query('DELETE FROM public.rider_earnings WHERE rider_id = $1', [riderId]);
   });
