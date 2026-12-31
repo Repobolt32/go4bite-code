@@ -33,6 +33,14 @@ const distanceMocks = vi.hoisted(() => ({
 
 const writeMocks = vi.hoisted(() => ({ recordRiderLocation: vi.fn() }));
 
+const batchingMocks = vi.hoisted(() => ({ isAutomaticBatchingEnabled: vi.fn() }));
+
+vi.mock('@/lib/batchingConfig', () => ({
+  isAutomaticBatchingEnabled: batchingMocks.isAutomaticBatchingEnabled,
+  batchingEnabledFromRow: (row: { batching_enabled?: unknown } | null) =>
+    typeof row?.batching_enabled === 'boolean' ? row.batching_enabled : true,
+}));
+
 vi.mock('@/lib/riderLocationWrite', () => ({
   recordRiderLocation: writeMocks.recordRiderLocation,
 }));
@@ -208,6 +216,8 @@ describe('riderActions', () => {
     authMocks.verifyRiderSession.mockReset();
     writeMocks.recordRiderLocation.mockReset();
     writeMocks.recordRiderLocation.mockResolvedValue({ success: true });
+    batchingMocks.isAutomaticBatchingEnabled.mockReset();
+    batchingMocks.isAutomaticBatchingEnabled.mockResolvedValue(true);
 
     // Default: admin session valid
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
@@ -572,6 +582,37 @@ describe('riderActions', () => {
 
       expect(result.success).toBe(false);
       expect(result.error).toContain('already has 2 active orders');
+    });
+
+    it('surfaces the switch-off one-active DB cap raise when the JS count raced past', async () => {
+      const mockOrder = { distance_km: 2, duration_seconds: null, lat: null, lng: null, rider_earning: 40 };
+      const mockRider = { phone: '8888888888' };
+
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: null, error: null }) }) }) }) })
+        .mockReturnValueOnce({
+          update: () => ({
+            eq: () => ({
+              is: () => ({
+                is: () => ({
+                  is: () => ({
+                    in: () => ({
+                      select: () => Promise.resolve({ data: null, error: { message: `Rider ${VALID_RIDER_ID} already has 1 active order (automatic batching is off)` } }),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        });
+
+      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('already has 1 active order');
     });
 
     it('should reject when the session token is empty', async () => {
@@ -1160,7 +1201,7 @@ describe('riderActions', () => {
       const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe('You already have an active order. Accept a second-order offer or complete it first.');
+      expect(result.error).toBe('Complete your active order first.');
       expect(mocks.mockFrom).toHaveBeenCalledTimes(4);
       expect(distanceMocks.getGoogleMapsTripRouteData).not.toHaveBeenCalled();
       expect(distanceMocks.getGoogleMapsRouteData).not.toHaveBeenCalled();
@@ -1179,7 +1220,7 @@ describe('riderActions', () => {
       const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe('You already have an active order. Accept a second-order offer or complete it first.');
+      expect(result.error).toBe('Complete your active order first.');
       expect(distanceMocks.getGoogleMapsTripRouteData).not.toHaveBeenCalled();
     });
 
@@ -3216,6 +3257,66 @@ describe('riderActions', () => {
     });
   });
 
+    it('batching off: idle rider still receives first-order offers', async () => {
+      batchingMocks.isAutomaticBatchingEnabled.mockResolvedValue(false);
+      const candidates = [
+        { id: '77777777-7777-7777-7777-777777777777', order_status: 'ready', rider_id: null, lat: 24.79, lng: 85.01, distance_km: 2, prep_deadline: null, created_at: new Date().toISOString() },
+      ];
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) })
+        .mockReturnValueOnce(mockCandidateQuery(candidates))
+        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+
+      const result = await getOffersForRider('valid_token');
+
+      expect(result.success).toBe(true);
+      expect(result.data).toHaveLength(1);
+      expect(result.secondOrderOffer ?? null).toBeNull();
+      expect(batchingMocks.isAutomaticBatchingEnabled).toHaveBeenCalled();
+    });
+
+    it('batching off: one active ready order receives no offers and no second-order offer', async () => {
+      batchingMocks.isAutomaticBatchingEnabled.mockResolvedValue(false);
+      const active = [{
+        id: 'aaaaaaaa-0000-0000-0000-000000000001', order_status: 'ready', rider_id: VALID_RIDER_ID,
+        restaurant_id: 'rest-1', batch_id: null, lat: 24.793, lng: 85.02, distance_km: 1.0,
+        duration_seconds: 180, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(),
+      }];
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, current_location: { lat: 24.79, lng: 85.01 }, location_updated_at: new Date().toISOString() }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) });
+
+      const result = await getOffersForRider('valid_token');
+
+      expect(result.success).toBe(true);
+      expect(result.data).toEqual([]);
+      expect(result.secondOrderOffer ?? null).toBeNull();
+      expect(mocks.mockFrom).toHaveBeenCalledTimes(2);
+    });
+
+    it('reads the batching switch fresh on every poll', async () => {
+      batchingMocks.isAutomaticBatchingEnabled.mockResolvedValueOnce(false);
+      const active = [{
+        id: 'aaaaaaaa-0000-0000-0000-000000000001', order_status: 'ready', rider_id: VALID_RIDER_ID,
+        restaurant_id: 'rest-1', batch_id: null, lat: 24.793, lng: 85.02, distance_km: 1.0,
+        duration_seconds: 180, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(),
+      }];
+      const program = () => {
+        mocks.mockFrom
+          .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true }, error: null }) }) }) })
+          .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) });
+      };
+      program();
+      const off = await getOffersForRider('valid_token');
+      expect(off.secondOrderOffer ?? null).toBeNull();
+      expect(batchingMocks.isAutomaticBatchingEnabled).toHaveBeenCalledTimes(1);
+      program();
+      const on = await getOffersForRider('valid_token');
+      expect(on.secondOrderOffer ?? null).toBeNull();
+      expect(batchingMocks.isAutomaticBatchingEnabled).toHaveBeenCalledTimes(2);
+    });
+
   // ─── acceptSecondOrderOffer ────────────────────────────────────
   describe('acceptSecondOrderOffer', () => {
     const ACTIVE_ID = 'aaaaaaaa-0000-0000-0000-000000000001';
@@ -3340,6 +3441,50 @@ describe('riderActions', () => {
       expect(distanceMocks.getGoogleMapsRouteData).not.toHaveBeenCalled();
       expect(distanceMocks.getGoogleMapsTripRouteData).not.toHaveBeenCalled();
       expect(distanceMocks.getGoogleMapsRouteMatrixData).not.toHaveBeenCalled();
+    });
+
+    it('fast-fails with stale/refresh outcome when automatic batching is off', async () => {
+      programGetOffers();
+      const offer = (await getOffersForRider('valid_token')).secondOrderOffer!;
+      expect(offer).not.toBeNull();
+
+      batchingMocks.isAutomaticBatchingEnabled.mockResolvedValue(false);
+      mocks.mockFrom.mockReset();
+      mocks.mockRpc.mockReset();
+
+      const result = await acceptSecondOrderOffer('valid_token', VALID_RIDER_ID, offer);
+      expect(result.success).toBe(false);
+      expect(result.code).toBe('STALE_OFFER');
+      expect(result.reason).toBe('batching_disabled');
+      expect(result.refresh).toBe(true);
+      expect(result.error).toMatch(/no longer available/i);
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('maps the database batching_disabled refusal to stale/refresh instead of a generic conflict', async () => {
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce(FULL_PAYOUT_CONFIG);
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce(FULL_PAYOUT_CONFIG);
+      const dbNowIso = new Date().toISOString();
+      mocks.mockRpc.mockImplementation(async (fn: string) => {
+        if (fn === 'db_now') return { data: dbNowIso, error: null };
+        if (fn === 'accept_second_order_batch_v2') {
+          return { data: [{ accepted: false, reason: 'batching_disabled' }], error: null };
+        }
+        return { error: null };
+      });
+      programGetOffers();
+      const offer = (await getOffersForRider('valid_token')).secondOrderOffer!;
+      expect(offer).not.toBeNull();
+
+      programAccept();
+      const result = await acceptSecondOrderOffer('valid_token', VALID_RIDER_ID, offer);
+
+      expect(result.success).toBe(false);
+      expect(result.code).toBe('STALE_OFFER');
+      expect(result.reason).toBe('batching_disabled');
+      expect(result.refresh).toBe(true);
+      expect(result.error).toMatch(/no longer available/i);
     });
 
     it('rejects an invalid payload before touching the database', async () => {

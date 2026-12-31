@@ -53,6 +53,7 @@ export async function updateAppSettings(updates: {
   peak_pay_start?: string | null;
   peak_pay_end?: string | null;
   peak_pay_amount?: number;
+  batching_enabled?: boolean;
 }) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
@@ -88,6 +89,9 @@ export async function updateAppSettings(updates: {
   if (updates.return_pay_enabled !== undefined && typeof updates.return_pay_enabled !== 'boolean') {
     return { success: false, error: 'Return pay toggle must be enabled or disabled.' };
   }
+  if (updates.batching_enabled !== undefined && typeof updates.batching_enabled !== 'boolean') {
+    return { success: false, error: 'Automatic batching toggle must be enabled or disabled.' };
+  }
   if (updates.return_pay_per_km !== undefined) {
     const returnPayError = validateReturnPayConfig({
       returnPayEnabled: updates.return_pay_enabled ?? false,
@@ -116,14 +120,19 @@ export async function updateAppSettings(updates: {
     if (updates.peak_pay_end !== undefined) dbUpdates.peak_pay_end = normalizedEnd;
   }
 
-  const { error } = await supabaseAdmin
+  const { data: updatedRows, error } = await supabaseAdmin
     .from('app_settings')
     .update(dbUpdates)
-    .eq('id', 'global');
+    .eq('id', 'global')
+    .select('id');
 
   if (error) {
     logger.error('Failed to update app settings:', error);
     return { success: false, error: error.message };
+  }
+  if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+    logger.error('Failed to update app settings: global settings row is missing.');
+    return { success: false, error: 'Could not save settings: the global settings row is missing.' };
   }
 
   revalidatePath('/admin/settings');

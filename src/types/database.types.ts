@@ -213,6 +213,7 @@ export type Database = {
       }
       app_settings: {
         Row: {
+          batching_enabled: boolean
           delivery_enabled: boolean | null
           delivery_fee_after_5_base: string
           delivery_fee_after_5_per_km: string
@@ -240,6 +241,7 @@ export type Database = {
           updated_at: string | null
         }
         Insert: {
+          batching_enabled?: boolean
           delivery_enabled?: boolean | null
           delivery_fee_after_5_base?: string
           delivery_fee_after_5_per_km?: string
@@ -267,6 +269,7 @@ export type Database = {
           updated_at?: string | null
         }
         Update: {
+          batching_enabled?: boolean
           delivery_enabled?: boolean | null
           delivery_fee_after_5_base?: string
           delivery_fee_after_5_per_km?: string

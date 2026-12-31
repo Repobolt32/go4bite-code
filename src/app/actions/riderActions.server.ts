@@ -40,6 +40,7 @@ import {
   type SecondOrderOrderRow,
 } from '@/lib/secondOrderOffer';
 import { isOrderStale } from '@/lib/orderStaleness';
+import { isAutomaticBatchingEnabled } from '@/lib/batchingConfig';
 import {
   isInvalidPrePickupBatch,
   payoutSnapshotArgs,
@@ -462,7 +463,7 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     // silently accepts a second active order.
     return {
       success: false,
-      error: 'You already have an active order. Accept a second-order offer or complete it first.',
+      error: 'Complete your active order first.',
     };
   }
 
@@ -1360,6 +1361,8 @@ export async function getOffersForRider(
       return { success: true, data: [], secondOrderOffer: null };
     }
 
+    const batchingEnabled = await isAutomaticBatchingEnabled();
+
     const { data: activeOrders, error: activeErr } = await supabaseAdmin
       .from('orders')
       .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, pickup_issue_at, food_ready_at')
@@ -1375,6 +1378,10 @@ export async function getOffersForRider(
     const active = ((activeOrders as unknown as SecondOrderOrderRow[] | null) || []);
 
     if (active.length >= 2) {
+      return { success: true, data: [], secondOrderOffer: null };
+    }
+
+    if (active.length === 1 && !batchingEnabled) {
       return { success: true, data: [], secondOrderOffer: null };
     }
 
@@ -1664,6 +1671,8 @@ function staleOfferResult(error = 'This offer is no longer available. Refreshing
 
 function mapRpcRefusal(reason: string | null | undefined): AcceptSecondOrderOfferResult {
   switch (reason) {
+    case 'batching_disabled':
+      return { ...staleOfferResult(), reason: 'batching_disabled' };
     case 'stale_active':
     case 'stale_location':
     case 'stale_offer':
@@ -1757,6 +1766,10 @@ export async function acceptSecondOrderOffer(
   }
   if (!session.session || session.session.id !== riderId) {
     return { success: false, code: 'INVALID_REQUEST', refresh: false, error: 'Unauthorized: rider session does not match' };
+  }
+
+  if (!(await isAutomaticBatchingEnabled())) {
+    return { ...staleOfferResult(), reason: 'batching_disabled' };
   }
 
   try {
