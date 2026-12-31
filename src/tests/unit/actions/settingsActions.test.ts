@@ -106,21 +106,21 @@ describe('settingsActions', () => {
 
     it('should update delivery radius with valid admin session', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [{ id: 'global' }], error: null }) });
       const result = await updateAppSettings({ max_delivery_radius: 20 });
       expect(result.success).toBe(true);
     });
 
     it('should toggle delivery enabled', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [{ id: 'global' }], error: null }) });
       const result = await updateAppSettings({ delivery_enabled: false });
       expect(result.success).toBe(true);
     });
 
     it('should return error on DB failure', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: { message: 'DB error' } }));
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: null, error: { message: 'DB error' } }) });
       const result = await updateAppSettings({ max_delivery_radius: 20 });
       expect(result.success).toBe(false);
       expect(result.error).toBe('DB error');
@@ -128,7 +128,7 @@ describe('settingsActions', () => {
 
     it('should set updated_at timestamp', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [{ id: 'global' }], error: null }) });
       await updateAppSettings({ max_delivery_radius: 15 });
       const updateData = mocks.mockUpdate.mock.calls[0][0];
       expect(updateData.updated_at).toBeDefined();
@@ -142,7 +142,7 @@ describe('settingsActions', () => {
 
     it('saves the unified delivery rate pair together', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [{ id: 'global' }], error: null }) });
       const result = await updateAppSettings({
         delivery_flat_upto_2_km: 25,
         delivery_per_km_above_2: 15,
@@ -175,7 +175,7 @@ describe('settingsActions', () => {
 
     it('accepts the 2 * rate === flat boundary for the customer delivery charge pair', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [{ id: 'global' }], error: null }) });
       const result = await updateAppSettings({
         delivery_flat_upto_2_km: 20,
         delivery_per_km_above_2: 10,
@@ -189,7 +189,7 @@ describe('settingsActions', () => {
 
     it('saves return_pay_enabled and return_pay_per_km and revalidates cache tags and paths', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [{ id: 'global' }], error: null }) });
       const result = await updateAppSettings({
         return_pay_enabled: true,
         return_pay_per_km: 5,
@@ -229,7 +229,7 @@ describe('settingsActions', () => {
 
     it('saves valid peak pay settings and revalidates tags and paths', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [{ id: 'global' }], error: null }) });
       const result = await updateAppSettings({
         peak_pay_enabled: true,
         peak_pay_start: '19:00',
@@ -250,7 +250,7 @@ describe('settingsActions', () => {
 
     it('saves customer delivery charge and rider base pairs independently with return/peak fields', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [{ id: 'global' }], error: null }) });
       const result = await updateAppSettings({
         delivery_flat_upto_2_km: 30,
         delivery_per_km_above_2: 20,
@@ -282,7 +282,7 @@ describe('settingsActions', () => {
 
     it('saves a rider-base-only update without touching the customer pair', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [{ id: 'global' }], error: null }) });
       const result = await updateAppSettings({
         rider_base_flat_upto_2_km: 28,
         rider_base_per_km_above_2: 16,
@@ -299,7 +299,7 @@ describe('settingsActions', () => {
 
     it('saves a customer-only update without touching the rider base pair', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [{ id: 'global' }], error: null }) });
       const result = await updateAppSettings({
         delivery_flat_upto_2_km: 24,
         delivery_per_km_above_2: 13,
@@ -394,7 +394,7 @@ describe('settingsActions', () => {
 
     it('revalidates delivery-fee and settings cache tags immediately after saving both pairs', async () => {
       vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [{ id: 'global' }], error: null }) });
       const result = await updateAppSettings({
         delivery_flat_upto_2_km: 30,
         delivery_per_km_above_2: 20,
@@ -427,6 +427,45 @@ describe('settingsActions', () => {
         expect(result.error).toBeTruthy();
       }
       expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('saves batching_enabled false and true on the global row with updated_at and revalidates', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      for (const value of [false, true]) {
+        vi.clearAllMocks();
+        vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+        mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [{ id: 'global' }], error: null }) });
+        const result = await updateAppSettings({ batching_enabled: value });
+        expect(result.success, result.error).toBe(true);
+        expect(mocks.mockUpdate.mock.calls[0][0]).toMatchObject({ batching_enabled: value });
+        expect(mocks.mockUpdate.mock.calls[0][0].updated_at).toBeDefined();
+        expect(mocks.mockEq).toHaveBeenCalledWith('id', 'global');
+        expect(revalidateTag).toHaveBeenCalledWith('settings', { expire: 0 });
+        expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
+        expect(revalidatePath).toHaveBeenCalledWith('/admin/orders');
+      }
+    });
+
+    it('rejects non-boolean batching_enabled values before any DB write', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      for (const bad of ['false', 0, null, [], {}]) {
+        const result = await updateAppSettings({
+          batching_enabled: bad as unknown as boolean,
+        });
+        expect(result.success).toBe(false);
+        expect(result.error).toMatch(/automatic batching/i);
+      }
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('reports a save failure when the global settings row was not updated', async () => {
+      vi.mocked(verifyAdminSession).mockResolvedValue({ success: true });
+      mocks.mockEq.mockReturnValue({ select: () => Promise.resolve({ data: [], error: null }) });
+      const result = await updateAppSettings({ batching_enabled: false });
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/global settings row/i);
+      expect(revalidateTag).not.toHaveBeenCalled();
+      expect(revalidatePath).not.toHaveBeenCalled();
     });
   });
 });

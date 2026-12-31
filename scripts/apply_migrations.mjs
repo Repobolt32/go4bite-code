@@ -138,6 +138,7 @@ const files = [
   'supabase/migrations/20261229000000_review_214_215_hardening.sql',
   'supabase/migrations/20261230000000_rider_settlement_ledger.sql',
   'supabase/migrations/20261230000001_rider_settlement_cutover.sql',
+  'supabase/migrations/20261231000000_automatic_batching_switch.sql',
   // Destructive contract migration (Spec #208 ticket #216), always listed
   // last. Requires APPLY_DESTRUCTIVE_MIGRATIONS=1 in addition to the runbook
   // approval gates; skipped with a warning otherwise.

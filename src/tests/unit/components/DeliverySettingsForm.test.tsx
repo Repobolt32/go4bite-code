@@ -170,6 +170,7 @@ describe('DeliverySettingsForm', () => {
         peak_pay_start: null,
         peak_pay_end: null,
         peak_pay_amount: 0,
+        batching_enabled: true,
       }),
     );
   });
@@ -274,6 +275,7 @@ describe('DeliverySettingsForm', () => {
       peak_pay_start: null,
       peak_pay_end: null,
       peak_pay_amount: 0,
+      batching_enabled: true,
     }));
     expect(mocks.updateOperatingHours).toHaveBeenCalledWith('09:00', '22:00');
     expect(mocks.push).toHaveBeenCalledWith(expect.stringMatching(/saved/i), 'success');
@@ -323,6 +325,7 @@ describe('DeliverySettingsForm', () => {
         peak_pay_start: null,
         peak_pay_end: null,
         peak_pay_amount: 0,
+        batching_enabled: true,
       }),
     );
   });
@@ -360,6 +363,7 @@ describe('DeliverySettingsForm', () => {
         peak_pay_start: '19:00',
         peak_pay_end: '22:00',
         peak_pay_amount: 15,
+        batching_enabled: true,
       }),
     );
   });
@@ -425,6 +429,71 @@ describe('DeliverySettingsForm', () => {
     const form = save.closest('form');
     if (form) fireEvent.submit(form);
     expect(mocks.updateAppSettings).not.toHaveBeenCalled();
+    expect(mocks.updateOperatingHours).not.toHaveBeenCalled();
+  });
+
+  it('loads the Automatic batching switch, renders helper copy, and saves off/on with the rest of the form', async () => {
+    mocks.getAppSettings.mockResolvedValue({
+      success: true,
+      data: {
+        delivery_flat_upto_2_km: 20,
+        delivery_per_km_above_2: 12,
+        rider_base_flat_upto_2_km: 20,
+        rider_base_per_km_above_2: 12,
+        batching_enabled: false,
+      },
+    });
+    mocks.updateAppSettings.mockResolvedValue({ success: true });
+    mocks.updateOperatingHours.mockResolvedValue({ success: true });
+
+    render(<DeliverySettingsForm />);
+    const toggle = await screen.findByLabelText('Automatic batching');
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(toggle.closest('label')).toHaveTextContent(
+      /riders take one order at a time/i,
+    );
+    expect(toggle.closest('label')).toHaveTextContent(/first-order dispatch is unchanged/i);
+    expect(toggle.closest('label')).toHaveTextContent(/trips already batched continue to completion/i);
+
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
+    await waitFor(() =>
+      expect(mocks.updateAppSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          batching_enabled: true,
+          delivery_flat_upto_2_km: 20,
+          delivery_per_km_above_2: 12,
+          rider_base_flat_upto_2_km: 20,
+          rider_base_per_km_above_2: 12,
+        }),
+      ),
+    );
+  });
+
+  it('defaults Automatic batching to on when the row has no flag and keeps values on save failure', async () => {
+    mocks.getAppSettings.mockResolvedValue({
+      success: true,
+      data: {
+        delivery_flat_upto_2_km: 20,
+        delivery_per_km_above_2: 12,
+        rider_base_flat_upto_2_km: 20,
+        rider_base_per_km_above_2: 12,
+      },
+    });
+    mocks.updateAppSettings.mockResolvedValue({ success: false, error: 'Could not save settings.' });
+
+    render(<DeliverySettingsForm />);
+    const toggle = await screen.findByLabelText('Automatic batching');
+    await waitFor(() => expect(toggle).toBeChecked());
+
+    fireEvent.click(toggle);
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not save settings.'));
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByLabelText('Flat charge up to 2 km (₹)')).toHaveValue(20);
     expect(mocks.updateOperatingHours).not.toHaveBeenCalled();
   });
 });
