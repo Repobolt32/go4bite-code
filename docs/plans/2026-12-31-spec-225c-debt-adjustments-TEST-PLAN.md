@@ -9,7 +9,7 @@ Tickets: #243, #244, #245
 - Spec #225 (GitHub) section "C. Owner repayments and debt adjustments" and scenario table "Scenario acceptance — owner debt adjustments".
 - Tickets #243 (repayment/waiver, authoritative balance, reservations, concurrency/idempotency, views/eligibility), #244 (additive corrections), #245 (cross-role E2E, ADR amendment, regression sweep).
 - Existing authority: `supabase/migrations/20261230000000_rider_settlement_ledger.sql`, `supabase/migrations/20261230000001_rider_settlement_cutover.sql`, `docs/adr/0002-penalty-accounting-cash-paid-carry-forward.md`, `docs/adr/0006-rider-settlement-ledger-and-reservations.md`.
-- New migration: `supabase/migrations/20261231030000_debt_adjustments.sql` (additive, restaurant-neutral).
+- New migrations (additive, restaurant-neutral): `supabase/migrations/20261231030000_debt_adjustments.sql`, `supabase/migrations/20261231030100_debt_adjustment_limits.sql`.
 
 ## Fixtures (hosted **test** DB from `.env`)
 

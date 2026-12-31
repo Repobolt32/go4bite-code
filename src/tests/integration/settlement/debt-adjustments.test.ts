@@ -566,6 +566,98 @@ describe('spec #225 workstream C debt adjustments (#243)', () => {
     expectMoney(row.outstanding_penalty_debt, 0);
   });
 
+  it('clearing the last debt with no other restriction restores offer eligibility without touching rider state', async () => {
+    const rider = await newRider(true);
+    await setDebt(rider.id, 60);
+    const earningOrderId = await newEarning(rider.id, 45);
+    const activeOrderId = await newEarning(rider.id, 30, {
+      orderStatus: 'out_for_delivery',
+      deliveredAt: undefined,
+      pickupOtpVerifiedAt: new Date().toISOString(),
+      riderEarning: 30,
+      riderBasePay: 30,
+    });
+    const returnId = await newReturn(rider.id, {
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    });
+    await signInAdmin();
+
+    const lockInputBefore = await supabaseAdmin
+      .from('riders')
+      .select('is_online, is_active, outstanding_penalty_debt, order_returns(id, status, created_at)')
+      .eq('id', rider.id)
+      .single();
+    const lockBefore = resolveRiderProfileLock({
+      outstandingPenaltyDebt: lockInputBefore.data?.outstanding_penalty_debt,
+      returns: lockInputBefore.data?.order_returns as Array<{ status?: string | null; created_at?: string | null }>,
+    });
+    expect(lockBefore.locked).toBe(true);
+    expect(lockBefore.reason).toBe('debt');
+
+    const earningsBeforeRes = await supabaseAdmin
+      .from('rider_earnings')
+      .select('*')
+      .eq('rider_id', rider.id)
+      .order('created_at', { ascending: true });
+    expect(earningsBeforeRes.error).toBeNull();
+    const ordersBefore = await supabaseAdmin
+      .from('orders')
+      .select('id, order_status')
+      .in('id', [earningOrderId, activeOrderId])
+      .order('id');
+    const returnsBefore = await supabaseAdmin
+      .from('order_returns')
+      .select('id, status, penalty_amount')
+      .eq('id', returnId)
+      .single();
+
+    const waive = await recordDebtWaiver({
+      riderId: rider.id,
+      amount: 60,
+      reason: 'Final debt cleared',
+      requestId: requestId(),
+    });
+    expect(waive.success, waive.success ? '' : waive.error).toBe(true);
+
+    const lockInputAfter = await supabaseAdmin
+      .from('riders')
+      .select('is_online, is_active, outstanding_penalty_debt, order_returns(id, status, created_at)')
+      .eq('id', rider.id)
+      .single();
+    const lockAfter = resolveRiderProfileLock({
+      outstandingPenaltyDebt: lockInputAfter.data?.outstanding_penalty_debt,
+      returns: lockInputAfter.data?.order_returns as Array<{ status?: string | null; created_at?: string | null }>,
+    });
+    expect(lockAfter.locked).toBe(false);
+    expect(lockAfter.reason).toBeNull();
+    expectMoney(lockAfter.outstandingPenaltyDebt, 0);
+
+    const row = await riderRow(rider.id);
+    expect(row.is_active).toBe(true);
+    expect(row.is_online).toBe(true);
+    expectMoney(row.outstanding_penalty_debt, 0);
+
+    const earningsAfterRes = await supabaseAdmin
+      .from('rider_earnings')
+      .select('*')
+      .eq('rider_id', rider.id)
+      .order('created_at', { ascending: true });
+    expect(earningsAfterRes.data).toEqual(earningsBeforeRes.data);
+    const ordersAfter = await supabaseAdmin
+      .from('orders')
+      .select('id, order_status')
+      .in('id', [earningOrderId, activeOrderId])
+      .order('id');
+    expect(ordersAfter.data).toEqual(ordersBefore.data);
+    const returnsAfter = await supabaseAdmin
+      .from('order_returns')
+      .select('id, status, penalty_amount')
+      .eq('id', returnId)
+      .single();
+    expect(returnsAfter.data).toEqual(returnsBefore.data);
+  });
+
   it('keeps recorded movement facts immutable', async () => {
     const rider = await newRider();
     await setDebt(rider.id, 30);

@@ -9,6 +9,11 @@ the business level; how each rule is implemented lives in the code and ADRs.
 | **Net payout** | The balance of a settlement after every penalty applied in it, including debt carried in from earlier settlements. It may be negative on paper. |
 | **Cash paid** | The money actually paid out to the rider in a settlement. It is the net payout floored at zero: the rider is never paid a negative amount and never hands cash back at settlement. |
 | **Outstanding penalty debt** | The part of an applied penalty that the settlement's earnings could not absorb. It is a positive amount the rider owes the owner, recovered from later earnings. |
+| **Debt adjustment** | An owner-recorded, permanent movement on a rider's penalty debt — a repayment, waiver, or correction — stored alongside confirmed settlement earnings deductions while the rider's outstanding debt remains the single authoritative balance. |
+| **Repayment** | A positive owner-recorded debt adjustment for cash the rider has paid outside settlement, not exceeding the rider's adjustable debt. |
+| **Waiver** | A positive owner-recorded debt adjustment that forgives part or all of the rider's adjustable debt, with a mandatory reason. |
+| **Correction** | A signed, non-zero owner-recorded debt adjustment with a mandatory reason and a reference to the entry, penalty, or settlement it corrects. A positive correction increases debt; a negative correction reduces only adjustable debt and never rewrites earlier facts. |
+| **Reserved debt** | The exact outstanding debt set aside for recovery when a settlement is reserved and pending. It is unavailable to reductions until the settlement is confirmed or cancelled; adjustable debt is outstanding debt minus reserved debt. |
 | **Applied penalty** | A penalty that a settlement has counted. Each penalty is applied at most once, so it is never deducted twice. |
 | **Carry-forward** | The rule that unabsorbed penalty debt moves into later settlements, where future earnings absorb it before any cash is paid. |
 | **Report range** | An inclusive pair of IST calendar dates selected for an owner report. Start and end dates are both included (equal dates form a single-day range), ranges are capped at 90 days and cannot extend into the future, and missing or invalid selections fall back to the last 7 days (today minus 6 through today, IST). |
