@@ -96,16 +96,6 @@ export interface RiderDashboardStats {
 
 /** Post-auth stats computation (shared by getRiderStats, getRiderDashboardData, and GET /api/rider/dashboard). */
 export async function computeRiderStats(riderId: string): Promise<RiderDashboardStats> {
-  const { data: rider, error: riderError } = await supabaseAdmin
-    .from('riders')
-    .select('total_deliveries, total_earnings, outstanding_penalty_debt')
-    .eq('id', riderId)
-    .single();
-
-  if (riderError) {
-    throw new Error(`rider stats: riders read failed: ${riderError.message}`);
-  }
-
   // IST midnight and Monday 00:00 IST boundaries (matching getRiderEarningHistory).
   const now = new Date();
   const todayKey = istDateKey(now.toISOString());
@@ -117,7 +107,13 @@ export async function computeRiderStats(riderId: string): Promise<RiderDashboard
   const nextWeekStartMs = weekStartMs + 7 * 24 * 60 * 60 * 1000;
   const nextWeekStartIso = new Date(nextWeekStartMs).toISOString();
 
-  const [deliveredRes, activityRes] = await Promise.all([
+  // All three reads are independent: one DB round trip instead of two.
+  const [riderRes, deliveredRes, activityRes] = await Promise.all([
+    supabaseAdmin
+      .from('riders')
+      .select('total_deliveries, total_earnings, outstanding_penalty_debt')
+      .eq('id', riderId)
+      .single(),
     supabaseAdmin
       .from('orders')
       .select('rider_earning, distance_km, delivered_at')
@@ -133,6 +129,9 @@ export async function computeRiderStats(riderId: string): Promise<RiderDashboard
     }),
   ]);
 
+  if (riderRes.error) {
+    throw new Error(`rider stats: riders read failed: ${riderRes.error.message}`);
+  }
   if (deliveredRes.error) {
     throw new Error(`rider stats: week delivered orders read failed: ${deliveredRes.error.message}`);
   }
@@ -172,6 +171,7 @@ export async function computeRiderStats(riderId: string): Promise<RiderDashboard
   const todayDay = activityDays.find((day) => day.date === todayKey);
   const todayEarnings = todayDay ? grossOf(todayDay) : 0;
 
+  const rider = riderRes.data;
   return {
     totalDeliveries: rider?.total_deliveries || 0,
     totalEarnings: rider?.total_earnings || 0,
@@ -282,14 +282,14 @@ export interface RiderDashboardData {
  */
 export async function readRiderDashboardData(riderId: string): Promise<RiderDashboardData> {
   const [
-    statsResult,
     activeOrdersResult,
+    statsResult,
     pendingReturnsResult,
     penaltiesResult,
     payoutConfigResult,
   ] = await Promise.allSettled([
-    withTimeout(computeRiderStats(riderId), RIDER_DB_TIMEOUT_MS, 'rider stats'),
     withTimeout(fetchActiveOrders(riderId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
+    withTimeout(computeRiderStats(riderId), RIDER_DB_TIMEOUT_MS, 'rider stats'),
     withTimeout(fetchPendingReturns(riderId), RIDER_DB_TIMEOUT_MS, 'rider pending returns'),
     withTimeout(fetchUnappliedPenalties(riderId), RIDER_DB_TIMEOUT_MS, 'rider unapplied penalties'),
     withTimeout(getRiderPayoutConfig(), RIDER_DB_TIMEOUT_MS, 'rider payout config'),

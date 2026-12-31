@@ -51,6 +51,7 @@ describe('PickupCodeEntry', () => {
       expect(onVerified).toHaveBeenCalled();
       expect(routerMocks.refresh).toHaveBeenCalled();
     });
+    expect(screen.queryByTestId('pickup-code-entry')).not.toBeInTheDocument();
   });
 
   it('accepts a 6-digit legacy pickup code so in-flight orders stay dispatchable', async () => {
